@@ -14,7 +14,7 @@ Tags: [S] stated in the cited source; [I] inference by this note.
 
 Claude Code runs one message with print mode. With streaming JSON output plus the verbose and partial-messages options, it writes one JSON event per line, including text deltas, tool use and tool results, and ends each turn with a result message that carries the session id and cost. A later run continues the conversation with the resume option and that session id. It reads an Anthropic API key from its API key variable, or a one-year subscription token from the token variable that `setup-token` prints. Bare mode starts faster and skips project settings but does not read the subscription token. [S]
 
-Codex runs one message with exec mode. With the JSON option it writes JSON Lines events such as thread started (with the thread id), turn started, turn completed, turn failed, item events and errors. A later run continues with the exec resume subcommand and a session id. It reads an API key from its API key variable for exec runs. A ChatGPT login is a credential file in the Codex home that Codex refreshes during use. Global instructions come from an instructions file in the Codex home. [S]
+Codex runs one message with exec mode. With the JSON option it writes JSON Lines events such as a start event that carries the conversation id, turn started, turn completed, turn failed, item events and errors. A later run continues with the exec resume subcommand and a session id. It reads an API key from its API key variable for exec runs. A ChatGPT login is a credential file in the Codex home that Codex refreshes during use. Global instructions come from an instructions file in the Codex home. [S]
 
 ## Why it matters for this project
 

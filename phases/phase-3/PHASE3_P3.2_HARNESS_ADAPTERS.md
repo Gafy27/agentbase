@@ -1,13 +1,13 @@
 # P3.2 Harness adapters: Claude Code and Codex, one headless run per message
 
 Status: draft (architecture pass 1, 2026-12-01). Not reviewed. No D is BINDING. Gates Q11–Q12 open. Blockers B-10–B-12 open.
-Depends on: [P1.1](../phase-1/PHASE1_P1.1_AGENT_SPEC.md), [P1.3](../phase-1/PHASE1_P1.3_THREAD_API.md), [P2.1](../phase-2/PHASE2_P2.1_TURN_WORKER.md), [P3.3](PHASE3_P3.3_CREDENTIALS.md); research [harness headless modes](indexing/HARNESS_HEADLESS.md).
+Depends on: [P1.1](../phase-1/PHASE1_P1.1_AGENT_SPEC.md), [P1.3](../phase-1/PHASE1_P1.3_SESSION_API.md), [P2.1](../phase-2/PHASE2_P2.1_TURN_WORKER.md), [P3.3](PHASE3_P3.3_CREDENTIALS.md); research [harness headless modes](indexing/HARNESS_HEADLESS.md).
 
 ## Design explained
 
 A harness adapter does three jobs. It writes the agent spec into the files and flags that the harness reads natively. It builds the command that runs one message headless, with machine-readable output and the harness's own resume option. And it turns each output line into one of the event kinds from P1.3. [pass 1]
 
-Each user message is one harness process. The first message starts a new harness conversation; the adapter reads the harness's session id from its output and stores it on the thread. Every later message runs the harness again with that session id, so the harness reloads the conversation from its session files on disk. That is why pause, stop and worker crashes do not break a chat: nothing depends on a process staying alive between messages ([D1](#d1--one-headless-process-per-message-resumed-by-session-id)). [pass 1]
+Each user message is one harness process. The first message starts a new harness conversation; the adapter reads the harness's session id from its output and stores it on the session. Every later message runs the harness again with that session id, so the harness reloads the conversation from its session files on disk. That is why pause, stop and worker crashes do not break a chat: nothing depends on a process staying alive between messages ([D1](#d1--one-headless-process-per-message-resumed-by-session-id)). [pass 1]
 
 For example, with Claude Code the adapter writes the spec's instructions, MCP servers and permission rules into a private config directory, then runs Claude Code in print mode with streaming JSON output and partial messages. The first output event carries the session id. Text deltas become assistant message events, tool use and tool results become tool events, and the final result line ends the turn. With Codex the adapter writes a global instructions file and a config file into a private Codex home, runs the exec mode with JSON Lines output, and resumes later messages with the exec resume subcommand. [pass 1]
 
@@ -30,7 +30,7 @@ Brainbase translates its spec into each harness's native configuration and start
 
 | Part | Owns and hides | Caller-visible behavior | Depends on, and why |
 |------|----------------|-------------------------|---------------------|
-| Claude Code adapter | Config directory layout, flags, stream-json mapping | Events per P1.3; session id on the thread | Claude Code headless mode |
+| Claude Code adapter | Config directory layout, flags, stream-json mapping | Events per P1.3; session id on the session | Claude Code headless mode |
 | Codex adapter | Codex home layout, exec flags, JSONL mapping | The same | Codex exec mode |
 | Spec renderer (shared) | Spec to harness files, per harness | Apply-time errors for what a harness cannot express | P1.1 |
 
@@ -38,11 +38,11 @@ Brainbase translates its spec into each harness's native configuration and start
 
 ### D1 — One headless process per message, resumed by session id
 
-Claude Code resumes with its resume option and a session id; its JSON output carries the session id ([headless docs](https://code.claude.com/docs/en/headless)). Codex resumes with the exec resume subcommand and a session id, reusing the session's working directory and settings, and its JSON stream starts with a thread-started event carrying the id ([Codex non-interactive](https://developers.openai.com/codex/noninteractive)). Codex runs keep their session files (no ephemeral flag), because resume needs them. See Q12 for the long-lived alternative. [pass 1]
+Claude Code resumes with its resume option and a session id; its JSON output carries the session id ([headless docs](https://code.claude.com/docs/en/headless)). Codex resumes with the exec resume subcommand and a session id, reusing the session's working directory and settings, and its JSON stream starts with a start event that carries the id ([Codex non-interactive](https://developers.openai.com/codex/noninteractive)). Codex runs keep their session files (no ephemeral flag), because resume needs them. See Q12 for the long-lived alternative. [pass 1]
 
 ### D2 — Claude Code runs in normal print mode with a private config directory, not bare mode
 
-Bare mode does not read the subscription token variable ([authentication docs](https://code.claude.com/docs/en/authentication)), so subscription login (P3.3) requires normal print mode. The adapter points Claude Code's config directory variable at a service-written directory, passes instructions as an appended system prompt, MCP servers through the MCP config option and permission rules through the settings option. The cost: normal print mode loads hooks and MCP servers from a project's own settings in the working directory without a trust prompt ([headless docs](https://code.claude.com/docs/en/headless)). The thread workspace starts empty and only the agent puts files in it; a repository the agent clones can still carry such settings. This is recorded as a risk in P3.3 cross-cutting concerns. [pass 1]
+Bare mode does not read the subscription token variable ([authentication docs](https://code.claude.com/docs/en/authentication)), so subscription login (P3.3) requires normal print mode. The adapter points Claude Code's config directory variable at a service-written directory, passes instructions as an appended system prompt, MCP servers through the MCP config option and permission rules through the settings option. The cost: normal print mode loads hooks and MCP servers from a project's own settings in the working directory without a trust prompt ([headless docs](https://code.claude.com/docs/en/headless)). The session workspace starts empty and only the agent puts files in it; a repository the agent clones can still carry such settings. This is recorded as a risk in P3.3 cross-cutting concerns. [pass 1]
 
 ### D3 — Unattended permissions
 

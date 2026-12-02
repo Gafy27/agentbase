@@ -7,7 +7,7 @@ Depends on: [plan](../README.md); research [Brainbase and UAP](indexing/BRAINBAS
 
 A developer describes an agent in one YAML file and applies it. The file says who the agent is (a name and instructions), what runs it (the harness and the model), where it runs (the sandbox provider, its size and an optional image), what it may connect to (remote MCP servers), what tool calls it may make (allow and deny rules), and which credentials it needs, by name only. The file is meant to live in git, so it never holds a secret value. [pass 1]
 
-On apply, the service validates the file, rewrites it into one canonical form, and hashes that form. The hash is the version id. Applying the same file twice returns the same version and creates nothing, so a CI job can apply every spec on every push without making duplicates ([D4](#d4--the-canonical-hash-is-the-version-id)). Applying a changed file under the same name creates the next version of that agent. A thread pins the version it started with, so editing an agent never changes a chat that is already running ([D5](#d5--an-agent-is-an-org-and-a-name-versions-hang-off-it)). [pass 1]
+On apply, the service validates the file, rewrites it into one canonical form, and hashes that form. The hash is the version id. Applying the same file twice returns the same version and creates nothing, so a CI job can apply every spec on every push without making duplicates ([D4](#d4--the-canonical-hash-is-the-version-id)). Applying a changed file under the same name creates the next version of that agent. A session pins the version it started with, so editing an agent never changes a chat that is already running ([D5](#d5--an-agent-is-an-org-and-a-name-versions-hang-off-it)). [pass 1]
 
 For example, a developer writes a "support-triage" spec that runs Claude Code on a Sonnet model in an E2B sandbox with 2 vCPUs and 4 GiB, connects one remote MCP server whose header uses the `LINEAR_TOKEN` secret, and denies destructive shell commands. Apply returns version 1 and its hash. Changing one line of the instructions and applying again returns version 2. A chat started before the change keeps running on version 1. [pass 1]
 
@@ -21,7 +21,7 @@ Brainbase customizes agents with the open Universal Agent Protocol (UAP) and con
 
 - **G1 —** One file fully describes an agent, and is safe to commit. [pass 1]
 - **G2 —** Applying is idempotent: same content, same version id. [pass 1]
-- **G3 —** A running thread is never changed by a later apply. [pass 1]
+- **G3 —** A running session is never changed by a later apply. [pass 1]
 
 **Non-goals**
 
@@ -56,7 +56,7 @@ The service turns the validated spec into canonical JSON (fixed key order, defau
 
 ### D5 — An agent is an org and a name; versions hang off it
 
-The stable handle is the agent name within an org. Each new hash under that name gets the next version number. Re-applying an older content returns that older version's id rather than creating a duplicate. A thread stores the version id and never follows the name. [pass 1]
+The stable handle is the agent name within an org. Each new hash under that name gets the next version number. Re-applying an older content returns that older version's id rather than creating a duplicate. A session stores the version id and never follows the name. [pass 1]
 
 ### D6 — Git is the recommended source of truth
 
@@ -66,13 +66,13 @@ The service keeps every version, but the docs recommend keeping spec files in gi
 
 | Field | Meaning | Allowed in v1 | Default |
 |-------|---------|---------------|---------|
-| Provider | Which sandbox provider runs the thread | E2B, Daytona or InstaBox | None; required |
+| Provider | Which sandbox provider runs the session | E2B, Daytona or InstaBox | None; required |
 | CPU | Whole vCPUs | E2B: one of the sizes the service prebuilds (Q4); E2B's documented ceiling is 8 vCPUs on Hobby and "8+" on Pro. Daytona: 1 to 4. InstaBox: a size of the service's plan (Pro: 2, 4 or 8 vCPUs paired with 4, 8 or 16 GiB) | E2B: the base image's size; Daytona: 1; InstaBox: 4 |
 | Memory | GiB of RAM | E2B: one of the prebuilt sizes; ceiling 8 GiB on Hobby and "8+" on Pro. Daytona: 1 to 8. InstaBox: the memory paired with the chosen vCPUs | E2B: the base image's size; Daytona: 1; InstaBox: 8 |
 | Timeout | Idle grace period: minutes the sandbox stays up after a turn ends before the worker pauses (E2B) or stops (Daytona) it (P2.1 D5) | E2B: at most 60 on Hobby and 1,440 on Pro (the continuous-runtime cap). Daytona: no documented maximum (B-15). InstaBox: its own idle pause takes 5 to 30 whole minutes on paid plans, so the service's sweeper does the pausing and the provider setting is only a safety net | Service default (proposed 10) |
 | Image | Provider image to start from instead of the service's base image | An E2B template, Daytona snapshot or InstaBox snapshot that the service's provider account can see, built on top of the base image | The service's prebuilt base image |
 
-On E2B, CPU and memory are fixed when a template is built, not when a sandbox starts, so each allowed E2B size is one prebuilt variant of the base image. On Daytona, CPU and memory are set when a sandbox is created from an image; whether they can be set when starting from a snapshot is not verified (B-14). An image is tied to one provider, so apply rejects an image without a provider. Apply cannot see inside an image; if the harness binary is missing, the thread fails at its first turn with a clear error (P3.1). Disk size is not a v1 field. On InstaBox, CPU and memory are named at create and must be one of the plan's sizes ([InstaBox API](https://api.instabox.sh/v1/openapi.json)). Sources: [E2B billing and limits](https://e2b.dev/docs/billing), [E2B persistence](https://e2b.dev/docs/sandbox/persistence), [E2B templates](https://e2b.dev/docs/template/quickstart), [Daytona sandboxes](https://www.daytona.io/docs/en/sandbox-management). [pass 1]
+On E2B, CPU and memory are fixed when a template is built, not when a sandbox starts, so each allowed E2B size is one prebuilt variant of the base image. On Daytona, CPU and memory are set when a sandbox is created from an image; whether they can be set when starting from a snapshot is not verified (B-14). An image is tied to one provider, so apply rejects an image without a provider. Apply cannot see inside an image; if the harness binary is missing, the session fails at its first turn with a clear error (P3.1). Disk size is not a v1 field. On InstaBox, CPU and memory are named at create and must be one of the plan's sizes ([InstaBox API](https://api.instabox.sh/v1/openapi.json)). Sources: [E2B billing and limits](https://e2b.dev/docs/billing), [E2B persistence](https://e2b.dev/docs/sandbox/persistence), [E2B templates](https://e2b.dev/docs/template/quickstart), [Daytona sandboxes](https://www.daytona.io/docs/en/sandbox-management). [pass 1]
 
 ## Invariants
 
@@ -88,7 +88,7 @@ On E2B, CPU and memory are fixed when a template is built, not when a sandbox st
 | Q3 | Reject unknown fields (proposed), or keep them as UAP does | UAP preserves unknown fields ([UAP format](https://universalagentprotocol.io/docs/format/)) | D3 | Owner gate: A reject, catches typos; B keep, closer to UAP |
 | B-1 | UAP's canonical form and digest rules | `github.com/BrainbaseHQ/uap` returned 404 to the GitHub API on 2026-12-01; only the docs site was read | D2, D4 | Read `spec/SPEC.md` and its JSON Schema from a reachable copy, or the npm package `uap-protocol` |
 | B-2 | How Brainbase turns a content hash into the UUID-shaped `agent_id` in its example | Post shows a UUID and says content-addressed; method not shown | D4 (only if matching Brainbase ids matters) | Brainbase API docs at docs.brainbaselabs.com/api (not read) |
-| Q4 | E2B sizes: a fixed menu of prebuilt sizes (proposed: 2 vCPU and 4 GiB, 4 vCPU and 8 GiB), or any value within E2B's limits | E2B fixes CPU and memory per template build ([E2B billing](https://e2b.dev/docs/billing)) | D7, P3.1 | Owner gate: A fixed menu, one template build per size; B any value, the service builds a template on first use, so the first thread waits for a build |
+| Q4 | E2B sizes: a fixed menu of prebuilt sizes (proposed: 2 vCPU and 4 GiB, 4 vCPU and 8 GiB), or any value within E2B's limits | E2B fixes CPU and memory per template build ([E2B billing](https://e2b.dev/docs/billing)) | D7, P3.1 | Owner gate: A fixed menu, one template build per size; B any value, the service builds a template on first use, so the first session waits for a build |
 | B-14 | Whether Daytona accepts CPU and memory when creating from a snapshot, or only from an image | Daytona docs show custom resources only with an image source; snapshot sizes are a fixed table | D7 | Daytona API reference for snapshot-based create, or one test call |
 | B-15 | Daytona's maximum auto-stop interval and wall-clock TTL | Docs describe both but state no maximum | D7 | Daytona limits page or support answer |
 | B-16 | E2B's minimum CPU and memory per template, and the Pro ceiling beyond "8+" | Billing page lists only maxima and a default of 2 vCPU and 512 MiB | D7, Q4 | E2B template build reference or support answer |
@@ -97,4 +97,4 @@ On E2B, CPU and memory are fixed when a template is built, not when a sandbox st
 
 | Pass | Date | Status | Ids | Change | Rejected | Picked by |
 |------|------|--------|-----|--------|----------|-----------|
-| 1 | 2026-12-01 | draft | G1–G3, D1–D7, L1–L2, Q1–Q3, Q4, B-1, B-2, B-14–B-16 | First pass | D2: invent new field names, makes later UAP import a rename. D4: random ids per apply, duplicates on CI retries. D5: threads follow the agent name, an apply would change running chats | owner, t471u–t472u (YAML, JSONB, content hash, versions, git plus CI), t477u (minimal), t482u (spec selects provider, size and optional image), t485u (InstaBox as a provider), t484u (timeout is the idle grace period); D1–D5 detail proposed by designer, not reviewed |
+| 1 | 2026-12-01 | draft | G1–G3, D1–D7, L1–L2, Q1–Q3, Q4, B-1, B-2, B-14–B-16 | First pass | D2: invent new field names, makes later UAP import a rename. D4: random ids per apply, duplicates on CI retries. D5: sessions follow the agent name, an apply would change running chats | owner, t471u–t472u (YAML, JSONB, content hash, versions, git plus CI), t477u (minimal), t482u (spec selects provider, size and optional image), t485u (InstaBox as a provider), t484u (timeout is the idle grace period); D1–D5 detail proposed by designer, not reviewed |

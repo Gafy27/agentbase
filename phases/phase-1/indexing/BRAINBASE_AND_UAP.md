@@ -2,11 +2,13 @@
 
 **Kind:** map
 **Source:** https://brainbaselabs.com/blog/universal-managed-agents (post dated 2026-08-12, read 2026-12-01); https://universalagentprotocol.io/docs/ and https://universalagentprotocol.io/docs/format/ (read 2026-12-01)
-**Concerns:** Phase 1 objective; shape of the agent spec, agent identity, threads and events
+**Concerns:** Phase 1 objective; shape of the agent spec, agent identity, and Brainbase threads and events
 **Verdict axis:** proposal
 **Status:** draft
 
 Tags: [S] stated in the cited source; [I] inference by this note.
+
+**Naming:** Brainbase calls a conversation a *thread*. This project uses *session* for the same idea. This note keeps Brainbase's word when describing Brainbase, and uses *session* when describing agentbase.
 
 **Question:** What does Brainbase's managed-agents product do, and which parts should agentbase copy?
 
@@ -20,7 +22,7 @@ A thread carries the transcript, the event log and the machine. Its status is ru
 
 ## Why it matters for this project
 
-The owner asked to build "something like Brainbase" from scratch (t467u–t470u). The parts that define the product are small: a control plane outside the sandbox, a harness-neutral spec, content-addressed identity, threads with an event stream, and harness and sandbox adapters. agentbase keeps those and drops files, machines and previews from v1 (t477u). [I]
+The owner asked to build "something like Brainbase" from scratch (t467u–t470u). The parts that define the product are small: a control plane outside the sandbox, a harness-neutral spec, content-addressed identity, conversations with an event stream (Brainbase: threads), and harness and sandbox adapters. agentbase keeps those as sessions and drops files, machines and previews from v1 (t477u). [I]
 
 ## How it works
 
@@ -42,7 +44,7 @@ The Brainbase API reference at docs.brainbaselabs.com/api was not read. UAP's no
 
 ## Research recommendation
 
-**Recommendation:** adapt. Copy the control-plane shape, content-addressed versions, threads with an SSE stream, and per-harness and per-provider adapters. Use UAP's field names for the portable parts of the spec.
+**Recommendation:** adapt. Copy the control-plane shape, content-addressed versions, conversations with an SSE stream (Brainbase calls each conversation a thread; this project calls it a session), and per-harness and per-provider adapters. Use UAP's field names for the portable parts of the spec.
 **Considered:** adopting full UAP now, which brings commands, subagents, hooks and skills that v1 cut.
 **Why / consequences:** keeps a path to UAP import while v1 stays small; the owner replaced Brainbase's five statuses with four (t484u).
 **Do not copy:** the files API, machines API, previews and shared folders in v1; secrets planted only at creation (agentbase passes them per run, P3.3).

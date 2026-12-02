@@ -10,7 +10,7 @@ Research index: [`indexing/README.md`](indexing/README.md).
 
 ## Boundaries
 
-- The API it calls lives in [P1.3](../phase-1/PHASE1_P1.3_THREAD_API.md); what `login` stores lives in [P3.3](../phase-3/PHASE3_P3.3_CREDENTIALS.md).
+- The API it calls lives in [P1.3](../phase-1/PHASE1_P1.3_SESSION_API.md); what `login` stores lives in [P3.3](../phase-3/PHASE3_P3.3_CREDENTIALS.md).
 
 | File | Role |
 |------|------|

@@ -5,7 +5,7 @@ Depends on: [P1.1](../phase-1/PHASE1_P1.1_AGENT_SPEC.md), [P2.1](../phase-2/PHAS
 
 ## Design explained
 
-Every sandbox starts from one base image that the service builds and owns. It already contains Claude Code, Codex, git, the GitHub CLI and common tools, at pinned versions, so a session installs nothing when it starts (owner, t480u). On E2B the image is a template; on Daytona and InstaBox it is a snapshot. The image recipe lives in this repository and each build gets a version tag, which the machine row records, so a thread always knows what it ran on ([D1](#d1--one-service-owned-base-image-pinned-and-tagged)). [pass 1]
+Every sandbox starts from one base image that the service builds and owns. It already contains Claude Code, Codex, git, the GitHub CLI and common tools, at pinned versions, so a session installs nothing when it starts (owner, t480u). On E2B the image is a template; on Daytona and InstaBox it is a snapshot. The image recipe lives in this repository and each build gets a version tag, which the machine row records, so a session always knows what it ran on ([D1](#d1--one-service-owned-base-image-pinned-and-tagged)). [pass 1]
 
 The worker never calls a provider SDK directly. It calls a sandbox adapter, which offers the few operations a turn needs: create a sandbox from an image with a size, tags and environment; start a detached command and return its process id; read a file from a byte offset; check whether a process is still alive and kill it; pause or stop; resume; destroy; and list sandboxes by tag. One adapter exists per provider. The provider is chosen per agent in the spec ([D2](#d2--the-adapter-offers-only-what-a-turn-needs)). [pass 1]
 
@@ -39,7 +39,7 @@ Brainbase supports Modal, Daytona and E2B, selects the provider per agent, and l
 
 ### D1 — One service-owned base image, pinned and tagged
 
-The recipe installs the two harness CLIs, git, the GitHub CLI and a short list of common tools at fixed versions. Harness versions are pinned because headless flags change between releases (P3.2 B-10). A custom image named in a spec must be built on top of the base image; E2B supports layering one template on another ([E2B templates](https://e2b.dev/docs/template/quickstart)). The first turn checks that the harness binary exists and fails the thread with a clear error if not. [pass 1]
+The recipe installs the two harness CLIs, git, the GitHub CLI and a short list of common tools at fixed versions. Harness versions are pinned because headless flags change between releases (P3.2 B-10). A custom image named in a spec must be built on top of the base image; E2B supports layering one template on another ([E2B templates](https://e2b.dev/docs/template/quickstart)). The first turn checks that the harness binary exists and fails the session with a clear error if not. [pass 1]
 
 ### D2 — The adapter offers only what a turn needs
 

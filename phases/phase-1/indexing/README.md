@@ -2,11 +2,11 @@
 
 Status: **draft** (2026-12-01). Research only; nothing here is a design decision.
 
-**Objective:** know what Brainbase's managed-agents product and its open-source peers do, so the agent spec, storage and thread API rest on observed designs.
+**Objective:** know what Brainbase's managed-agents product and its open-source peers do, so the agent spec, storage and session API rest on observed designs.
 
 **Exit criteria:** an agent can explain Brainbase's architecture, UAP's portable fields and how the open-source peers differ, with a source for each claim.
 
-**Locked defaults** (2026-12-01, owner, t467u–t484u): built from scratch, not on navier; YAML spec stored in Postgres with a content-hash id and versions; API first; thread states running, idle, stopped, failed.
+**Locked defaults** (2026-12-01, owner, t467u–t484u): built from scratch, not on navier; YAML spec stored in Postgres with a content-hash id and versions; API first; session states running, idle, stopped, failed.
 
 **Open research:** UAP canonical form (P1.1 B-1); Brainbase id scheme and API docs (P1.1 B-2, P1.3 B-3).
 

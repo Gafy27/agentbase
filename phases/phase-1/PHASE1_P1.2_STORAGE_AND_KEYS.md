@@ -5,15 +5,15 @@ Depends on: [P1.1](PHASE1_P1.1_AGENT_SPEC.md); research [Brainbase and UAP](inde
 
 ## Design explained
 
-One Postgres database holds everything the control plane knows: orgs, API keys, agents and their versions, threads, messages, events and machines. There is no second store and no cache in v1. Every API server and worker is stateless and reads and writes this one database, so any process can pick up any thread after a restart. [pass 1]
+One Postgres database holds everything the control plane knows: orgs, API keys, agents and their versions, sessions, messages, events and machines. There is no second store and no cache in v1. Every API server and worker is stateless and reads and writes this one database, so any process can pick up any session after a restart. [pass 1]
 
 Secret values are the one exception. Postgres stores secret names only; the values sit in a secret manager (P3.3). API keys are stored as hashes, so a database leak does not leak working keys ([D3](#d3--api-keys-are-org-scoped-and-stored-only-as-hashes)). [pass 1]
 
-For example, when a developer applies a spec, the API checks the key's hash, finds the org, writes an agent row if the name is new, and writes a version row holding the canonical spec as JSONB beside the original YAML text. When they open a chat, the API writes a thread row pointing at that version and a message row for the first message. Workers (P2.1) then add a machine row and event rows. [pass 1]
+For example, when a developer applies a spec, the API checks the key's hash, finds the org, writes an agent row if the name is new, and writes a version row holding the canonical spec as JSONB beside the original YAML text. When they open a chat, the API writes a session row pointing at that version and a message row for the first message. Workers (P2.1) then add a machine row and event rows. [pass 1]
 
 ## Context and scope
 
-Omnara stores each agent's whole event log in Postgres and treats it as the agent's state, so any worker can resume after a crash ([Omnara README](https://github.com/omnara-ai/omnara)). Brainbase hangs the transcript, the event log and the machine off the thread ([Brainbase post](https://brainbaselabs.com/blog/universal-managed-agents)). This unit names the entities and their ownership. Exact columns and indexes belong in the program pass.
+Omnara stores each agent's whole event log in Postgres and treats it as the agent's state, so any worker can resume after a crash ([Omnara README](https://github.com/omnara-ai/omnara)). Brainbase hangs the transcript, the event log and the machine off the session ([Brainbase post](https://brainbaselabs.com/blog/universal-managed-agents)). This unit names the entities and their ownership. Exact columns and indexes belong in the program pass.
 
 ## Goals and non-goals
 
@@ -35,10 +35,10 @@ Omnara stores each agent's whole event log in Postgres and treats it as the agen
 | API key | Hash, prefix for display, org, created and revoked times | Key shown once at creation; revoked keys fail at once | Org |
 | Agent | Org and name | Stable handle for `agent list` | Org |
 | Agent version | Version id (hash), number, canonical spec as JSONB, original YAML text | Immutable once written | Agent |
-| Thread | Pinned version id, status, harness session id, current machine | One chat with one agent | Agent version |
-| Message | Thread, author (user or agent), text, processing state | User messages double as the work queue (P2.1) | Thread |
-| Event | Thread, sequence number, kind, normalized payload, raw harness line | Append-only; ordered per thread | Thread, message |
-| Machine | Our id, provider, provider sandbox id, base-image tag, state | Written before the sandbox exists (P2.1 D4) | Thread |
+| Session | Pinned version id, status, harness session id, current machine | One chat with one agent | Agent version |
+| Message | Session, author (user or agent), text, processing state | User messages double as the work queue (P2.1) | Session |
+| Event | Session, sequence number, kind, normalized payload, raw harness line | Append-only; ordered per session | Session, message |
+| Machine | Our id, provider, provider sandbox id, base-image tag, state | Written before the sandbox exists (P2.1 D4) | Session |
 
 ## Decisions and rationale
 
@@ -54,9 +54,9 @@ Each version row keeps the canonical JSONB (what the hash covers and what adapte
 
 A key is a random token with a short visible prefix. The database stores the prefix and a hash. The plain key is shown once. Every request resolves to exactly one org. v1 has no per-key scopes. [pass 1]
 
-### D4 — Events are append-only with a per-thread sequence
+### D4 — Events are append-only with a per-session sequence
 
-Each event gets the next sequence number in its thread. Nothing updates or deletes an event. The sequence is the SSE event id in P1.3, so a client can resume exactly where it stopped. [pass 1]
+Each event gets the next sequence number in its session. Nothing updates or deletes an event. The sequence is the SSE event id in P1.3, so a client can resume exactly where it stopped. [pass 1]
 
 ### D5 — An operator bootstrap step creates orgs and keys
 

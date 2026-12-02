@@ -48,7 +48,7 @@ The secret manager holds org API keys under org and name, and subscription login
 
 ### D2 — A subscription login belongs to the API key that connected it
 
-v1 has no user accounts (P1.2 D5), so the API key stands for the person. A login connected with one key is used only for threads created with that same key, which keeps one person's plan from serving another's requests (G3). Revoking the key removes its logins. [pass 1]
+v1 has no user accounts (P1.2 D5), so the API key stands for the person. A login connected with one key is used only for sessions created with that same key, which keeps one person's plan from serving another's requests (G3). Revoking the key removes its logins. [pass 1]
 
 ### D3 — Credentials are passed to every run, and Codex refreshes are stored back
 
@@ -56,7 +56,7 @@ API keys and the Claude token are passed as environment variables on the harness
 
 ### D4 — Which credential a run uses
 
-If the thread's API key has a subscription login for the agent's harness, the run uses it. Otherwise it uses the org API key the spec names for that harness. If neither exists, the thread fails before a sandbox is created, with an error naming what to connect. See Q15. [pass 1]
+If the session's API key has a subscription login for the agent's harness, the run uses it. Otherwise it uses the org API key the spec names for that harness. If neither exists, the session fails before a sandbox is created, with an error naming what to connect. See Q15. [pass 1]
 
 ### D5 — The GitHub token goes in as the GitHub CLI's token variable
 
@@ -93,4 +93,4 @@ Before storing an event, the worker replaces any exact occurrence of a credentia
 
 | Pass | Date | Status | Ids | Change | Rejected | Picked by |
 |------|------|--------|-----|--------|----------|-----------|
-| 1 | 2026-12-01 | draft | G1–G3, D1–D6, Q13–Q16, B-13, B-17–B-23 | First pass | D1: encrypted column in Postgres, owner said never in Postgres. D3: set credentials only at sandbox creation, a resumed sandbox would keep a stale Codex file. Login inside each sandbox: matches Anthropic's wording better, but needs a login per thread, which the owner ruled out | owner, t472u (secrets outside Postgres), t480u (no logins in the sandbox, env vars), t483u (one-time subscription login like boat.dev, API keys as alternative); D2–D6 proposed by designer, not reviewed |
+| 1 | 2026-12-01 | draft | G1–G3, D1–D6, Q13–Q16, B-13, B-17–B-23 | First pass | D1: encrypted column in Postgres, owner said never in Postgres. D3: set credentials only at sandbox creation, a resumed sandbox would keep a stale Codex file. Login inside each sandbox: matches Anthropic's wording better, but needs a login per session, which the owner ruled out | owner, t472u (secrets outside Postgres), t480u (no logins in the sandbox, env vars), t483u (one-time subscription login like boat.dev, API keys as alternative); D2–D6 proposed by designer, not reviewed |

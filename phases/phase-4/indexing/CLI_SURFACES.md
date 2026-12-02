@@ -22,7 +22,7 @@ The owner asked for the minimum: apply, list, chat, stream and stop (t477u), plu
 
 ## How it works
 
-A user applies `agent.yaml`, runs `chat support-triage`, types a request, watches tool calls stream, types a follow-up, presses Ctrl-C to leave, and later runs `chat` with the thread id to come back. [I]
+A user applies `agent.yaml`, runs `chat support-triage`, types a request, watches tool calls stream, types a follow-up, presses Ctrl-C to leave, and later runs `chat` with the session id to come back. [I]
 
 ## Key findings and evidence
 

@@ -41,6 +41,6 @@ No vendor confirmation was sought. How boat.dev obtains the Claude credential an
 ## Research recommendation
 
 **Recommendation:** adapt boat.dev's pattern for the owner's own use only; API keys for everyone else until Anthropic and OpenAI confirm in writing.
-**Considered:** sign-in inside each sandbox through the unmodified binary, which matches Anthropic's wording but needs a login per thread.
+**Considered:** sign-in inside each sandbox through the unmodified binary, which matches Anthropic's wording but needs a login per session.
 **Why / consequences:** keeps the owner's workflow while not building a multi-user product on a disputed basis.
 **Do not copy:** sharing one login across users or orgs.
