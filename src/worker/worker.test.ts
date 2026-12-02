@@ -1,0 +1,216 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { PGlite } from "@electric-sql/pglite";
+import { applyAgentSpec } from "../agent-spec/index.ts";
+import { createOrg, createSession, getSession, listEvents, migrate, pgAgentStore, sendMessage, stopSession } from "../storage/store.ts";
+import { FakeSandbox, fakeHarness, line } from "./fakes.ts";
+import { reconcile, sweepIdle } from "./maintenance.ts";
+import type { Adapters } from "./ports.ts";
+import { claimTurn } from "./queue.ts";
+import { runTurn } from "./turn.ts";
+import { WorkerConfig, startWorker } from "./worker.ts";
+
+const EXAMPLE = readFileSync(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
+const cfg = (worker: string) => ({ worker, leaseMs: 30_000, pollMs: 1 });
+const ok = [line("message", { text: "hi" }, "h-1"), line("tool_call", { name: "héllo" }), line("turn_completed")];
+
+async function setup() {
+  const db = new PGlite();
+  await migrate(db);
+  const org = await createOrg(db, "acme");
+  const applied = await applyAgentSpec(pgAgentStore(db), org.id, EXAMPLE);
+  assert.ok(applied.ok);
+  const sandbox = new FakeSandbox();
+  const adapters: Adapters = {
+    sandboxes: { e2b: sandbox, daytona: new FakeSandbox(), instabox: new FakeSandbox() },
+    harnesses: { "claude-code": fakeHarness, codex: fakeHarness },
+  };
+  const start = (text = "hello") => createSession(db, org.id, { agent: applied.agent }, text);
+  const claim = async (worker: string) => {
+    const turn = await claimTurn(db, worker, 30_000);
+    assert.ok(turn, "a message should be claimable");
+    return turn;
+  };
+  const expireLease = () => db.query("UPDATE messages SET lease_expires_at = now() - interval '1 second' WHERE state = 'running'");
+  const events = async (id: string) => (await listEvents(db, org.id, id)).map((e) => [e.seq, e.kind] as const);
+  const rows = async (sql: string) => (await db.query(sql)).rows as Record<string, unknown>[];
+  return { db, org, sandbox, adapters, start, claim, expireLease, events, rows };
+}
+
+test("a turn stores each log line once, ends idle and starts the idle clock (G1, D1-D3)", async () => {
+  const t = await setup();
+  const session = await t.start();
+  t.sandbox.scripts.push(ok);
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+
+  assert.deepEqual((await t.events(session.id)).map(([, k]) => k), ["message", "session_status", "message", "tool_call", "turn_completed", "session_status"]);
+  assert.deepEqual((await t.events(session.id)).map(([s]) => s), [1, 2, 3, 4, 5, 6]);
+  const stored = await listEvents(t.db, t.org.id, session.id);
+  // log_end counts bytes, not characters: "é" is two.
+  const ends = ok.map((_, i) => Buffer.byteLength(ok.slice(0, i + 1).join("\n") + "\n"));
+  assert.deepEqual(stored.slice(2, 5).map((e) => e.raw), ok);
+  assert.deepEqual(await t.rows("SELECT log_end FROM events WHERE log_end IS NOT NULL ORDER BY seq"), ends.map((log_end) => ({ log_end })));
+
+  const after = await getSession(t.db, t.org.id, session.id);
+  assert.equal(after.status, "idle");
+  assert.equal(after.harness_session_id, "h-1");
+  assert.deepEqual(await t.rows("SELECT state, lease_owner, process_id IS NOT NULL AS started FROM messages"), [{ state: "done", lease_owner: null, started: true }]);
+  assert.deepEqual(await t.rows("SELECT state, base_image_tag, idle_at IS NOT NULL AS idles FROM machines"), [{ state: "running", base_image_tag: "fake-1", idles: true }]);
+});
+
+test("a log line that is not an event stores nothing, but its bytes still count toward the next offset (P3.2 D6)", async () => {
+  const t = await setup();
+  const session = await t.start();
+  const noise = "stderr: not an event";
+  t.sandbox.scripts.push([line("message", { text: "hi" }, "h-1"), noise, line("turn_completed")]);
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+
+  const stored = await listEvents(t.db, t.org.id, session.id);
+  assert.deepEqual(stored.map((e) => e.kind), ["message", "session_status", "message", "turn_completed", "session_status"]);
+  const [, end] = await t.rows("SELECT log_end FROM events WHERE log_end IS NOT NULL ORDER BY seq").then((r) => r.map((x) => x.log_end));
+  assert.equal(end, Buffer.byteLength([line("message", { text: "hi" }, "h-1"), noise, line("turn_completed")].join("\n") + "\n"));
+});
+
+test("a worker that dies mid-turn: another takes the message after the lease expires, losing and repeating nothing (G1, D1-D3)", async () => {
+  const t = await setup();
+  const session = await t.start();
+  t.sandbox.scripts.push(ok);
+  t.sandbox.onRead = (n) => { if (n === 3) throw new Error("worker died"); };
+  await assert.rejects(runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1")), /worker died/);
+  const partial = await t.events(session.id);
+  assert.equal(partial.length, 4); // two lines stored before the crash
+
+  // The lease is still live, so nobody else may take the turn.
+  assert.equal(await claimTurn(t.db, "w2", 30_000), null);
+  await t.expireLease();
+
+  t.sandbox.onRead = () => {};
+  await runTurn(t.db, t.adapters, cfg("w2"), await t.claim("w2"));
+  assert.deepEqual((await t.events(session.id)).map(([, k]) => k),
+    ["message", "session_status", "message", "tool_call", "turn_completed", "session_status"]);
+  assert.equal(t.sandbox.commands.length, 1, "the harness started once");
+  assert.equal(t.sandbox.boxes.size, 1);
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
+});
+
+test("a crash after the sandbox was created adopts it rather than making a second (D4)", async () => {
+  const t = await setup();
+  await t.start();
+  t.sandbox.crashAfterCreate = true;
+  await assert.rejects(runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1")), /died after create/);
+  assert.deepEqual(await t.rows("SELECT state, provider_sandbox_id FROM machines"), [{ state: "creating", provider_sandbox_id: null }]);
+
+  t.sandbox.crashAfterCreate = false;
+  t.sandbox.scripts.push(ok);
+  await t.expireLease();
+  await runTurn(t.db, t.adapters, cfg("w2"), await t.claim("w2"));
+  assert.equal(t.sandbox.boxes.size, 1);
+  assert.deepEqual(await t.rows("SELECT state, provider_sandbox_id FROM machines"), [{ state: "running", provider_sandbox_id: "box-1" }]);
+});
+
+test("a process that exits without a result fails the turn but leaves the session usable (P3.2 D6)", async () => {
+  const t = await setup();
+  const session = await t.start();
+  t.sandbox.scripts.push([line("message", { text: "partial" })]);
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  const kinds = (await t.events(session.id)).map(([, k]) => k);
+  assert.deepEqual(kinds.slice(-3), ["message", "turn_failed", "session_status"]);
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
+  assert.deepEqual(await t.rows("SELECT state FROM messages"), [{ state: "failed" }]);
+});
+
+test("stopping the session cancels the turn: the harness is killed and the session stays stopped (P3.2 D5)", async () => {
+  const t = await setup();
+  const session = await t.start();
+  t.sandbox.scripts.push(ok);
+  t.sandbox.onRead = async (n) => { if (n === 1) await stopSession(t.db, t.org.id, session.id); };
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  assert.ok(t.sandbox.calls.some((c) => c.startsWith("kill")));
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "stopped");
+  assert.deepEqual(await t.rows("SELECT state FROM messages"), [{ state: "failed" }]);
+  assert.equal((await t.events(session.id)).at(-1)![1], "turn_failed");
+});
+
+test("idle sandboxes are paused after their deadline and resumed with the same conversation (D5, G3)", async () => {
+  const t = await setup();
+  const session = await t.start();
+  t.sandbox.scripts.push(ok);
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+
+  assert.equal(await sweepIdle(t.db, t.adapters), 0, "the grace period has not passed");
+  await t.db.query("UPDATE machines SET idle_at = now() - interval '1 second'");
+  assert.equal(await sweepIdle(t.db, t.adapters), 1);
+  assert.equal(await sweepIdle(t.db, t.adapters), 0);
+  assert.deepEqual([...t.sandbox.boxes.values()].map((b) => b.state), ["paused"]);
+
+  await sendMessage(t.db, t.org.id, session.id, "again");
+  t.sandbox.scripts.push([line("turn_completed")]);
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  assert.deepEqual([...t.sandbox.boxes.values()].map((b) => b.state), ["running"]);
+  assert.match(t.sandbox.commands[1]!, /h-1 again$/, "the second run resumes the harness session");
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
+});
+
+test("a session whose sandbox is gone fails instead of waiting (D5)", async () => {
+  const t = await setup();
+  const session = await t.start();
+  t.sandbox.scripts.push(ok);
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  await t.db.query("UPDATE machines SET idle_at = now() - interval '1 second'");
+  await sweepIdle(t.db, t.adapters);
+  t.sandbox.boxes.clear();
+
+  await sendMessage(t.db, t.org.id, session.id, "again");
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "failed");
+  assert.deepEqual((await t.rows("SELECT state FROM messages ORDER BY created_at")).map((r) => r.state), ["done", "failed"]);
+});
+
+test("the reconciler destroys orphans and finished sessions' sandboxes, and fails sessions whose sandbox vanished (L1)", async () => {
+  const t = await setup();
+  const kept = await t.start();
+  t.sandbox.scripts.push(ok);
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  await t.sandbox.create({}, "6f1c0a9e-0000-4000-8000-000000000000"); // tagged, but no row: a crash before the row existed
+
+  assert.equal(await reconcile(t.db, t.adapters), 1);
+  assert.deepEqual([...t.sandbox.boxes.keys()], ["box-1"]);
+  assert.equal((await getSession(t.db, t.org.id, kept.id)).status, "idle", "a live session's sandbox is left alone");
+
+  await stopSession(t.db, t.org.id, kept.id);
+  assert.equal(await reconcile(t.db, t.adapters), 1);
+  assert.equal(t.sandbox.boxes.size, 0);
+  assert.deepEqual(await t.rows("SELECT state FROM machines"), [{ state: "destroyed" }]);
+  assert.equal(await reconcile(t.db, t.adapters), 0);
+
+  const lost = await t.start();
+  t.sandbox.scripts.push(ok);
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  t.sandbox.boxes.clear();
+  await reconcile(t.db, t.adapters);
+  assert.equal((await getSession(t.db, t.org.id, lost.id)).status, "failed");
+});
+
+test("two workers claiming at once never share a message, and a session has one open message (D1, L2)", async () => {
+  const t = await setup();
+  const session = await t.start();
+  const claims = await Promise.all(["w1", "w2", "w3"].map((w) => claimTurn(t.db, w, 30_000)));
+  assert.equal(claims.filter(Boolean).length, 1);
+  await assert.rejects(t.db.query("INSERT INTO messages (session_id, author, text) VALUES ($1, 'user', 'x')", [session.id]));
+});
+
+test("the lease must outlast a few polls", () => {
+  assert.throws(() => WorkerConfig.parse({ pollMs: 1000, leaseMs: 1000 }));
+  assert.deepEqual(WorkerConfig.parse({}).pollMs, 1000);
+});
+
+test("a started worker runs a turn end to end and stops cleanly", async () => {
+  const t = await setup();
+  const session = await t.start();
+  t.sandbox.scripts.push(ok);
+  const stop = startWorker(t.db, t.adapters, { pollMs: 5, leaseMs: 1000, sweepMs: 5, reconcileMs: 5 });
+  for (let i = 0; i < 200 && (await getSession(t.db, t.org.id, session.id)).status !== "idle"; i++) await new Promise((r) => setTimeout(r, 10));
+  await stop();
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
+});

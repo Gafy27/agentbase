@@ -1,0 +1,48 @@
+// What a turn needs from a sandbox provider (P3.1 D2) and from a harness (P3.2). The worker knows only these two
+// shapes, so a provider or harness is added by writing one adapter. Neither exists yet; tests use fakes.ts.
+
+import type { Harness, Provider, SandboxSpec } from "../agent-spec/index.ts";
+import type { HarnessSpec } from "../harness/spec.ts";
+import type { EventKind } from "../storage/entities.ts";
+
+/** The provider no longer has the sandbox. The session cannot continue (D5). */
+export class SandboxGoneError extends Error {}
+
+export interface SandboxAdapter {
+  /** The base image build sandboxes start from (P3.1 D1). The machine row records it. */
+  readonly imageTag: string;
+  /** Creates a sandbox carrying `tag` (the machine row id) as a provider tag (P3.1 L1). Returns the provider's id. */
+  create(spec: SandboxSpec, tag: string): Promise<string>;
+  /** Every sandbox the service created at this provider, with its tag. */
+  list(): Promise<{ id: string; tag: string }[]>;
+  /** Starts `command` detached, output redirected to a log file named by `key`. */
+  start(id: string, command: string, key: string): Promise<{ pid: string; logPath: string }>;
+  /** The file's bytes from `offset` to its current end. */
+  read(id: string, path: string, offset: number): Promise<Buffer>;
+  alive(id: string, pid: string): Promise<boolean>;
+  kill(id: string, pid: string): Promise<void>;
+  /** Pause (E2B, InstaBox) or stop (Daytona): files survive either way. */
+  suspend(id: string): Promise<void>;
+  /** Throws SandboxGoneError when the provider no longer has it. */
+  resume(id: string): Promise<void>;
+  destroy(id: string): Promise<void>;
+}
+
+/** One output line of a harness, as one event. */
+export interface HarnessLine {
+  kind: EventKind;
+  payload: Record<string, unknown>;
+  harness_session_id?: string;
+}
+
+export interface HarnessAdapter {
+  /** The shell command that runs one message, resuming the conversation when `resumeId` is set. */
+  command(spec: HarnessSpec, prompt: string, resumeId: string | null): string;
+  /** Null for a line that is not an event (stderr, or an event this adapter has no kind for). */
+  parse(line: string): HarnessLine | null;
+}
+
+export interface Adapters {
+  sandboxes: Record<Provider, SandboxAdapter>;
+  harnesses: Record<Harness, HarnessAdapter>;
+}

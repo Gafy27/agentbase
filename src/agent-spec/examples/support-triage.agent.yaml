@@ -1,0 +1,47 @@
+# Example v1 agent spec (P1.1 design explained). Safe to commit: no secret values.
+agent:
+  name: support-triage
+  description: Triages inbound support tickets in Linear.
+
+run:
+  harness: claude-code
+  model:
+    id: claude-sonnet-5-5
+
+sandbox:
+  provider: e2b
+  cpu: 2
+  memory_gib: 4
+
+instructions:
+  - name: core
+    content:
+      text: |
+        You triage support tickets. For each ticket, read the linked issue,
+        label it by area and priority, and write one sentence explaining why.
+        Never close a ticket.
+
+mcp_servers:
+  - name: linear
+    transport: http
+    url: https://mcp.linear.app/mcp
+    headers:
+      Authorization: "Bearer ${LINEAR_TOKEN}"
+
+permissions:
+  allow:
+    - tool: read
+    - tool: grep
+  deny:
+    - tool: bash
+      match: "rm -rf *"
+    - tool: bash
+      match: "git push --force*"
+
+secrets:
+  - name: LINEAR_TOKEN
+    description: Linear API key for the triage bot
+    used_by: [mcp_servers/linear]
+
+env:
+  TRIAGE_QUEUE: support

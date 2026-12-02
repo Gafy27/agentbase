@@ -1,0 +1,61 @@
+// The sandbox adapter (P3.1 D2). A provider SDK supplies six calls (a Driver); everything else a turn needs (start a
+// detached process, read its log from a byte offset, check it, kill it) is plain shell run through the driver's `exec`.
+// So a provider needs no process or file API of its own, and adding one means writing one Driver.
+
+import { z } from "zod";
+import type { SandboxSpec } from "../agent-spec/index.ts";
+import type { SandboxAdapter } from "../worker/ports.ts";
+
+/** L1: the provider tag that carries the machine row id. */
+export const TAG = "agentbase_machine";
+
+export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "destroy"> & {
+  /** Every sandbox at the provider with its tags, labels or metadata. */
+  list(): Promise<{ id: string; tags: Record<string, string> }[]>;
+  /** Runs a shell command to completion and returns its stdout. Throws on a non-zero exit. */
+  exec(id: string, command: string): Promise<string>;
+};
+
+export const Config = z.object({
+  AGENTBASE_IMAGE_TAG: z.string().min(1),
+  /** Provider-side safety net (P3.1 D4): the provider pauses or stops a sandbox nobody has touched for this long. */
+  AGENTBASE_SAFETY_NET_MINUTES: z.coerce.number().int().positive().default(60),
+});
+export type Config = z.infer<typeof Config>;
+
+/** The snapshot or template a sandbox starts from: the spec's own image, else the base image build. */
+export const imageName = (spec: SandboxSpec, tag: string) => spec.image ?? `agentbase-${tag}`;
+
+const Key = z.string().regex(/^[\w-]+$/); // it becomes part of a path in a shell command
+const Pid = z.coerce.number().int().positive();
+export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+export function shellAdapter(driver: Driver, imageTag: string): SandboxAdapter {
+  const { exec } = driver;
+  return {
+    imageTag,
+    create: driver.create,
+    suspend: driver.suspend,
+    resume: driver.resume,
+    destroy: driver.destroy,
+    async list() {
+      return (await driver.list()).flatMap(({ id, tags }) => (tags[TAG] ? [{ id, tag: tags[TAG] }] : []));
+    },
+    async start(id, command, key) {
+      const logPath = `/tmp/agentbase/${Key.parse(key)}.log`;
+      // setsid makes the process its own group leader, so the pid is also the group id and kill reaches its children.
+      const out = await exec(id, `mkdir -p /tmp/agentbase; setsid sh -c ${quote(command)} >${logPath} 2>&1 </dev/null & echo $!`);
+      return { pid: String(Pid.parse(out.trim())), logPath };
+    },
+    async read(id, path, offset) {
+      return Buffer.from(await exec(id, `tail -c +${offset + 1} ${quote(path)} | base64 -w0`), "base64");
+    },
+    async alive(id, pid) {
+      // A process that exited but was not reaped shows state Z: that is not alive.
+      return (await exec(id, `ps -o stat= -p ${Pid.parse(pid)} | grep -qv '^Z' && echo 1 || echo 0`)).trim() === "1";
+    },
+    async kill(id, pid) {
+      await exec(id, `kill -- -${Pid.parse(pid)} 2>/dev/null; true`);
+    },
+  };
+}
