@@ -1,0 +1,64 @@
+# P4.1 CLI: login, apply, list, chat, stop
+
+Status: draft (architecture pass 1, 2026-12-01). Not reviewed. No D is BINDING. Gates Q17–Q18 open.
+Depends on: [P1.3](../phase-1/PHASE1_P1.3_THREAD_API.md), [P3.3](../phase-3/PHASE3_P3.3_CREDENTIALS.md); research [CLI surfaces](indexing/CLI_SURFACES.md).
+
+## Design explained
+
+The CLI is a thin client of the P1.3 API. It holds no state except where to find the API and which API key to use. It has five commands, the fewest that cover v1 (owner, t477u, t483u). [pass 1]
+
+| Command | What it does |
+|---------|--------------|
+| `login claude` / `login codex` | Connects the user's Claude or ChatGPT plan once, using the vendor's own sign-in on the user's machine (P3.3) |
+| `agent apply <file>` | Validates and applies a spec; prints name, version number and version id |
+| `agent list` | Lists the org's agents with their latest version |
+| `chat <agent>` | Starts a thread and opens an interactive chat; with a thread id, reconnects to an existing thread |
+| `stop <thread>` | Stops the thread and destroys its sandbox |
+
+In a chat, the user types a line and presses enter. The CLI sends it as a message, then prints the stream: assistant text as it arrives, one short line per tool call and result, and a prompt again when the thread goes idle. If the connection drops, the CLI reconnects with the last event id and continues where it stopped ([D3](#d3--reconnect-with-the-last-event-id)). Pressing Ctrl-C leaves the chat but keeps the thread, which then pauses after its idle grace period; `chat` with the thread id comes back to it ([D2](#d2--ctrl-c-leaves-the-chat-stop-ends-the-thread)). [pass 1]
+
+## Context and scope
+
+Omnara's CLI launches an agent from a YAML file and chats with it in the terminal; engrams' CLI creates a session, prints its logs and sends prompts to it ([Omnara README](https://github.com/omnara-ai/omnara), [engrams README](https://github.com/cortexapps/engrams)). The owner cut `attach`, `logs`, `send`, files and the machine shell from v1 (t477u).
+
+## Goals and non-goals
+
+**Goals**
+
+- **G1 —** A developer goes from a spec file to a chat in three commands. [pass 1]
+- **G2 —** Losing the network during a chat loses nothing on screen. [pass 1]
+
+**Non-goals**
+
+- Output formats for scripts, `attach`, `logs`, `send`, `show`, files, a machine shell, org and key management.
+
+## Decisions and rationale
+
+### D1 — Configuration from the environment first
+
+The CLI reads the API address and API key from environment variables, falling back to a config file in the user's config directory. It never prints the key. [pass 1]
+
+### D2 — Ctrl-C leaves the chat; `stop` ends the thread
+
+Leaving and stopping are different actions, so neither happens by accident. A second Ctrl-C while a turn is running does not cancel it in v1. See Q17. [pass 1]
+
+### D3 — Reconnect with the last event id
+
+The CLI remembers the last event id it printed and reconnects with it, with backoff. On `chat <thread>` it replays the thread's history from the start, then continues live. [pass 1]
+
+### D4 — `login` runs the vendor's own sign-in locally
+
+`login claude` runs Claude Code's `setup-token` if Claude Code is installed, otherwise asks the user to run it and paste the token. `login codex` runs Codex's login with file storage in a temporary directory, using device-code sign-in when asked, then uploads the file and deletes the temporary directory. Both need the vendor CLI on the user's machine. [pass 1]
+
+## Unresolved questions and blockers
+
+| Id | Assumption or unknown | Source or evidence gap | Affected decision / blocked work | Resolution needed |
+|----|-----------------------|------------------------|----------------------------------|-------------------|
+| Q17 | Ctrl-C leaves the chat and keeps the thread (proposed), or Ctrl-C stops the thread | Owner asked for chat and stop only (t477u) | D2 | Owner gate: A leave, explicit stop; B stop, risks losing a sandbox by accident |
+| Q18 | Distribute the CLI as an npm package (proposed, if Q5 picks TypeScript) or as a single binary | Depends on Q5 | Packaging | Owner gate: A npm, needs Node; B single binary, adds a build step |
+
+## Changelog
+
+| Pass | Date | Status | Ids | Change | Rejected | Picked by |
+|------|------|--------|-----|--------|----------|-----------|
+| 1 | 2026-12-01 | draft | G1–G2, D1–D4, Q17–Q18 | First pass | Separate `attach`, `send` and `logs` commands, folded into `chat` to keep v1 minimal. `login` through a browser page served by the API, needs a web surface v1 does not have | owner, t475u (CLI first), t476u (chat with agents), t477u (minimal), t483u (CLI login); D1–D4 detail proposed by designer, not reviewed |
