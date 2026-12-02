@@ -5,7 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { applyAgentSpec } from "../agent-spec/apply.ts";
 import { versionIdOf } from "../agent-spec/canonical.ts";
 import {
-  pgAgentStore, appendEvent, authenticate, createKey, createOrg, createSession, listEvents, migrate, revokeKey, sendMessage, stopSession,
+  pgAgentStore, appendEvent, appendEvents, authenticate, createKey, createOrg, createSession, listEvents, migrate, revokeKey, sendMessage, stopSession,
 } from "./store.ts";
 
 const EXAMPLE = readFileSync(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
@@ -105,6 +105,31 @@ test("events get gap-free sequence numbers and replay after a given one (D4)", a
   assert.deepEqual(events.map((e) => e.seq).sort(), [3, 4, 5]);
   assert.deepEqual((await listEvents(t.db, t.a.id, session.id)).map((e) => e.seq), [1, 2, 3, 4, 5]);
   assert.deepEqual((await listEvents(t.db, t.a.id, session.id, 4)).map((e) => e.seq), [5]);
+});
+
+test("a batch is stored in order with consecutive sequence numbers, or not at all (D4)", async () => {
+  const t = await setup();
+  const { session } = await sessionOn(t);
+  // The log positions are unique per message, so the batch belongs to one (as a turn's does).
+  const [{ id: message_id }] = (await t.db.query("SELECT id FROM messages WHERE session_id = $1", [session.id])).rows as { id: string }[];
+  const batch = [
+    { message_id, kind: "message" as const, payload: { delta: "a" }, log_end: 10 },
+    { message_id, kind: "message" as const, payload: { delta: "b" }, log_end: 20 },
+    { message_id, kind: "turn_completed" as const, payload: {}, log_end: 30 },
+  ];
+  await appendEvents(t.db, t.a.id, session.id, batch);
+  const stored = await listEvents(t.db, t.a.id, session.id);
+  assert.deepEqual(stored.map((e) => e.seq), [1, 2, 3, 4, 5]);
+  assert.deepEqual(stored.slice(2).map((e) => [e.kind, e.payload]), batch.map((b) => [b.kind, b.payload]));
+  const logEnds = (await t.db.query("SELECT log_end FROM events WHERE session_id = $1 AND seq >= 3 ORDER BY seq", [session.id])).rows;
+  assert.deepEqual(logEnds, [{ log_end: 10 }, { log_end: 20 }, { log_end: 30 }]);
+
+  // Another org's batch matches no session row, so it is refused and stores nothing.
+  await assert.rejects(appendEvents(t.db, t.b.id, session.id, batch), /not found/);
+  assert.equal((await listEvents(t.db, t.a.id, session.id)).length, 5);
+  // The batch is all or nothing: a repeated log position is refused as a whole.
+  await assert.rejects(appendEvents(t.db, t.a.id, session.id, [{ message_id, kind: "message", payload: {}, log_end: 10 }]));
+  assert.equal((await listEvents(t.db, t.a.id, session.id)).length, 5);
 });
 
 test("an event holding a plain API key is rejected, in the payload or the raw line (L1)", async () => {

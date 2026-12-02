@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { PGlite } from "@electric-sql/pglite";
 import { appendEvent, createKey, createOrg, migrate } from "../storage/store.ts";
-import { createServer } from "./server.ts";
+import { createServer, ServerConfig } from "./server.ts";
 
 const EXAMPLE = readFileSync(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
 
@@ -38,6 +38,11 @@ async function setup() {
 
 const ids = (sse: string) => [...sse.matchAll(/^id: (\d+)$/gm)].map((m) => Number(m[1]));
 const kinds = (sse: string) => [...sse.matchAll(/^event: (\w+)$/gm)].map((m) => m[1]);
+
+test("the stream checks for new events every 150 ms unless configured otherwise", () => {
+  assert.equal(ServerConfig.parse({}).pollMs, 150);
+  assert.throws(() => ServerConfig.parse({ pollMs: 0 }));
+});
 
 test("a call without a valid key is refused", async () => {
   const t = await setup();

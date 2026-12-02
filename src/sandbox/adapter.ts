@@ -47,12 +47,12 @@ export function shellAdapter(driver: Driver, imageTag: string): SandboxAdapter {
       const out = await exec(id, `mkdir -p /tmp/agentbase; setsid sh -c ${quote(command)} >${logPath} 2>&1 </dev/null & echo $!`);
       return { pid: String(Pid.parse(out.trim())), logPath };
     },
-    async read(id, path, offset) {
-      return Buffer.from(await exec(id, `tail -c +${offset + 1} ${quote(path)} | base64 -w0`), "base64");
-    },
-    async alive(id, pid) {
-      // A process that exited but was not reaped shows state Z: that is not alive.
-      return (await exec(id, `ps -o stat= -p ${Pid.parse(pid)} | grep -qv '^Z' && echo 1 || echo 0`)).trim() === "1";
+    async poll(id, pid, path, offset) {
+      // One command, so one provider call. Liveness is checked first, then the bytes are read, so a process seen to have
+      // exited has all its output in the chunk. A process that exited but was not reaped shows state Z: that is not alive.
+      const out = await exec(id, `ps -o stat= -p ${Pid.parse(pid)} | grep -qv '^Z' && echo 1 || echo 0; tail -c +${offset + 1} ${quote(path)} | base64 -w0`);
+      const end = out.indexOf("\n");
+      return { alive: out.slice(0, end).trim() === "1", chunk: Buffer.from(out.slice(end + 1), "base64") };
     },
     async kill(id, pid) {
       await exec(id, `kill -- -${Pid.parse(pid)} 2>/dev/null; true`);

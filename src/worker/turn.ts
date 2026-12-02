@@ -4,7 +4,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { EventInput } from "../storage/entities.ts";
-import { appendEvent, many, one, subscriptionFor, type Db } from "../storage/store.ts";
+import { appendEvent, appendEvents, many, one, subscriptionFor, type Db } from "../storage/store.ts";
 import type { Harness } from "../agent-spec/index.ts";
 import { quote } from "../sandbox/adapter.ts";
 import { open } from "../credentials/vault.ts";
@@ -91,15 +91,16 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
     let offset = (await one(db, z.object({ n: z.number().int() }),
       "SELECT coalesce(max(log_end), 0)::int AS n FROM events WHERE message_id = $1", [turn.id])).n;
     for (;;) {
-      if (!(await stillRunning())) {
+      // The lease is renewed while the log is read, so the two calls overlap. Events are stored only after the lease held.
+      const [running, { alive, chunk }] = await Promise.all([stillRunning(), sandbox.poll(sandboxId, pid, logPath, offset)]);
+      if (!running) {
         await sandbox.kill(sandboxId, pid);
         await emit({ kind: "turn_failed", payload: { reason: "cancelled" } });
         return await end("failed", "failed");
       }
-      // Alive is read first: if the process had exited, this read holds everything it wrote.
-      const exited = !(await sandbox.alive(sandboxId, pid));
-      const chunk = await sandbox.read(sandboxId, logPath, offset);
-      const usable = exited ? chunk.length : chunk.lastIndexOf(10) + 1; // a running process may be mid-line
+      // If the process had exited when it was polled, the chunk holds everything it wrote. A running one may be mid-line.
+      const usable = alive ? chunk.lastIndexOf(10) + 1 : chunk.length;
+      const batch: EventInput[] = [];
       for (let at = 0; at < usable;) {
         const newline = chunk.indexOf(10, at);
         const stop = newline < 0 ? usable : newline;
@@ -108,13 +109,14 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
         if (!line.trim()) continue;
         const parsed = harness.parse(line);
         if (!parsed) continue;
-        await emit({ kind: parsed.kind, payload: parsed.payload, raw: line, log_end: offset + Math.min(at, usable) });
+        batch.push({ message_id: turn.id, kind: parsed.kind, payload: parsed.payload, raw: line, log_end: offset + Math.min(at, usable) });
         if (parsed.harness_session_id) {
           await db.query("UPDATE sessions SET harness_session_id = $2 WHERE id = $1 AND harness_session_id IS NULL", [turn.session_id, parsed.harness_session_id]);
         }
       }
+      await appendEvents(db, turn.org_id, turn.session_id, batch);
       offset += usable;
-      if (exited) break;
+      if (!alive) break;
       await sleep(cfg.pollMs);
     }
 

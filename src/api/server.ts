@@ -36,24 +36,31 @@ type Reply = [status: number, body: unknown];
 
 const body = <T extends z.ZodType>(c: Ctx, schema: T) => json(c.req).then((raw) => schema.parse(raw));
 
+/** The statuses a session never leaves (P1.3 D3). */
+const ENDED = ["stopped", "failed"];
+
 /** D2: stored events after the client's last id, then new ones. The rows are the truth; the wait only sets how soon they show. */
 async function stream({ db, org, id, req, res, pollMs }: Ctx): Promise<void> {
   let after = LastEventId.parse(req.headers["last-event-id"]);
-  let session = await getSession(db, org, id);
+  await getSession(db, org, id); // a missing or foreign session is refused before the stream opens
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
   while (!res.closed) {
-    const events = await listEvents(db, org, id, after);
+    let events = await listEvents(db, org, id, after);
+    if (!events.length) {
+      // Nothing new: read the status after the empty list. If the session has ended, read the list once more, after the
+      // status, so no event stored before the end is left out (L2). A running session just waits.
+      if (!ENDED.includes((await getSession(db, org, id)).status)) {
+        res.write(": keepalive\n\n");
+        await sleep(pollMs);
+        continue;
+      }
+      events = await listEvents(db, org, id, after);
+      if (!events.length) break;
+    }
     for (const e of events) {
       res.write(`id: ${e.seq}\nevent: ${e.kind}\ndata: ${JSON.stringify(e)}\n\n`);
       after = e.seq;
     }
-    if (!events.length) {
-      // The status was read before the events, so a stopped or failed session with nothing left is finished (L2).
-      if (session.status === "stopped" || session.status === "failed") break;
-      res.write(": keepalive\n\n");
-      await sleep(pollMs);
-    }
-    session = await getSession(db, org, id);
   }
   res.end();
 }
@@ -97,7 +104,11 @@ function statusOf(err: unknown): number {
   return 500;
 }
 
-export function createServer(db: Db, { pollMs = 1000, secret }: { pollMs?: number; secret: Buffer }): Server {
+/** How often an open stream asks the database for new events. A read is cheap, so the wait is short. */
+export const ServerConfig = z.object({ pollMs: z.number().int().positive().default(150) });
+
+export function createServer(db: Db, { secret, ...options }: { secret: Buffer } & z.input<typeof ServerConfig>): Server {
+  const { pollMs } = ServerConfig.parse(options);
   return httpServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");

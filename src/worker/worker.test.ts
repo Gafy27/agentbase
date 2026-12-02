@@ -211,7 +211,7 @@ test("two workers claiming at once never share a message, and a session has one 
 test("the lease must outlast a few polls", () => {
   const key = KEY.toString("base64");
   assert.throws(() => WorkerConfig.parse({ AGENTBASE_SECRET_KEY: key, pollMs: 1000, leaseMs: 1000 }));
-  assert.deepEqual(WorkerConfig.parse({ AGENTBASE_SECRET_KEY: key }).pollMs, 1000);
+  assert.deepEqual(WorkerConfig.parse({ AGENTBASE_SECRET_KEY: key }).pollMs, 250);
   assert.throws(() => WorkerConfig.parse({}), "the worker refuses to start without the key");
 });
 

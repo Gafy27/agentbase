@@ -1,5 +1,7 @@
 # The service's base image (P3.1 D1). Build it once per provider, name it agentbase-<tag>, and set AGENTBASE_IMAGE_TAG to
-# <tag>; E2B sized variants are named agentbase-<tag>-<cpu>x<memory_gib>. Harness versions are pinned because headless
+# <tag>; E2B sized variants are named agentbase-<tag>-<cpu>x<memory_gib>. InstaBox has no Dockerfile build: the worker makes
+# its snapshot from this file's RUN steps (src/sandbox/instabox-bake.ts), so keep the steps plain shell.
+# Harness versions are pinned because headless
 # flags change between releases (P3.2 B-10): bump them here and cut a new tag.
 FROM node:22-bookworm-slim
 

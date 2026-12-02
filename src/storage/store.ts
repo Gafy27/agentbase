@@ -225,6 +225,26 @@ export async function appendEvent(db: Db, org: string, sessionId: string, input:
     [org, sessionId, e.message_id, e.kind, JSON.stringify(e.payload), e.raw, e.log_end]);
 }
 
+/**
+ * Appends events in the order given, in one statement, so a batch costs one round trip however long it is. The sequence
+ * numbers are consecutive, as with appendEvent.
+ */
+export async function appendEvents(db: Db, org: string, sessionId: string, inputs: EventInput[]): Promise<void> {
+  if (inputs.length === 0) return;
+  const es = inputs.map((input) => EventInput.parse(input));
+  const stored = await many(db, z.object({ seq: z.number().int() }),
+    `WITH s AS (UPDATE sessions SET last_seq = last_seq + $3::int WHERE id = $2 AND org_id = $1 RETURNING last_seq)
+     INSERT INTO events (session_id, seq, message_id, kind, payload, raw, log_end)
+     SELECT $2::uuid, s.last_seq - $3::int + t.n, t.message_id, t.kind, t.payload, t.raw, t.log_end
+     FROM s CROSS JOIN unnest($4::uuid[], $5::text[], $6::jsonb[], $7::text[], $8::int[])
+       WITH ORDINALITY AS t(message_id, kind, payload, raw, log_end, n)
+     RETURNING seq`,
+    [org, sessionId, es.length, es.map((e) => e.message_id), es.map((e) => e.kind), es.map((e) => JSON.stringify(e.payload)),
+      es.map((e) => e.raw), es.map((e) => e.log_end)]);
+  // An update that matched nothing means the org does not own the session: then nothing was stored either.
+  if (stored.length !== es.length) throw new NotFoundError("not found");
+}
+
 /** Events after `afterSeq`, in order. This is the replay behind SSE resume (P1.3). */
 export function listEvents(db: Db, org: string, sessionId: string, afterSeq = 0): Promise<Event[]> {
   return many(db, Event,

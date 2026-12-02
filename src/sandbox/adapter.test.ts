@@ -8,13 +8,14 @@ import { promisify } from "node:util";
 import { Config, imageName, shellAdapter, TAG, type Driver } from "./adapter.ts";
 
 const run = promisify(execFile);
+let execs = 0;
 const local: Driver = {
   create: async () => "local",
   suspend: async () => {},
   resume: async () => {},
   destroy: async () => {},
   list: async () => [{ id: "a", tags: { [TAG]: "m1" } }, { id: "b", tags: {} as Record<string, string> }],
-  exec: async (_id, command) => (await run("bash", ["-c", command])).stdout,
+  exec: async (_id, command) => { execs++; return (await run("bash", ["-c", command])).stdout; },
 };
 const sandbox = shellAdapter(local, "t1");
 
@@ -22,26 +23,30 @@ test("list keeps only sandboxes that carry the machine tag", async () => {
   assert.deepEqual(await sandbox.list(), [{ id: "a", tag: "m1" }]);
 });
 
-test("a started process is read from an offset, then seen to exit", async () => {
+test("a started process is polled from an offset, and seen to exit; each poll is one provider call", async () => {
   const key = `t-${Date.now()}`;
   const { pid, logPath } = await sandbox.start("x", "echo 'it''s'; sleep 0.3; echo héllo", key);
   assert.equal(logPath, `/tmp/agentbase/${key}.log`);
-  assert.equal(await sandbox.alive("x", pid), true);
-  while (await sandbox.alive("x", pid)) await sleep(50);
-  assert.equal((await sandbox.read("x", logPath, 0)).toString(), "its\nhéllo\n");
-  assert.equal((await sandbox.read("x", logPath, 4)).toString(), "héllo\n");
+  const before = execs;
+  const first = await sandbox.poll("x", pid, logPath, 0);
+  assert.equal(execs - before, 1, "one poll is one exec");
+  assert.equal(first.alive, true);
+  let last = await sandbox.poll("x", pid, logPath, 0);
+  while (last.alive) { await sleep(50); last = await sandbox.poll("x", pid, logPath, 0); }
+  assert.equal(last.chunk.toString(), "its\nhéllo\n", "an exit seen by a poll comes with all the output");
+  assert.equal((await sandbox.poll("x", pid, logPath, 4)).chunk.toString(), "héllo\n");
 });
 
 test("kill ends the process and its children", async () => {
   const { pid } = await sandbox.start("x", "sleep 30 & wait", `k-${Date.now()}`);
   await sandbox.kill("x", pid);
   await sleep(100);
-  assert.equal(await sandbox.alive("x", pid), false);
+  assert.equal((await sandbox.poll("x", pid, "/tmp/agentbase/none.log", 0)).alive, false);
 });
 
 test("a key or pid that is not plain is refused before it reaches a shell", async () => {
   await assert.rejects(sandbox.start("x", "true", "a; rm -rf /"));
-  await assert.rejects(sandbox.alive("x", "1; echo"));
+  await assert.rejects(sandbox.poll("x", "1; echo", "/tmp/x.log", 0));
 });
 
 test("config needs an image tag; the image is the spec's own or the base build", () => {

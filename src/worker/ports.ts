@@ -17,9 +17,8 @@ export interface SandboxAdapter {
   list(): Promise<{ id: string; tag: string }[]>;
   /** Starts `command` detached, output redirected to a log file named by `key`. */
   start(id: string, command: string, key: string): Promise<{ pid: string; logPath: string }>;
-  /** The file's bytes from `offset` to its current end. */
-  read(id: string, path: string, offset: number): Promise<Buffer>;
-  alive(id: string, pid: string): Promise<boolean>;
+  /** One provider call: whether the process is alive, and the log's bytes from `offset` to its current end. */
+  poll(id: string, pid: string, path: string, offset: number): Promise<{ alive: boolean; chunk: Buffer }>;
   kill(id: string, pid: string): Promise<void>;
   /** Pause (E2B, InstaBox) or stop (Daytona): files survive either way. */
   suspend(id: string): Promise<void>;

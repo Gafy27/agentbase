@@ -32,13 +32,13 @@ export class FakeSandbox implements SandboxAdapter {
     this.pending.set(`${id}:${key}`, [...(this.scripts.shift() ?? [])]);
     return { pid: key, logPath };
   }
-  async read(id: string, path: string, offset: number) {
+  async poll(id: string, pid: string, path: string, offset: number) {
+    const alive = (this.pending.get(`${id}:${pid}`)?.length ?? 0) > 0;
     await this.onRead(++this.reads);
     const next = this.pending.get(`${id}:${path.split("/").pop()!.replace(".log", "")}`)?.shift();
     if (next !== undefined) this.files.set(path, Buffer.concat([this.files.get(path)!, Buffer.from(next + "\n")]));
-    return this.files.get(path)!.subarray(offset);
+    return { alive, chunk: this.files.get(path)!.subarray(offset) };
   }
-  async alive(id: string, pid: string) { return (this.pending.get(`${id}:${pid}`)?.length ?? 0) > 0; }
   async kill(id: string, pid: string) { this.pending.delete(`${id}:${pid}`); this.calls.push(`kill ${pid}`); }
   async suspend(id: string) { this.boxes.get(id)!.state = "paused"; this.calls.push(`suspend ${id}`); }
   async resume(id: string) {

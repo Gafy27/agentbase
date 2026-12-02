@@ -3,7 +3,7 @@ import type { SandboxAdapter } from "../worker/ports.ts";
 import { Config, shellAdapter } from "./adapter.ts";
 import { daytonaDriver } from "./daytona.ts";
 import { e2bDriver } from "./e2b.ts";
-import { instaboxDriver } from "./instabox.ts";
+import { instaboxDriver, InstaboxConfig } from "./instabox.ts";
 
 /** The variable each provider's SDK reads its key from. */
 const KEY_VARIABLE: Record<Provider, string> = { e2b: "E2B_API_KEY", daytona: "DAYTONA_API_KEY", instabox: "INSTABOX_API_KEY" };
@@ -18,7 +18,7 @@ export function sandboxAdapters(env: Record<string, string | undefined> = proces
   const all: Record<Provider, SandboxAdapter> = {
     e2b: adapter(e2bDriver(cfg)),
     daytona: adapter(daytonaDriver(cfg)),
-    instabox: adapter(instaboxDriver(cfg)),
+    instabox: adapter(instaboxDriver(cfg, InstaboxConfig.parse(env))),
   };
   return Object.fromEntries(PROVIDERS.filter((p) => env[KEY_VARIABLE[p]]).map((p) => [p, all[p]]));
 }

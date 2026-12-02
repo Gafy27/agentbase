@@ -14,7 +14,7 @@ import { runTurn } from "./turn.ts";
 const ms = (fallback: number) => z.number().int().positive().default(fallback);
 
 export const WorkerConfig = z.object({
-  pollMs: ms(1000),
+  pollMs: ms(250),
   leaseMs: ms(30_000),
   sweepMs: ms(60_000),
   reconcileMs: ms(300_000),
