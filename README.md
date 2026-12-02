@@ -49,7 +49,6 @@ npm install
 cat > .env <<'EOF'
 DATABASE_URL=postgres://user:pass@localhost:5432/agentbase
 AGENTBASE_SECRET_KEY=<output of: openssl rand -base64 32>
-AGENTBASE_IMAGE_TAG=<your base image tag>
 E2B_API_KEY=...            # any one or more sandbox provider keys
 EOF
 
@@ -58,6 +57,7 @@ npm run bootstrap
 
 # 4. Start the API and a worker
 npm run serve              # session API on :3000
+npm run proxy              # model proxy on :3001: sandboxes hold a placeholder, this holds the credential
 npm run worker             # runs turns in sandboxes
 
 # 5. Use the CLI
@@ -69,11 +69,11 @@ npm run cli -- chat support-triage
 npm run cli -- stop <session-id>
 ```
 
-The base sandbox image is defined in [`image/Dockerfile`](image/Dockerfile). Build it for your provider as `agentbase-<tag>` and set `AGENTBASE_IMAGE_TAG` to `<tag>`. Harness versions are pinned there.
+The base sandbox image is defined in [`image/Dockerfile`](image/Dockerfile). Harness versions are pinned there. Its name is `agentbase-<12 hex of a hash of the RUN steps>`, so changing the Dockerfile gives a new image, and `npm run release-check` prints the name for each provider. A spec with its own `image` uses that image as it is and never triggers a build.
 
-On Freestyle the operator makes the snapshot `agentbase-<tag>` with `vm.snapshot({ slug: "agentbase-<tag>" })` from a VM that has the recipe installed. The worker boots each sandbox from that slug and never builds it.
+On InstaBox and Freestyle nobody imports anything. The first sandbox created on a connection whose account has no such snapshot builds it: a fresh builder runs the Dockerfile's RUN steps, the tools are checked, the snapshot is saved under that name and the builder is deleted. The session waits and shows "building the base image, a few minutes". Only one worker builds per connection and image (the others wait, and a build older than `AGENTBASE_IMAGE_BUILD_MINUTES` counts as dead). A failed build fails the turn with the provider's error and the image name. Snapshots are private to the key's account, so every connection builds its own once. The InstaBox key needs the `images:read` and `images:write` scopes. A Freestyle snapshot fixes its hardware at the platform's default size.
 
-On InstaBox the operator imports the pushed image as the snapshot `agentbase-<tag>` (P6.1 D4). The worker never builds it. If the snapshot is missing, a session's sandbox create fails and the error names the snapshot. Snapshots are private to the API key's account, so "shared" means every sandbox made with that key. The key needs the `images:read` and `images:write` scopes.
+E2B and Daytona have no build step: publish the image to the provider yourself under the name `release-check` prints.
 
 ## Writing an agent
 
@@ -175,6 +175,7 @@ src/
 ├── storage/      Postgres schema, typed store, bootstrap (orgs, keys, agents, sessions, events, users)
 ├── auth/         Argon2id passwords, hashed sessions, CLI handoff, login throttling
 ├── credentials/  AES-256-GCM vault for subscription tokens; run-credential choice and scrubbing
+├── proxy/        Model proxy: swaps a turn's placeholder for the real credential and streams the provider's answer back
 ├── api/          Session API and SSE stream
 ├── worker/       Turn loop, leases, idle tracking, maintenance
 ├── sandbox/      E2B, Daytona, InstaBox and Freestyle adapters behind one interface
@@ -189,15 +190,19 @@ Design notes, decisions and open questions live in [`phases/`](phases/README.md)
 | Variable | Used by | Purpose |
 |---|---|---|
 | `DATABASE_URL` | API, worker, bootstrap | Postgres connection string |
-| `AGENTBASE_SECRET_KEY` | API, worker | Base64 of 32 random bytes; seals stored subscription tokens. Lose it and those tokens must be reconnected. |
-| `AGENTBASE_IMAGE_TAG` | Worker | Which base image to start sandboxes from |
-| `PORT` | API | Defaults to `3000` |
+| `AGENTBASE_SECRET_KEY` | API, worker, proxy | Base64 of 32 random bytes; seals stored subscription tokens. Lose it and those tokens must be reconnected. |
+| `AGENTBASE_IMAGE_BUILD_MINUTES`, `AGENTBASE_IMAGE_STEP_MINUTES`, `AGENTBASE_IMAGE_POLL_SECONDS`, `INSTABOX_BASE_TEMPLATE` | Worker | Base-image build: longest whole build before it counts as dead (30), longest single step (10), how often a waiting worker checks (15 s), and the InstaBox template the builder starts from (`universal`) |
+| `AGENTBASE_MODEL_PROXY_URL` | Worker | The proxy's public address; sandboxes send model requests there |
+| `AGENTBASE_SUBSCRIPTION_USERS` | Worker, proxy | Comma-separated user ids whose subscription may be routed through the proxy. Empty means nobody. |
+| `AGENTBASE_ANTHROPIC_UPSTREAM`, `AGENTBASE_PROXY_MAX_IN_FLIGHT`, `AGENTBASE_PROXY_REQUEST_MS`, `AGENTBASE_PROXY_RETRY_AFTER_S` | Proxy | Provider address (default `https://api.anthropic.com`), requests in flight per credential (8), longest request (600000 ms), retry hint (1 s) |
+| `PORT` | API, proxy | Defaults to `3000` (API) and `3001` (proxy) |
 | `E2B_API_KEY`, `DAYTONA_API_KEY`, `INSTABOX_API_KEY`, `FREESTYLE_API_KEY` | Worker | A provider is enabled when its key is set |
 
 ## Scripts
 
 ```bash
 npm run serve        # session API
+npm run proxy        # model proxy
 npm run worker       # turn worker
 npm run cli -- ...   # the CLI
 npm run bootstrap    # schema, first org and key

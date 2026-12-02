@@ -5,8 +5,9 @@ import { randomUUID } from "node:crypto";
 import * as readline from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { Event } from "../storage/entities.ts";
+import { Event, SessionStatusPayload } from "../storage/entities.ts";
 import { ApiError, MessageRef, SessionRef, api, send, sse } from "./api.ts";
+import { DEFAULT_WIDTH, renderer, styled, type RenderOptions } from "./render.ts";
 
 /** P1.3 D3: a session in either state never runs another turn (L2), so its stream ends. */
 const ENDED: readonly string[] = ["stopped", "failed"];
@@ -15,9 +16,13 @@ const Id = z.uuid();
 /** Retries wait longer each time, up to a cap, so a flaky network is not hammered. */
 const backoff = (failures: number) => Math.min(250 * 2 ** failures, 8000);
 
-/** `target` is an agent name (a new session, with the first line typed as its first message) or a session id (reconnect). */
-export async function chat(target: string): Promise<void> {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+/**
+ * `target` is an agent name (a new session, with the first line typed as its first message) or a session id (reconnect).
+ * `full` shows every line of a tool result (P11.1 D3). Color follows the terminal and NO_COLOR (P11.1 D4).
+ */
+export async function chat(target: string, full = false): Promise<void> {
+  const color = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: styled(color)("prompt", "> ") });
   const quit = new AbortController();
   rl.on("SIGINT", () => rl.close()); // Ctrl-C leaves the chat (Q17, option A)
   rl.on("close", () => quit.abort()); // Ctrl-D does too; so does closing rl once the session has ended
@@ -28,7 +33,7 @@ export async function chat(target: string): Promise<void> {
   try {
     const sessionId = Id.safeParse(target).success ? target : await newSession(rl, target, sent, quit.signal);
     id = sessionId;
-    const show = render(rl, sent);
+    const show = render(rl, { full, color, width: process.stdout.columns ?? DEFAULT_WIDTH, sent });
     const streaming = follow(sessionId, quit.signal, (e) => {
       ended = show(e);
       return ended;
@@ -56,7 +61,7 @@ async function newSession(rl: readline.Interface, agent: string, sent: string[],
 /** Asks again on an empty line: a session always starts with a message (P1.3 D1). */
 async function firstLine(rl: readline.Interface, signal: AbortSignal): Promise<string> {
   for (;;) {
-    const text = (await rl.question("> ", { signal })).trim();
+    const text = (await rl.question(rl.getPrompt(), { signal })).trim();
     if (text) return text;
   }
 }
@@ -76,41 +81,19 @@ async function say(rl: readline.Interface, id: string, sent: string[], line: str
 }
 
 /** Prints one event. Returns true when the session has ended. Shows the prompt again when a turn finishes (idle). */
-function render(rl: readline.Interface, sent: string[]) {
-  const write = (s: string) => process.stdout.write(s);
+function render(rl: readline.Interface, options: RenderOptions) {
+  const show = renderer(options);
   return (e: Event): boolean => {
-    const p = e.payload;
-    switch (e.kind) {
-      case "message":
-        if (typeof p.delta === "string") write(p.delta);
-        else if (p.author === "user") {
-          const mine = sent.indexOf(String(p.text));
-          if (mine >= 0) sent.splice(mine, 1);
-          else write(`\n> ${p.text}\n`);
-        }
-        return false;
-      case "tool_call":
-        write(`\n[tool] ${p.name}\n`);
-        return false;
-      case "tool_result":
-        write("[tool result]\n");
-        return false;
-      case "turn_completed":
-        write("\n");
-        return false;
-      case "turn_failed":
-        write(`\n! turn failed: ${p.reason}\n`);
-        return false;
-      case "session_status":
-        if (p.status === "idle") rl.prompt();
-        if (ENDED.includes(String(p.status))) {
-          write(`session ${p.status}\n`);
-          return true;
-        }
-        return false;
-      default:
-        return false;
+    if (e.kind !== "session_status") {
+      process.stdout.write(show(e));
+      return false;
     }
+    const { status, reason } = SessionStatusPayload.parse(e.payload);
+    if (reason) process.stdout.write(`${reason}\n`); // e.g. building the base image (P6.1)
+    if (status === "idle") rl.prompt();
+    if (!ENDED.includes(status)) return false;
+    process.stdout.write(`session ${status}\n`);
+    return true;
   };
 }
 

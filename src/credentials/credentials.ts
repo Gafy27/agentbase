@@ -4,7 +4,6 @@
 // (Q14, owner-only), the ChatGPT refresh (Q16, B-19), and the model proxy and its wiring into the worker (D3).
 
 import { z } from "zod";
-import type { Harness } from "../agent-spec/index.ts";
 
 export const ModelProvider = z.enum(["anthropic", "openai"]);
 export type ModelProvider = z.infer<typeof ModelProvider>;
@@ -16,10 +15,7 @@ export type ProxiedProvider = z.infer<typeof ProxiedProvider>;
 /** P10.1 D11, L7: the people whose subscription may be routed through the proxy, as a comma-separated list of user ids. */
 export const SubscriptionUsers = z.string().default("").transform((s) => s.split(",").map((id) => id.trim()).filter(Boolean)).pipe(z.array(z.uuid()));
 
-/** The provider each harness talks to. Typed as a full Record, so a new harness cannot ship without one. */
-const HARNESS_PROVIDER: Record<Harness, ModelProvider> = { "claude-code": "anthropic", codex: "openai" };
-
-/** D2: a subscription belongs to one person (the API key that connected it); an API key belongs to the org. */
+/** D2: a subscription belongs to one person; an API key belongs to the org. */
 export const CredentialRef = z.object({
   kind: z.enum(["api_key", "subscription"]),
   provider: ModelProvider,
@@ -30,16 +26,17 @@ export type CredentialRef = z.infer<typeof CredentialRef>;
 
 export class NoCredentialError extends Error {}
 
+/** Who pays for a turn: the sender's own subscription, or the org's key for the provider (P9.1 D3). */
+export const Payer = z.enum(["subscription", "api_key"]);
+export type Payer = z.infer<typeof Payer>;
+
 /**
- * D4: the subscription for the harness's provider wins (Q15, proposed option A); else the org API key for it; else the
- * run cannot start. `owned` must already be limited to the session's own API key (D2).
+ * P9.1 D3: the sender's live subscription pays when the operator lets this person use one; otherwise the org's key pays;
+ * otherwise nothing does, and the turn fails before any sandbox is created.
  */
-export function pickCredential(harness: Harness, owned: CredentialRef[]): CredentialRef {
-  const provider = HARNESS_PROVIDER[harness];
-  const match = owned.find((c) => c.provider === provider && c.kind === "subscription")
-    ?? owned.find((c) => c.provider === provider && c.kind === "api_key");
-  if (!match) throw new NoCredentialError(`no ${provider} credential: add a ${provider} API key or connect a ${provider} subscription`);
-  return match;
+export function payerFor(c: { subscription: boolean; allowed: boolean; api_key: boolean }): Payer | null {
+  if (c.subscription && c.allowed) return "subscription";
+  return c.api_key ? "api_key" : null;
 }
 
 /** D1: the secret manager, as a port. Q13 is open, so there is no real adapter yet; tests use a Map. */

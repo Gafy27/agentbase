@@ -1,7 +1,7 @@
 // The worker process (P2.1). Run with `npm run worker`. It builds the adapters from the environment and runs the loops in
 // worker.ts. On SIGINT or SIGTERM it finishes the turn in progress; a second signal stops it at once, and the lease lets
 // another worker finish the turn.
-//   DATABASE_URL=postgres://... AGENTBASE_IMAGE_TAG=<tag> AGENTBASE_SECRET_KEY=<base64 of 32 bytes>
+//   DATABASE_URL=postgres://... AGENTBASE_SECRET_KEY=<base64 of 32 bytes>
 //   AGENTBASE_MODEL_PROXY_URL=https://... [AGENTBASE_SUBSCRIPTION_USERS=<user ids>] npm run worker
 
 import pg from "pg";

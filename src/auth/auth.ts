@@ -3,8 +3,8 @@
 
 import * as crypto from "node:crypto";
 import { z } from "zod";
-import { newSecret } from "../storage/entities.ts";
-import { PG_UNIQUE_VIOLATION, hashSecret, many, one, type Db } from "../storage/store.ts";
+import { Email, newSecret } from "../storage/entities.ts";
+import { PG_UNIQUE_VIOLATION, audit, hashSecret, many, one, type Db } from "../storage/store.ts";
 
 // Node has crypto.argon2 (24.7+), but @types/node 22 does not declare it yet, so it is typed here. Remove the cast when @types/node is 24+.
 const { randomBytes, timingSafeEqual } = crypto;
@@ -17,9 +17,6 @@ const argon2 = (crypto as unknown as {
 export class AuthError extends Error {}
 
 // --- Inputs ---
-
-// D1: the username is the email, trimmed and lower-cased.
-const Email = z.string().trim().toLowerCase().pipe(z.email({ error: "enter a valid email address" }));
 
 // D3: 1 to 128 characters, any characters, no composition rules. The 15-character minimum was removed by the owner.
 const Password = z.string()
@@ -86,16 +83,36 @@ async function recordFailure(db: Db, keys: string[]): Promise<void> {
 
 // --- Signup and login ---
 
-/** D2: one statement creates the org and its owner, so there is never an org without a user. The org is named after the email. */
+/**
+ * D2, P9.1 D1, D6: creates the person with either their membership of the org that added them (by email or by invite code) and
+ * no org of their own, or, when nobody added them, a personal org they own named after the email. Each is one statement, so
+ * there is never a person without a membership.
+ */
 export async function signup(db: Db, form: unknown): Promise<string> {
-  const { email, password } = Credentials.parse(form);
+  const { email, password, invite } = Credentials.extend({ invite: z.string().trim().optional() }).parse(form);
   const hash = await hashPassword(password);
+  const id = crypto.randomUUID();
+  const Made = z.object({ id: z.uuid(), org: z.uuid() });
   try {
-    return (await one(db, z.object({ id: z.uuid() }),
-      `WITH o AS (INSERT INTO orgs (name) VALUES ($1::text) RETURNING id)
-       INSERT INTO users (org_id, email, password_hash) SELECT id, $1::text, $2::text FROM o RETURNING id`,
-      [email, hash])).id;
+    const added = await many(db, Made,
+      `WITH claim AS (UPDATE invites SET redeemed_at = now(), redeemed_by = $2::uuid
+         WHERE redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > now() AND (code_hash = $1 OR email = $3::text)
+         RETURNING org_id, role, created_by),
+       u AS (INSERT INTO users (id, email, password_hash) SELECT $2::uuid, $3::text, $4::text WHERE EXISTS (SELECT 1 FROM claim) RETURNING id),
+       m AS (INSERT INTO memberships (org_id, user_id, role, invited_by) SELECT c.org_id, u.id, c.role, c.created_by FROM claim c, u
+         RETURNING user_id, org_id)
+       SELECT user_id AS id, org_id AS org FROM m`, [invite ? hashSecret(invite) : null, id, email, hash]);
+    for (const m of added) await audit(db, m.org, m.id, "invite.redeem", m.id);
+    if (added[0]) return added[0].id;
+    if (invite) throw new AuthError("the invite is invalid, used or expired");
+    const made = await one(db, Made,
+      `WITH o AS (INSERT INTO orgs (name) VALUES ($1::text) RETURNING id),
+       u AS (INSERT INTO users (id, email, password_hash) VALUES ($3::uuid, $1::text, $2::text) RETURNING id),
+       m AS (INSERT INTO memberships (org_id, user_id, role) SELECT o.id, u.id, 'owner' FROM o, u RETURNING user_id, org_id)
+       SELECT user_id AS id, org_id AS org FROM m`, [email, hash, id]);
+    return made.id;
   } catch (err) {
+    if (err instanceof AuthError) throw err;
     if ((err as { code?: string }).code === PG_UNIQUE_VIOLATION) throw new AuthError("could not create the account");
     throw err;
   }
@@ -121,25 +138,31 @@ export async function login(db: Db, form: unknown, ip: string): Promise<string> 
 // Q21 (proposed): a login code lasts a minute; a CLI token lasts 90 days or until logout.
 const LIFETIME_SECONDS = { code: 60, cli: 90 * 24 * 60 * 60 };
 
-async function issue(db: Db, userId: string, kind: "code" | "cli"): Promise<string> {
+/** A token works in one org (P9.1 Q53): the org is set when it is issued, and org switch changes it. */
+async function issue(db: Db, userId: string, kind: "code" | "cli", orgId: string): Promise<string> {
   const secret = newSecret();
   await db.query(
-    "INSERT INTO tokens (user_id, kind, token_hash, expires_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4::float8))",
-    [userId, kind, hashSecret(secret), LIFETIME_SECONDS[kind]]);
+    "INSERT INTO tokens (user_id, kind, token_hash, expires_at, org_id) VALUES ($1, $2, $3, now() + make_interval(secs => $4::float8), $5)",
+    [userId, kind, hashSecret(secret), LIFETIME_SECONDS[kind], orgId]);
   return secret;
 }
 
-/** D5: the one-time code the browser carries back to the CLI's localhost callback. */
-export const issueCode = (db: Db, userId: string) => issue(db, userId, "code");
+/** D5: the one-time code the browser carries back to the CLI's localhost callback. It works in the person's oldest active org. */
+export async function issueCode(db: Db, userId: string): Promise<string> {
+  const [home] = await many(db, z.object({ org_id: z.uuid() }),
+    "SELECT org_id FROM memberships WHERE user_id = $1 AND status = 'active' ORDER BY joined_at LIMIT 1", [userId]);
+  if (!home) throw new AuthError("this account is not in any org: ask an owner for an invite");
+  return issue(db, userId, "code", home.org_id);
+}
 
-/** D5: a code works once, and only until it expires. Exchanging it gives a CLI token. */
+/** D5: a code works once, and only until it expires. Exchanging it gives a CLI token for the code's org. */
 export async function exchangeCode(db: Db, code: string): Promise<string> {
-  const [row] = await many(db, z.object({ user_id: z.uuid() }),
+  const [row] = await many(db, z.object({ user_id: z.uuid(), org_id: z.uuid() }),
     `UPDATE tokens SET revoked_at = now()
-     WHERE token_hash = $1 AND kind = 'code' AND revoked_at IS NULL AND expires_at > now() RETURNING user_id`,
+     WHERE token_hash = $1 AND kind = 'code' AND revoked_at IS NULL AND expires_at > now() RETURNING user_id, org_id`,
     [hashSecret(code)]);
   if (!row) throw new AuthError("the login code is invalid or has expired");
-  return issue(db, row.user_id, "cli");
+  return issue(db, row.user_id, "cli", row.org_id);
 }
 
 /** D4: logout revokes the CLI token it is given. Any other value does nothing. */

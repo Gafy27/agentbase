@@ -11,7 +11,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { createServer } from "../api/server.ts";
-import { appendEvent, createKey, createOrg, migrate } from "../storage/store.ts";
+import { signup } from "../auth/auth.ts";
+import { newSecret } from "../storage/entities.ts";
+import { appendEvent, createKey, createOrg, hashSecret, migrate } from "../storage/store.ts";
 import { follow } from "./chat.ts";
 import { CliError, configPath, readConfig, settings, writeConfig } from "./config.ts";
 import { run } from "./main.ts";
@@ -25,7 +27,7 @@ async function setup() {
   const db = new PGlite();
   await migrate(db);
   const org = await createOrg(db, "acme");
-  const { key } = await createKey(db, org.id);
+  const { key } = await createKey(db, org.id, null);
   const server = createServer(db, { pollMs: 10, secret: randomBytes(32) }).listen(0);
   const url = `http://localhost:${(server.address() as AddressInfo).port}`;
   Object.assign(process.env, { AGENTBASE_URL: url, AGENTBASE_API_KEY: key, XDG_CONFIG_HOME: mkdtempSync(join(tmpdir(), "agentbase-cli-")) });
@@ -222,4 +224,24 @@ test("a missing agent or session is a clear error, and an unknown command prints
 
 test("provider add refuses to run without a terminal, so the key is never typed where a pipe or history could keep it (P8.1 D2, L2)", async () => {
   await assert.rejects(run(["provider", "add", "e2b"]), /needs a terminal/);
+});
+
+test("member add, member list and org list work as an owner, and a bare org key is refused (P9.1 D2, D6)", async () => {
+  const t = await setup();
+  try {
+    await assert.rejects(run(["member", "add", "dev@example.com"]), /cannot do this|HTTP 403|sign in as a person/);
+
+    // The CLI sends whatever bearer it is given, and a CLI token is one (P1.4 D4).
+    const { id } = (await t.db.query("INSERT INTO users (email, password_hash) VALUES ('boss@acme.test', 'x') RETURNING id")).rows[0] as { id: string };
+    await t.db.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')", [t.org.id, id]);
+    const token = newSecret();
+    await t.db.query("INSERT INTO tokens (user_id, org_id, kind, token_hash, expires_at) VALUES ($1, $2, 'cli', $3, now() + interval '1 day')", [id, t.org.id, hashSecret(token)]);
+    process.env.AGENTBASE_API_KEY = token;
+
+    assert.match(await capture(() => run(["member", "add", "Dev@Example.com", "admin"])), /dev@example\.com will join as a admin when they sign up/);
+    await signup(t.db, { email: "dev@example.com", password: "pw" });
+    assert.match(await capture(() => run(["member", "list"])), /dev@example\.com\s+admin/);
+    assert.match(await capture(() => run(["org", "list"])), /acme\s+owner/);
+    await assert.rejects(run(["member", "add", "not-an-email"]), /email/i);
+  } finally { t.teardown(); }
 });

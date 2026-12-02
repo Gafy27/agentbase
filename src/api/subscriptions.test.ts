@@ -20,11 +20,12 @@ async function setup() {
   const org = await createOrg(db, "acme");
   const applied = await applyAgentSpec(pgAgentStore(db), org.id, EXAMPLE);
   assert.ok(applied.ok);
-  const { id: userId } = (await db.query("INSERT INTO users (org_id, email, password_hash) VALUES ($1, 'owner@acme.test', 'x') RETURNING id", [org.id])).rows[0] as { id: string };
-  // A live CLI token for that user (P1.4 D4): stored hashed, like the one `login` issues.
+  const { id: userId } = (await db.query("INSERT INTO users (email, password_hash) VALUES ('owner@acme.test', 'x') RETURNING id")).rows[0] as { id: string };
+  await db.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')", [org.id, userId]);
+  // A live CLI token for that user in that org (P1.4 D4, P9.1 Q53): stored hashed, like the one `login` issues.
   const cli = newSecret();
-  await db.query("INSERT INTO tokens (user_id, kind, token_hash, expires_at) VALUES ($1, 'cli', $2, now() + interval '1 day')", [userId, hashSecret(cli)]);
-  const { key: orgKey } = await createKey(db, org.id);
+  await db.query("INSERT INTO tokens (user_id, org_id, kind, token_hash, expires_at) VALUES ($1, $2, 'cli', $3, now() + interval '1 day')", [userId, org.id, hashSecret(cli)]);
+  const { key: orgKey } = await createKey(db, org.id, null);
   const secret = randomBytes(32);
   const server = createServer(db, { pollMs: 10, secret }).listen(0);
   await new Promise((r) => server.once("listening", r));
@@ -41,7 +42,7 @@ test("only a person can connect a subscription; an organization key is refused (
   const t = await setup();
   try {
     const res = await t.call("POST", "/subscriptions", t.orgKey, { provider: "anthropic", token: TOKEN });
-    assert.equal(res.status, 401);
+    assert.equal(res.status, 403);
     assert.equal(await count(t.db), 0);
   } finally { t.server.close(); }
 });

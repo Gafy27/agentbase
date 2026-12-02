@@ -6,13 +6,13 @@ import { SandboxGoneError } from "../worker/ports.ts";
 import { imageName, TAG, type Config, type Driver } from "./adapter.ts";
 
 /** P8.1 D5: every call takes the key the worker opened for it; nothing is read from the environment. */
-export function e2bDriver(cfg: Config, apiKey: string): Driver {
+export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
   const timeoutMs = cfg.AGENTBASE_SAFETY_NET_MINUTES * 60_000;
   const connect = (id: string) => Sandbox.connect(id, { apiKey, timeoutMs });
   return {
     async create(spec, tag) {
       const variant = spec.cpu && spec.image === null ? `-${spec.cpu}x${spec.memory_gib}` : "";
-      const box = await Sandbox.create(imageName(spec, cfg.AGENTBASE_IMAGE_TAG) + variant, {
+      const box = await Sandbox.create(imageName(spec, base) + variant, {
         apiKey,
         metadata: { [TAG]: tag },
         timeoutMs,

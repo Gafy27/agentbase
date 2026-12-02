@@ -6,12 +6,12 @@ import { SandboxGoneError } from "../worker/ports.ts";
 import { imageName, TAG, type Config, type Driver } from "./adapter.ts";
 
 /** P8.1 D5: the client is built with the key the worker opened for it; nothing is read from the environment. */
-export function daytonaDriver(cfg: Config, apiKey: string): Driver {
+export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver {
   const daytona = new Daytona({ apiKey });
   return {
     async create(spec, tag) {
       const box = await daytona.create({
-        snapshot: imageName(spec, cfg.AGENTBASE_IMAGE_TAG),
+        snapshot: imageName(spec, base),
         labels: { [TAG]: tag },
         autoStopInterval: cfg.AGENTBASE_SAFETY_NET_MINUTES,
       });

@@ -9,8 +9,9 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { z } from "zod";
 import { ConnectionName, DEFAULT_CONNECTION, PROVIDERS } from "../agent-spec/schema.ts";
-import { AgentSummary, CLAUDE_TOKEN_BODY, ProviderConnection } from "../storage/entities.ts";
-import { ApiError, Sandbox, Subscription, api, SessionRef } from "./api.ts";
+import { AgentSummary, AuditView, CLAUDE_TOKEN_BODY, Email, KeyView, MemberView, ModelKeyView, ProviderConnection, Role } from "../storage/entities.ts";
+import { ModelProvider } from "../credentials/credentials.ts";
+import { ApiError, KeyCreated, MemberAdded, Me, OrgRef, Sandbox, Subscription, api, SessionRef } from "./api.ts";
 import { chat } from "./chat.ts";
 import { CliError, readConfig, settings, writeConfig } from "./config.ts";
 
@@ -168,6 +169,80 @@ async function providerRemove([provider, name]: string[]): Promise<void> {
   console.log(`removed ${p} connection ${connection}`);
 }
 
+/** P9.1 D6: adds a person by email. They join at once if they have an account, or when they sign up with that email. */
+async function memberAdd([email, role = "member"]: string[]): Promise<void> {
+  const added = await api("POST", "/members", MemberAdded, { body: { email: Email.parse(need(email, "email")), role: Role.parse(role) } });
+  console.log(added.status === "added" ? `${added.email} is now a ${role}` : `${added.email} will join as a ${role} when they sign up with that email`);
+}
+
+async function memberList(): Promise<void> {
+  for (const m of await api("GET", "/members", z.array(MemberView))) console.log(columns([m.email, m.role, m.user_id]));
+}
+
+async function memberRole([user, role]: string[]): Promise<void> {
+  await api("PATCH", `/members/${z.uuid().parse(need(user, "user id"))}`, z.unknown(), { body: { role: Role.parse(need(role, "role")) } });
+  console.log(`role set to ${role}`);
+}
+
+async function memberRemove([user]: string[]): Promise<void> {
+  await api("DELETE", `/members/${z.uuid().parse(need(user, "user id"))}`, z.unknown());
+  console.log("member removed");
+}
+
+async function memberLeave(): Promise<void> {
+  await api("DELETE", `/members/${(await api("GET", "/me", Me)).user}`, z.unknown());
+  console.log("you left the org");
+}
+
+async function orgList(): Promise<void> {
+  for (const o of await api("GET", "/orgs", z.array(OrgRef))) console.log(columns([o.name, o.role, o.org_id]));
+}
+
+async function orgCreate([name]: string[]): Promise<void> {
+  const org = await api("POST", "/orgs", z.object({ id: z.uuid() }), { body: { name: need(name, "org name") } });
+  console.log(`org ${org.id} created; org switch ${org.id} to work in it`);
+}
+
+async function orgSwitch([org]: string[]): Promise<void> {
+  await api("POST", `/orgs/${z.uuid().parse(need(org, "org id"))}/switch`, z.unknown());
+  console.log(`now working in ${org}`);
+}
+
+/** P9.1 D4: a key acts as you, in this org, and expires. It is shown once. */
+async function keyCreate([days]: string[]): Promise<void> {
+  const made = await api("POST", "/keys", KeyCreated, { body: days ? { expires_in_days: Number(days) } : {} });
+  console.log(`key ${made.id} expires ${made.expires_at}\n${made.key}\nThe key is shown once; only its hash is stored.`);
+}
+
+async function keyList(): Promise<void> {
+  for (const k of await api("GET", "/keys", z.array(KeyView))) console.log(columns([k.id, k.prefix, k.expires_at, k.revoked_at ? "revoked" : "active"]));
+}
+
+async function keyRevoke([id]: string[]): Promise<void> {
+  await api("DELETE", `/keys/${z.uuid().parse(need(id, "key id"))}`, z.unknown());
+  console.log("key revoked");
+}
+
+/** P9.1 D3: the org's own model key, used when a sender has no subscription. Entered hidden, like a provider key. */
+async function modelKeyAdd([provider]: string[]): Promise<void> {
+  const p = ModelProvider.parse(need(provider, "provider"));
+  await api("POST", "/model-keys", ModelKeyView, { body: { provider: p, key: await hiddenLine(`${p} API key: `) } });
+  console.log(`${p} org key saved`);
+}
+
+async function modelKeyList(): Promise<void> {
+  for (const k of await api("GET", "/model-keys", z.array(ModelKeyView))) console.log(columns([k.provider, k.updated_at]));
+}
+
+async function modelKeyRemove([provider]: string[]): Promise<void> {
+  await api("DELETE", `/model-keys/${ModelProvider.parse(need(provider, "provider"))}`, z.unknown());
+  console.log(`${provider} org key removed`);
+}
+
+async function auditList(): Promise<void> {
+  for (const a of await api("GET", "/audit", z.array(AuditView))) console.log(columns([a.created_at, a.action, a.target]));
+}
+
 async function stop([id]: string[]): Promise<void> {
   const s = await api("POST", `/sessions/${sessionId(id)}/stop`, SessionRef);
   console.log(`session ${s.id} ${s.status}`);
@@ -221,7 +296,22 @@ const commands = new Map<string, Command>([
   ["provider add", providerAdd],
   ["provider list", providerList],
   ["provider remove", providerRemove],
-  ["chat", ([target]) => chat(need(target, "agent or session id"))],
+  ["member add", memberAdd],
+  ["member list", memberList],
+  ["member role", memberRole],
+  ["member remove", memberRemove],
+  ["member leave", memberLeave],
+  ["org list", orgList],
+  ["org create", orgCreate],
+  ["org switch", orgSwitch],
+  ["key create", keyCreate],
+  ["key list", keyList],
+  ["key revoke", keyRevoke],
+  ["model-key add", modelKeyAdd],
+  ["model-key list", modelKeyList],
+  ["model-key remove", modelKeyRemove],
+  ["audit", auditList],
+  ["chat", (args) => chat(need(args.find((a) => a !== "--full"), "agent or session id"), args.includes("--full"))],
   ["stop", stop],
 ]);
 

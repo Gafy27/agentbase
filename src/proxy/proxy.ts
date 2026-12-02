@@ -5,7 +5,7 @@
 import http from "node:http";
 import https from "node:https";
 import { z } from "zod";
-import { ProxiedProvider, SubscriptionUsers } from "../credentials/credentials.ts";
+import { Payer, payerFor, ProxiedProvider, SubscriptionUsers } from "../credentials/credentials.ts";
 import { open, VaultKey } from "../credentials/vault.ts";
 import { Placeholder } from "../storage/entities.ts";
 import { modelCaller, recordModelUsage, type Db } from "../storage/store.ts";
@@ -22,12 +22,12 @@ export const ProxyConfig = z.object({
 });
 export type ProxyConfig = z.output<typeof ProxyConfig>;
 
-/** What a provider's route needs: the paths it allows, the headers that carry the client's credential, and the real one. */
+/** What a provider's route needs: the paths it allows, the headers that carry the client's credential, and how each kind of real one is sent. */
 interface Profile {
   upstream: string;
   routes: z.ZodEnum<Record<string, string>>;
   credentialHeaders: string[];
-  authorize(token: string): Record<string, string>;
+  authorize: Record<Payer, (token: string) => Record<string, string>>;
 }
 
 /** The provider-shaped refusals (D5). The harness reads these as the provider's own errors. */
@@ -39,14 +39,14 @@ function refuse(res: http.ServerResponse, type: keyof typeof REFUSALS, message: 
 }
 
 export function createProxy(db: Db, cfg: ProxyConfig): http.Server {
-  // D5: the Messages path and the token-count path only. A subscription token goes upstream as a bearer; every other header,
-  // anthropic-beta and anthropic-version included, passes unchanged.
+  // D5: the Messages path and the token-count path only. A subscription token goes upstream as a bearer and an org key as
+  // x-api-key (P9.1 D3); every other header, anthropic-beta and anthropic-version included, passes unchanged.
   const profiles: Record<ProxiedProvider, Profile> = {
     anthropic: {
       upstream: cfg.AGENTBASE_ANTHROPIC_UPSTREAM,
       routes: z.enum(["/v1/messages", "/v1/messages/count_tokens"]),
       credentialHeaders: ["authorization", "x-api-key"],
-      authorize: (token) => ({ authorization: `Bearer ${token}` }),
+      authorize: { subscription: (token) => ({ authorization: `Bearer ${token}` }), api_key: (token) => ({ "x-api-key": token }) },
     },
   };
   const inFlight = new Map<string, number>();
@@ -60,10 +60,16 @@ export function createProxy(db: Db, cfg: ProxyConfig): http.Server {
     const profile = profiles[caller.provider];
     const route = profile.routes.safeParse(path);
     if (req.method !== "POST" || !route.success) return refuse(res, "not_found_error", "no such route");
-    if (!caller.sealed) return refuse(res, "authentication_error", "the subscription is missing or expired");
-    if (!cfg.AGENTBASE_SUBSCRIPTION_USERS.includes(caller.user_id)) return refuse(res, "permission_error", "subscription routing is not enabled");
+    // P9.1 D3: the sender's subscription pays when the operator allows it, else the org's key. A removed member's does not count.
+    const allowed = caller.user_id !== null && cfg.AGENTBASE_SUBSCRIPTION_USERS.includes(caller.user_id);
+    const payer = payerFor({ subscription: caller.subscription !== null, allowed, api_key: caller.api_key !== null });
+    const sealed = payer && { subscription: caller.subscription, api_key: caller.api_key }[payer];
+    if (!payer || !sealed) {
+      return refuse(res, caller.subscription && !allowed ? "permission_error" : "authentication_error",
+        caller.subscription && !allowed ? "subscription routing is not enabled" : "the subscription is missing or expired, and the org has no key");
+    }
 
-    const credential = `${caller.user_id}:${caller.provider}`;
+    const credential = `${payer === "subscription" ? caller.user_id : caller.org_id}:${caller.provider}`;
     if ((inFlight.get(credential) ?? 0) >= cfg.AGENTBASE_PROXY_MAX_IN_FLIGHT) {
       return refuse(res, "rate_limit_error", "too many requests in flight", { "retry-after": String(cfg.AGENTBASE_PROXY_RETRY_AFTER_S) });
     }
@@ -75,7 +81,7 @@ export function createProxy(db: Db, cfg: ProxyConfig): http.Server {
     req.on("data", (chunk: Buffer) => { bytesIn += chunk.length; });
     const upstream = (target.protocol === "https:" ? https : http).request(target, {
       method: req.method,
-      headers: { ...headers, ...profile.authorize(open(cfg.AGENTBASE_SECRET_KEY, Buffer.from(caller.sealed))) },
+      headers: { ...headers, ...profile.authorize[payer](open(cfg.AGENTBASE_SECRET_KEY, Buffer.from(sealed))) },
       signal: AbortSignal.timeout(cfg.AGENTBASE_PROXY_REQUEST_MS),
     }, (answer) => {
       ttfb = Date.now() - started;

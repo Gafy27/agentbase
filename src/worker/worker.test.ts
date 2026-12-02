@@ -5,7 +5,9 @@ import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { applyAgentSpec } from "../agent-spec/index.ts";
 import { seal } from "../credentials/vault.ts";
+import { ImageBuildError } from "../sandbox/provision.ts";
 import { connectSubscription, createOrg, createSandbox, createSession, deleteSandbox, getSession, listEvents, migrate, pgAgentStore, putConnection, sendMessage, stopSession } from "../storage/store.ts";
+import { buildLock } from "./connections.ts";
 import { FakeSandbox, fakeHarness, line } from "./fakes.ts";
 import { reconcile, sweepIdle } from "./maintenance.ts";
 import type { Adapters } from "./ports.ts";
@@ -29,7 +31,8 @@ async function setup() {
   const applied = await applyAgentSpec(pgAgentStore(db), org.id, EXAMPLE);
   assert.ok(applied.ok);
   // The one person in the org, with a subscription connected (P3.3 D2).
-  await db.query("INSERT INTO users (id, org_id, email, password_hash) VALUES ($1, $2, 'owner@acme.test', 'x')", [USER, org.id]);
+  await db.query("INSERT INTO users (id, email, password_hash) VALUES ($1, 'owner@acme.test', 'x')", [USER]);
+  await db.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')", [org.id, USER]);
   await connectSubscription(db, USER, "anthropic", seal(KEY, TOKEN), new Date(Date.now() + 60_000));
   // One stored key for e2b (P8.1): the worker opens it per call and builds the fake from it.
   await putConnection(db, org.id, "e2b", "default", seal(KEY, "e2b-test-key"));
@@ -131,6 +134,66 @@ test("a crash after the sandbox was created adopts it rather than making a secon
   assert.deepEqual(await t.rows("SELECT state, provider_sandbox_id FROM machines"), [{ state: "running", provider_sandbox_id: "box-1" }]);
 });
 
+test("the first sandbox on a connection waits for the base image, tells the session, and is made only after it is built (P6.1)", async () => {
+  const t = await setup();
+  const session = await t.start();
+  t.sandbox.scripts.push(ok);
+  let claimed = false;
+  t.sandbox.ensureImage = async (spec, lock, progress) => {
+    assert.equal(spec.image, null);
+    assert.equal(t.sandbox.boxes.size, 0, "no sandbox exists while the image builds");
+    claimed = await lock.claim("agentbase-x", 1000);
+    await progress("building");
+    await lock.release("agentbase-x");
+  };
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  assert.ok(claimed);
+  assert.equal(t.sandbox.boxes.size, 1);
+  const notices = (await listEvents(t.db, t.org.id, session.id)).filter((e) => e.kind === "session_status" && e.payload.reason);
+  assert.deepEqual(notices.map((e) => e.payload), [{ status: "running", reason: "building the base image, a few minutes" }]);
+  assert.deepEqual(await t.rows("SELECT * FROM image_builds"), [], "the claim is released");
+  assert.equal((await t.rows("SELECT state FROM messages"))[0]!.state, "done");
+});
+
+test("a build that fails fails the turn with the provider error and the image name, and makes no sandbox (P6.1)", async () => {
+  const t = await setup();
+  const session = await t.start();
+  t.sandbox.ensureImage = async () => { throw new ImageBuildError("agentbase-x", new Error("401 bad key")); };
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  assert.equal(t.sandbox.boxes.size, 0);
+  const failed = (await listEvents(t.db, t.org.id, session.id)).find((e) => e.kind === "turn_failed");
+  assert.match(String(failed?.payload.reason), /agentbase-x.*401 bad key/);
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "failed");
+});
+
+test("a sandbox adopted after a crash does not trigger a build (P6.1)", async () => {
+  const t = await setup();
+  await t.start();
+  t.sandbox.crashAfterCreate = true;
+  await assert.rejects(runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1")), /died after create/);
+  t.sandbox.crashAfterCreate = false;
+  t.sandbox.scripts.push(ok);
+  t.sandbox.ensureImage = async () => { throw new Error("must not build"); };
+  await t.expireLease();
+  await runTurn(t.db, t.adapters, cfg("w2"), await t.claim("w2"));
+  assert.deepEqual(await t.rows("SELECT state FROM machines"), [{ state: "running" }]);
+});
+
+test("a build claim is held by one connection at a time, and one older than the limit may be taken over (P6.1)", async () => {
+  const t = await setup();
+  const one = buildLock(t.db, t.org.id, "instabox", "default");
+  const other = buildLock(t.db, t.org.id, "instabox", "default");
+  const elsewhere = buildLock(t.db, t.org.id, "instabox", "second");
+  assert.equal(await one.claim("img", 60_000), true);
+  assert.equal(await other.claim("img", 60_000), false, "a live build holds it");
+  assert.equal(await elsewhere.claim("img", 60_000), true, "another connection is another account");
+  await t.db.query("UPDATE image_builds SET started_at = now() - interval '31 minutes' WHERE connection = 'default'");
+  assert.equal(await other.claim("img", 30 * 60_000), true, "a dead build is taken over");
+  assert.equal(await one.claim("img", 30 * 60_000), false);
+  await other.release("img");
+  assert.equal(await one.claim("img", 60_000), true);
+});
+
 test("a process that exits without a result fails the turn but leaves the session usable (P3.2 D6)", async () => {
   const t = await setup();
   const session = await t.start();
@@ -223,10 +286,12 @@ test("two workers claiming at once never share a message, and a session has one 
 });
 
 test("the lease must outlast a few polls", () => {
-  const key = KEY.toString("base64");
-  assert.throws(() => WorkerConfig.parse({ AGENTBASE_SECRET_KEY: key, pollMs: 1000, leaseMs: 1000 }));
-  assert.deepEqual(WorkerConfig.parse({ AGENTBASE_SECRET_KEY: key }).pollMs, 250);
+  const env = { AGENTBASE_SECRET_KEY: KEY.toString("base64"), AGENTBASE_MODEL_PROXY_URL: PROXY };
+  assert.throws(() => WorkerConfig.parse({ ...env, pollMs: 1000, leaseMs: 1000 }));
+  assert.deepEqual(WorkerConfig.parse(env).pollMs, 250);
+  assert.deepEqual(WorkerConfig.parse(env).AGENTBASE_SUBSCRIPTION_USERS, [], "nobody is listed by default (P10.1 D11)");
   assert.throws(() => WorkerConfig.parse({}), "the worker refuses to start without the key");
+  assert.throws(() => WorkerConfig.parse({ AGENTBASE_SECRET_KEY: env.AGENTBASE_SECRET_KEY }), "or without the proxy's address");
 });
 
 test("a started worker runs a turn end to end and stops cleanly", async () => {

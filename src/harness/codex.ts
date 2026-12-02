@@ -8,28 +8,60 @@ import type { HarnessAdapter, HarnessLine } from "../worker/ports.ts";
 import { parser } from "./parser.ts";
 import { harnessHome, instructionText, type HarnessSpec } from "./spec.ts";
 
-/** Items Codex runs for the agent. Each is a tool call when it starts and a tool result when it completes. */
-const TOOL_ITEMS = ["command_execution", "file_change", "mcp_tool_call", "web_search"];
-
-const Item = z.object({ type: z.string() }).loose();
+/**
+ * The items this adapter shows (P11.1 D1). Any other item type fails the union and the line is dropped. A status the adapter
+ * does not know reads as still running, so a new status never drops the event.
+ */
+const Status = z.enum(["in_progress", "completed", "failed", "declined"]).catch("in_progress");
+const Item = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("command_execution"), id: z.string(), command: z.string(), aggregated_output: z.string().default(""), exit_code: z.number().nullable().default(null), status: Status }),
+  z.object({ type: z.literal("file_change"), id: z.string(), changes: z.array(z.object({ path: z.string(), kind: z.string() })), status: Status }),
+  z.object({
+    type: z.literal("mcp_tool_call"), id: z.string(), server: z.string(), tool: z.string(), arguments: z.record(z.string(), z.unknown()).default({}), status: Status,
+    result: z.object({ content: z.array(z.object({ text: z.string().optional() })) }).nullable().default(null),
+    error: z.object({ message: z.string() }).nullable().default(null),
+  }),
+  z.object({ type: z.literal("web_search"), id: z.string(), query: z.string() }),
+  z.object({ type: z.literal("agent_message"), id: z.string(), text: z.string() }),
+]);
 
 const Line = z.discriminatedUnion("type", [
   z.object({ type: z.literal("thread.started"), thread_id: z.string() }),
-  z.object({ type: z.enum(["item.started", "item.completed"]), item: Item }),
-  z.object({ type: z.literal("turn.completed"), usage: z.unknown() }),
+  z.object({ type: z.literal("item.started"), item: Item }),
+  z.object({ type: z.literal("item.completed"), item: Item }),
+  z.object({ type: z.literal("turn.completed") }),
   z.object({ type: z.literal("turn.failed"), error: z.object({ message: z.string() }) }),
 ]);
+
+/** Codex's item types, named as the spec names them (Q69): a shell, a patch, a search, or an MCP tool as `mcp__server__tool`. */
+const started = (item: z.infer<typeof Item>): HarnessLine | null => {
+  switch (item.type) {
+    case "command_execution": return { kind: "tool_call", payload: { id: item.id, name: "shell", input: { command: item.command } } };
+    case "mcp_tool_call": return { kind: "tool_call", payload: { id: item.id, name: `mcp__${item.server}__${item.tool}`, input: item.arguments } };
+    case "web_search": return { kind: "tool_call", payload: { id: item.id, name: "web_search", input: { query: item.query } } };
+    default: return null;
+  }
+};
+
+/** A file change is shown once, when it completes, as a result with no call (Q65, option B). */
+const completed = (item: z.infer<typeof Item>): HarnessLine | null => {
+  const result = (output: string, is_error: boolean): HarnessLine => ({ kind: "tool_result", payload: { id: item.id, output, is_error } });
+  switch (item.type) {
+    case "agent_message": return { kind: "message", payload: { text: item.text } };
+    case "command_execution": return result(item.aggregated_output, item.status === "failed" || item.status === "declined" || (item.exit_code ?? 0) !== 0);
+    case "file_change": return result(item.changes.map((c) => `${c.kind} ${c.path}`).join("\n"), item.status === "failed");
+    case "mcp_tool_call": return result(item.error ? item.error.message : (item.result?.content ?? []).map((c) => c.text ?? "").join("\n"), item.status === "failed");
+    case "web_search": return result("", false);
+  }
+};
 
 function toLine(line: z.infer<typeof Line>): HarnessLine | null {
   switch (line.type) {
     case "thread.started": return { kind: "turn_started", payload: {}, harness_session_id: line.thread_id };
-    case "turn.completed": return { kind: "turn_completed", payload: { usage: line.usage } };
+    case "turn.completed": return { kind: "turn_completed", payload: { denied: [] } };
     case "turn.failed": return { kind: "turn_failed", payload: { reason: line.error.message } };
-    case "item.started":
-      return TOOL_ITEMS.includes(line.item.type) ? { kind: "tool_call", payload: line.item } : null;
-    case "item.completed":
-      if (line.item.type === "agent_message") return { kind: "message", payload: line.item };
-      return TOOL_ITEMS.includes(line.item.type) ? { kind: "tool_result", payload: line.item } : null;
+    case "item.started": return started(line.item);
+    case "item.completed": return completed(line.item);
   }
 }
 

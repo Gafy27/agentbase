@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { ConnectionName, PROVIDERS, SandboxId } from "../agent-spec/schema.ts";
+import { ModelProvider } from "../credentials/credentials.ts";
 
 // The one place the secret format is written down: "ab_" and 32 random bytes in base64url (43 characters).
 // Org API keys, CLI tokens and login codes all use it (P1.4 D4), so L1 below covers all three.
@@ -36,8 +37,36 @@ export const Session = z.object({
   harness_session_id: z.string().nullable(),
   machine_id: z.uuid().nullable(),
   last_seq: z.number().int(),
+  user_id: z.uuid().nullable(),
   created_at: timestamp,
 });
+
+// P1.4 D1: the username is the email, trimmed and lower-cased.
+export const Email = z.string().trim().toLowerCase().pipe(z.email({ error: "enter a valid email address" }));
+
+// P9.1 D2: the three roles, fixed. Owners hold everything an admin holds.
+export const Role = z.enum(["owner", "admin", "member"]);
+export type Role = z.infer<typeof Role>;
+
+// P9.1 D4: a key's lifetime in days. The default is 90 and the longest allowed is 365 (boat's maximum).
+export const DEFAULT_KEY_DAYS = 90;
+export const KeyDays = z.number().int().min(1).max(365);
+
+// P9.1 views: what the API shows for keys, members, invites, the audit log and model keys. Never a secret.
+export const KeyView = z.object({
+  id: z.uuid(), prefix: z.string(), created_at: timestamp, expires_at: timestamp,
+  last_used_at: timestamp.nullable(), revoked_at: timestamp.nullable(),
+});
+export const MemberView = z.object({ user_id: z.uuid(), email: z.string(), role: Role, joined_at: timestamp });
+export const InviteView = z.object({
+  id: z.uuid(), role: Role, email: z.string().nullable(), note: z.string().nullable(), expires_at: timestamp,
+  status: z.enum(["active", "redeemed", "revoked", "expired"]), created_at: timestamp,
+});
+export const AuditView = z.object({
+  id: z.uuid(), actor: z.uuid().nullable(), action: z.string(), target: z.string().nullable(),
+  detail: z.record(z.string(), z.unknown()), created_at: timestamp,
+});
+export const ModelKeyView = z.object({ provider: ModelProvider, created_at: timestamp, updated_at: timestamp });
 
 /** Text a user sends. L1 (P1.2): it is stored and echoed into an event, so it may not carry an API key. */
 export const MessageText = z.string().min(1).refine(hasNoKey, "message contains an API key");
@@ -79,6 +108,20 @@ export const ProviderConnection = z.object({
 export const EventKind = z.enum([
   "message", "tool_call", "tool_result", "turn_started", "turn_completed", "turn_failed", "session_status",
 ]);
+
+// P11.1 D1: the neutral payload of each kind. Adapters write these shapes and the CLI parses them. Defaults keep events
+// stored before that phase readable.
+const ToolInput = z.record(z.string(), z.unknown());
+export const MessagePayload = z.union([
+  z.object({ delta: z.string() }),
+  z.object({ author: z.literal("user"), text: z.string() }),
+  z.object({ text: z.string() }),
+]);
+export const ToolCallPayload = z.object({ id: z.string(), name: z.string(), input: ToolInput, parent_id: z.string().nullish() });
+export const ToolResultPayload = z.object({ id: z.string(), output: z.string(), is_error: z.boolean() });
+export const TurnCompletedPayload = z.object({ denied: z.array(z.object({ name: z.string(), input: ToolInput })).default([]) });
+export const TurnFailedPayload = z.object({ reason: z.string() });
+export const SessionStatusPayload = z.object({ status: Session.shape.status, reason: z.string().optional() });
 
 export const AgentSummary = z.object({ name: z.string(), version: z.number().int(), version_id: z.string() });
 

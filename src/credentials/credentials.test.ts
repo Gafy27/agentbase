@@ -1,24 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CredentialRef, NoCredentialError, loadCredential, pickCredential, scrub, type SecretStore } from "./credentials.ts";
+import { CredentialRef, NoCredentialError, loadCredential, payerFor, scrub, type SecretStore } from "./credentials.ts";
 
 const api = (provider: "anthropic" | "openai") => CredentialRef.parse({ kind: "api_key", provider, path: `org/${provider}` });
-const sub = (provider: "anthropic" | "openai") => CredentialRef.parse({ kind: "subscription", provider, path: `key/${provider}` });
 
-test("a run uses the subscription for its provider over the org API key (D4, Q15 A)", () => {
-  assert.equal(pickCredential("claude-code", [api("anthropic"), sub("anthropic")]).path, "key/anthropic");
+test("the sender's subscription pays when it is live and the operator allows it, even when the org has a key (P9.1 D3)", () => {
+  assert.equal(payerFor({ subscription: true, allowed: true, api_key: true }), "subscription");
 });
 
-test("without a subscription, the run uses the org API key for its provider (D4)", () => {
-  assert.equal(pickCredential("codex", [api("anthropic"), api("openai")]).path, "org/openai");
+test("without a usable subscription, the org's key pays (P9.1 D3)", () => {
+  assert.equal(payerFor({ subscription: false, allowed: true, api_key: true }), "api_key");
+  assert.equal(payerFor({ subscription: true, allowed: false, api_key: true }), "api_key", "a subscription the operator has not enabled is skipped");
+  assert.equal(payerFor({ subscription: false, allowed: false, api_key: true }), "api_key", "a turn with no person still has the org's key");
 });
 
-test("a credential for another provider never serves a run (D4)", () => {
-  assert.throws(() => pickCredential("codex", [sub("anthropic"), api("anthropic")]), NoCredentialError);
-});
-
-test("a run with no credential fails and names what to connect (D4)", () => {
-  assert.throws(() => pickCredential("claude-code", []), /no anthropic credential: add a anthropic API key or connect a anthropic subscription/);
+test("with neither, nothing pays and the turn fails before a sandbox exists (P9.1 D3)", () => {
+  assert.equal(payerFor({ subscription: false, allowed: true, api_key: false }), null);
+  assert.equal(payerFor({ subscription: true, allowed: false, api_key: false }), null);
 });
 
 test("a credential reference must name a kind, a provider and a path (D1, D2)", () => {

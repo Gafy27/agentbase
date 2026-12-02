@@ -1,0 +1,143 @@
+// Automatic base-image provisioning (P6.1). A provider with no Dockerfile build (InstaBox, Freestyle) gets its image from image/Dockerfile's
+// RUN steps: run them in a fresh builder, check the tools, save a snapshot named after the steps. The first sandbox create on a
+// connection whose account has no such snapshot builds it. This file has no SDK import; each driver supplies hasImage and
+// buildImage, which keeps the logic testable with a fake.
+
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { z } from "zod";
+
+const DOCKERFILE = new URL("../../image/Dockerfile", import.meta.url);
+/** Characters of the recipe's hash in an image name. */
+const HASH_LENGTH = 12;
+
+/** The tools the recipe must leave on the image. They match the Dockerfile's installs and the commands a turn runs. */
+export const Tool = z.enum(["node", "npm", "git", "gh", "rg", "jq", "claude", "codex"]);
+
+/** What a build runs, and the name it is saved under. The name changes when a step does, so a new Dockerfile builds a new image. */
+export interface Recipe {
+  image: string;
+  steps: string[];
+}
+
+/** What a driver supplies when its provider has no Dockerfile build. A provider without one has neither member. */
+export interface ImageBuilder {
+  hasImage(name: string): Promise<boolean>;
+  /**
+   * Runs `steps` in a fresh builder, checks the tools (runSteps), saves the snapshot `name`, and deletes the builder, saved or
+   * not. If a snapshot of that name already exists when it would save, it saves nothing.
+   */
+  buildImage(name: string, steps: string[], log: (line: string) => void): Promise<void>;
+}
+
+/** Runs the steps through `run`, then checks that the recipe left its tools on the path. Drivers call it in their builder. */
+export async function runSteps(run: (command: string) => Promise<unknown>, steps: string[], log: (line: string) => void): Promise<void> {
+  for (const step of steps) {
+    log(`$ ${step}`);
+    await run(step);
+  }
+  await run(`command -v ${Tool.options.join(" ")}`);
+}
+
+/** The build the caller waits on is `building` (its own) or `waiting` (another worker's). */
+export const BuildState = z.enum(["waiting", "building"]);
+export type BuildState = z.infer<typeof BuildState>;
+
+/** One build of an image per connection at a time, across workers. */
+export interface BuildLock {
+  /** True when the caller now owns the build. False while another build holds it, unless that one began over `staleMs` ago. */
+  claim(image: string, staleMs: number): Promise<boolean>;
+  release(image: string): Promise<void>;
+}
+
+export interface ProvisionOptions {
+  lock: BuildLock;
+  /** A build that has run this long is dead: its holder stops waiting for it, and another worker may start one. */
+  timeoutMs: number;
+  pollMs: number;
+  log: (line: string) => void;
+  /** Told once when the caller begins to wait for another worker's build, and once when it begins its own. */
+  progress: (state: BuildState) => Promise<void> | void;
+}
+
+/** A provider error while looking for or building an image. It fails the turn that needed the image (P2.1 D3). */
+export class ImageBuildError extends Error {
+  constructor(image: string, cause: unknown) {
+    super(`base image ${image}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
+
+/**
+ * Returns once `recipe.image` exists. If another worker is building it, waits for that; otherwise builds it here. Two builds
+ * that end up saving the same name leave one snapshot: the one that finds the name taken deletes its own builder (buildImage).
+ */
+export async function ensureImage(provider: ImageBuilder, { image, steps }: Recipe, o: ProvisionOptions): Promise<void> {
+  const has = () => provider.hasImage(image).catch((err: unknown) => { throw new ImageBuildError(image, err); });
+  if (await has()) return;
+  let waiting = false;
+  while (!(await o.lock.claim(image, o.timeoutMs))) {
+    if (!waiting) await o.progress("waiting");
+    waiting = true;
+    await sleep(o.pollMs);
+    if (await has()) return; // the other build finished
+  }
+  try {
+    if (await has()) return; // it finished between the first check and the claim
+    await o.progress("building");
+    const deadline = new AbortController();
+    const dead = sleep(o.timeoutMs, undefined, { signal: deadline.signal }).then(() => {
+      throw new Error(`still building after ${o.timeoutMs / 60_000} minutes`);
+    });
+    try {
+      await Promise.race([provider.buildImage(image, steps, o.log), dead]);
+    } catch (err) {
+      if (!(await has())) throw new ImageBuildError(image, err); // else another worker saved the name first, and that one stands
+    } finally {
+      deadline.abort();
+    }
+  } finally {
+    await o.lock.release(image);
+  }
+}
+
+/**
+ * The recipe in a Dockerfile: each RUN with its ARGs filled in, and the image name from their hash. FROM is skipped, because the
+ * builder's own template stands in for it. Any other instruction throws, so nothing is dropped silently.
+ */
+export function parseRecipe(dockerfile: string): Recipe {
+  const args: Record<string, string> = {};
+  const raw: string[] = [];
+  let joined = "";
+  for (const text of dockerfile.split("\n")) {
+    const line = text.trim();
+    if (line === "" || line.startsWith("#")) continue; // Docker also skips these inside a continued line
+    if (line.endsWith("\\")) {
+      joined += `${line.slice(0, -1).trimEnd()} `;
+      continue;
+    }
+    const instruction = joined + line;
+    joined = "";
+    const [keyword = ""] = instruction.split(/\s+/, 1);
+    if (keyword === "FROM") continue;
+    if (keyword === "ARG") {
+      const match = /^ARG\s+(\w+)=(\S*)$/.exec(instruction);
+      if (!match) throw new Error(`ARG needs a default value: ${instruction}`);
+      args[match[1]!] = match[2]!;
+    } else if (keyword === "RUN") {
+      raw.push(instruction.slice("RUN".length).trim());
+    } else {
+      throw new Error(`the image build does not support ${keyword}; add it to parseRecipe or move it out of the image`);
+    }
+  }
+  const steps = raw.map((run) =>
+    run.replace(/\$\{(\w+)\}/g, (_, name: string) => {
+      if (!(name in args)) throw new Error(`RUN uses \${${name}}, but no ARG sets it`);
+      return args[name]!;
+    }),
+  );
+  return { image: `agentbase-${createHash("sha256").update(steps.join("\n")).digest("hex").slice(0, HASH_LENGTH)}`, steps };
+}
+
+/** The recipe of image/Dockerfile. */
+export const loadRecipe = () => parseRecipe(readFileSync(DOCKERFILE, "utf8"));

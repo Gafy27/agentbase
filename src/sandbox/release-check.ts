@@ -1,20 +1,22 @@
 // The release check (P6.1 D8). After a tag is published, it starts one sandbox per provider from the image the service would
 // use, runs the probes below, and destroys the sandbox. It sends no model request and uses no model key. Run it by hand:
 //   npm run release-check
-// It reads each provider's own key variable (E2B_API_KEY, DAYTONA_API_KEY, INSTABOX_API_KEY, FREESTYLE_API_KEY) and AGENTBASE_IMAGE_TAG. The
-// worker itself reads no key from the environment (P8.1 D5); this operator check is the one place that does.
+// It reads each provider's own key variable (E2B_API_KEY, DAYTONA_API_KEY, INSTABOX_API_KEY, FREESTYLE_API_KEY). The worker itself
+// reads no key from the environment (P8.1 D5); this operator check is the one place that does. It prints the image name each
+// provider needs: E2B and Daytona have it published by hand under that name; InstaBox and Freestyle build it here if it is missing.
 
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { DEFAULT_TIMEOUT_MINUTES, PROVIDERS, type SandboxSpec } from "../agent-spec/index.ts";
 import { Config, imageName, type Driver } from "./adapter.ts";
 import { driverFor } from "./index.ts";
+import { loadRecipe, Tool } from "./provision.ts";
 
 /** Not a machine id, so the worker's sweep never destroys the check's sandbox (adapter.ts list). */
 export const CHECK_TAG = "release-check";
 
 /** What the image must leave on the path: the recipe's installs (image/Dockerfile) and the adapter's shell lines. */
-const ImageTool = z.enum(["node", "npm", "git", "gh", "rg", "jq", "claude", "codex", "setsid", "ps", "tail", "base64"]);
+const ImageTool = z.enum([...Tool.options, "setsid", "ps", "tail", "base64"]);
 /** Files a saved sign-in leaves in the image: the harness CLIs' credentials and gh's hosts file (Linux paths; B-39). */
 const SignInFile = z.enum(["$HOME/.claude/.credentials.json", "$HOME/.codex/auth.json", "$HOME/.config/gh/hosts.yml"]);
 
@@ -77,6 +79,7 @@ export async function checkProvider(driver: Driver, spec: SandboxSpec): Promise<
 
 async function main(): Promise<number> {
   const cfg = Config.parse(process.env);
+  const recipe = loadRecipe();
   const keys = PROVIDERS.flatMap((p) => {
     const key = process.env[`${p.toUpperCase()}_API_KEY`];
     return key ? [{ provider: p, key }] : [];
@@ -88,8 +91,12 @@ async function main(): Promise<number> {
   let failed = 0;
   for (const { provider, key } of keys) {
     const spec: SandboxSpec = { provider, cpu: null, memory_gib: null, timeout_minutes: DEFAULT_TIMEOUT_MINUTES, image: null, connection: null, id: null };
-    console.log(`${provider}: ${imageName(spec, cfg.AGENTBASE_IMAGE_TAG)}`);
-    const findings = await checkProvider(driverFor(provider, cfg, key), spec).catch((err): Finding[] => [{ check: "sandbox", ok: false, detail: errorText(err) }]);
+    console.log(`${provider}: ${imageName(spec, recipe.image)}`);
+    const driver = driverFor(provider, cfg, key, recipe.image);
+    const findings = await (async () => {
+      if (driver.buildImage && !(await driver.hasImage(recipe.image))) await driver.buildImage(recipe.image, recipe.steps, console.log);
+      return checkProvider(driver, spec);
+    })().catch((err): Finding[] => [{ check: "sandbox", ok: false, detail: errorText(err) }]);
     for (const f of findings) {
       console.log(`  ${f.ok ? "ok  " : "FAIL"} ${f.check}: ${f.detail}`);
       if (!f.ok) failed++;

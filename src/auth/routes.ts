@@ -23,6 +23,7 @@ function loginPage(res: ServerResponse, status: number, handoff: HandoffFields, 
   <input type="hidden" name="state" value="${esc(handoff.state)}">
   <label>Email <input name="email" type="email" required autocomplete="username"></label>
   <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
+  <label>Invite code (to create an account with one) <input name="invite" autocomplete="off"></label>
   <button>Log in</button>
   <button formaction="/signup">Create account</button>
 </form>`);

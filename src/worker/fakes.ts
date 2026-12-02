@@ -17,6 +17,8 @@ export class FakeSandbox implements SandboxAdapter {
   reads = 0;
   onRead: (reads: number) => Promise<void> | void = () => {};
   crashAfterCreate = false;
+  /** Set by a test for a provider that builds its base image (P6.1). */
+  ensureImage?: SandboxAdapter["ensureImage"];
 
   async create(_spec: unknown, tag: string) {
     const id = `box-${this.boxes.size + 1}`;

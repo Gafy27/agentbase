@@ -16,6 +16,10 @@ const KEY = randomBytes(32);
 const TOKEN = "sk-ant-oat01-real-token";
 const USER = randomUUID();
 
+const STREAM_HEAD = "event: ping\n\n";
+const STREAM_TAIL = "event: done\n\n";
+const STREAM = STREAM_HEAD + STREAM_TAIL;
+
 const listen = (server: http.Server) => new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)));
 
 /** A stand-in provider: records the headers it saw and streams two events a moment apart. */
@@ -25,8 +29,8 @@ async function provider() {
     seen.push(req.headers);
     req.resume();
     res.writeHead(200, { "content-type": "text/event-stream" });
-    res.write("event: ping\n\n");
-    setTimeout(() => res.end("event: done\n\n"), 50);
+    res.write(STREAM_HEAD);
+    setTimeout(() => res.end(STREAM_TAIL), 50);
   });
   return { seen, url: await listen(server), server };
 }
@@ -37,7 +41,8 @@ async function setup(config: Partial<Record<string, unknown>> = {}) {
   const org = await createOrg(db, "acme");
   const applied = await applyAgentSpec(pgAgentStore(db), org.id, EXAMPLE);
   assert.ok(applied.ok);
-  await db.query("INSERT INTO users (id, org_id, email, password_hash) VALUES ($1, $2, 'owner@acme.test', 'x')", [USER, org.id]);
+  await db.query("INSERT INTO users (id, email, password_hash) VALUES ($1, 'owner@acme.test', 'x')", [USER]);
+  await db.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')", [org.id, USER]);
   await connectSubscription(db, USER, "anthropic", seal(KEY, TOKEN), new Date(Date.now() + 60_000));
   const upstream = await provider();
   const proxy = createProxy(db, ProxyConfig.parse({
@@ -50,7 +55,7 @@ async function setup(config: Partial<Record<string, unknown>> = {}) {
   const placeholder = await mintPlaceholder(db, turn.id, USER, "anthropic");
   const call = (path = "/v1/messages", headers: Record<string, string> = { authorization: `Bearer ${placeholder}` }) =>
     fetch(url + path, { method: "POST", headers: { "anthropic-beta": "oauth-2025-04-20", ...headers }, body: "{}" });
-  const close = () => { proxy.close(); upstream.server.close(); };
+  const close = () => { for (const server of [proxy, upstream.server]) { server.close(); server.closeAllConnections(); } };
   return { db, org, session, turn, placeholder, upstream, call, close };
 }
 
@@ -58,7 +63,7 @@ test("a placeholder is swapped for the real token, other headers pass unchanged 
   const t = await setup();
   const res = await t.call();
   assert.equal(res.status, 200);
-  assert.equal(await res.text(), "event: ping\n\nevent: done\n\n");
+  assert.equal(await res.text(), STREAM);
   assert.equal(t.upstream.seen[0]!.authorization, `Bearer ${TOKEN}`);
   assert.equal(t.upstream.seen[0]!["anthropic-beta"], "oauth-2025-04-20");
   // The same placeholder in x-api-key is accepted and not forwarded.
@@ -74,13 +79,13 @@ test("each request writes one row of numbers and nothing else (D10, L3)", async 
   const rows = (await t.db.query("SELECT * FROM model_usage")).rows as Record<string, unknown>[];
   assert.equal(rows.length, 1);
   assert.deepEqual({ ...rows[0], total_ms: 0, ttfb_ms: 0, created_at: 0 }, {
-    message_id: t.turn.id, provider: "anthropic", route: "/v1/messages", status: 200, ttfb_ms: 0, total_ms: 0, bytes_in: 2, bytes_out: 25, created_at: 0,
+    message_id: t.turn.id, provider: "anthropic", route: "/v1/messages", status: 200, ttfb_ms: 0, total_ms: 0, bytes_in: 2, bytes_out: STREAM.length, created_at: 0,
   });
   assert.ok(!JSON.stringify(rows).includes(TOKEN));
   t.close();
 });
 
-test("unknown placeholders, other routes and other methods are refused in the provider's shape (D5, L2)", async () => {
+test("unknown placeholders and other routes are refused in the provider's shape (D5, L2)", async () => {
   const t = await setup();
   const unknown = await t.call("/v1/messages", { authorization: `Bearer abm_${"x".repeat(43)}` });
   assert.equal(unknown.status, 401);

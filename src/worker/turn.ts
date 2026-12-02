@@ -4,11 +4,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { EventInput } from "../storage/entities.ts";
-import { appendEvent, appendEvents, hasSubscription, many, mintPlaceholder, one, type Db } from "../storage/store.ts";
+import { appendEvent, appendEvents, audit, many, mintPlaceholder, one, payers, type Db } from "../storage/store.ts";
 import type { Harness } from "../agent-spec/index.ts";
 import { quote } from "../sandbox/adapter.ts";
-import type { ProxiedProvider } from "../credentials/credentials.ts";
-import { NoConnectionError, resolveConnection, sandboxFor } from "./connections.ts";
+import { BuildState, ImageBuildError } from "../sandbox/provision.ts";
+import { payerFor, type ProxiedProvider } from "../credentials/credentials.ts";
+import { buildLock, NoConnectionError, resolveConnection, sandboxFor } from "./connections.ts";
 import { SandboxGoneError, type Adapters, type SandboxAdapter } from "./ports.ts";
 import { endTurn, MachineRow, renewLease, type Turn } from "./queue.ts";
 
@@ -33,6 +34,12 @@ const PROXIED: Record<Harness, { provider: ProxiedProvider; env: (proxyUrl: stri
     env: (url, placeholder) => ({ ANTHROPIC_BASE_URL: url, CLAUDE_CODE_OAUTH_TOKEN: placeholder, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" }),
   },
   codex: null,
+};
+
+/** What the session is told while its first sandbox waits for the base image (P6.1). */
+const IMAGE_NOTICE: Record<BuildState, string> = {
+  waiting: "another worker is building the base image, a few minutes",
+  building: "building the base image, a few minutes",
 };
 
 const MACHINE = "id, provider, provider_sandbox_id, state, cpu, memory_gib, image, connection, org_id";
@@ -61,17 +68,28 @@ async function machineFor(db: Db, turn: Turn): Promise<MachineRow> {
 
 /**
  * D3, P8.1 D5: the machine's instance exists and is running. Returns the adapter built from the machine's connection and the
- * provider's sandbox id. The connection is chosen once, when the instance is created, and the machine keeps it.
+ * provider's sandbox id. The connection is chosen once, when the instance is created, and the machine keeps it. `announce`
+ * tells the session about a wait for the base image (P6.1), which the first sandbox on a connection may need.
  */
-async function ensureMachine(db: Db, adapters: Adapters, secret: Buffer, turn: Turn): Promise<{ sandbox: SandboxAdapter; sandboxId: string }> {
+async function ensureMachine(db: Db, adapters: Adapters, cfg: TurnConfig, turn: Turn, announce: (text: string) => Promise<unknown>): Promise<{ sandbox: SandboxAdapter; sandboxId: string }> {
   const row = await machineFor(db, turn);
   if (row.state === "destroyed") throw new SandboxGoneError(`machine ${row.id} has no sandbox`);
   const connection = await resolveConnection(db, row.org_id, row.provider, row.connection);
-  const sandbox = await sandboxFor(db, adapters, secret, row.org_id, row.provider, connection);
+  const sandbox = await sandboxFor(db, adapters, cfg.secret, row.org_id, row.provider, connection);
   if (row.state === null || row.state === "creating") {
     // A crash after create and before the id was recorded left a tagged sandbox: adopt it rather than make a second.
     await db.query("UPDATE machines SET state = 'creating', connection = $2 WHERE id = $1", [row.id, connection]);
-    const sandboxId = (await sandbox.list()).find((s) => s.tag === row.id)?.id ?? await sandbox.create(row, row.id);
+    let sandboxId = (await sandbox.list()).find((s) => s.tag === row.id)?.id;
+    if (!sandboxId) {
+      // A build takes minutes and the lease seconds, so the lease is renewed meanwhile.
+      const beat = setInterval(() => void renewLease(db, turn.id, cfg.worker, cfg.leaseMs).catch(console.error), cfg.leaseMs / 3);
+      try {
+        await sandbox.ensureImage?.(row, buildLock(db, row.org_id, row.provider, connection), async (state) => { await announce(IMAGE_NOTICE[state]); });
+      } finally {
+        clearInterval(beat);
+      }
+      sandboxId = await sandbox.create(row, row.id);
+    }
     await db.query("UPDATE machines SET provider_sandbox_id = $2, state = 'running', base_image_tag = $3 WHERE id = $1", [row.id, sandboxId, row.image ?? sandbox.imageTag]);
     return { sandbox, sandboxId };
   }
@@ -108,10 +126,19 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
       await end("failed", "failed");
     };
     if (!proxied) return await refusal(`${run.harness} has no model credential yet: it needs an OpenAI API key (P10.1 D6)`);
-    if (!userId || !cfg.subscriptionUsers.includes(userId)) return await refusal("subscription routing is not enabled for you (P10.1 D11)");
-    if (!(await hasSubscription(db, userId, proxied.provider))) return await refusal("no subscription: run agentbase login claude");
+    // P9.1 D3: the sender's subscription pays when the operator allows it, else the org's key, else the turn fails here.
+    const allowed = userId !== null && cfg.subscriptionUsers.includes(userId);
+    const have = await payers(db, turn.org_id, userId, proxied.provider);
+    const payer = payerFor({ ...have, allowed });
+    if (!payer) {
+      return await refusal(have.subscription && !allowed
+        ? "subscription routing is not enabled for you (P10.1 D11)"
+        : `no subscription or org key: run agentbase login claude, or ask an owner or admin to add the org's ${proxied.provider} key`);
+    }
+    await audit(db, turn.org_id, userId, "turn.paid_by", turn.id, { payer });
 
-    const { sandbox, sandboxId } = await ensureMachine(db, adapters, cfg.secret, turn);
+    const { sandbox, sandboxId } = await ensureMachine(db, adapters, cfg, turn,
+      (reason) => emit({ kind: "session_status", payload: { status: "running", reason } }));
 
     // D2, D3: the message row says whether the harness already started. A reattach reads the same log.
     let { process_id: pid, log_path: logPath } = turn;
@@ -164,7 +191,7 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
     await end(final?.kind === "turn_completed" ? "done" : "failed", "idle");
   } catch (err) {
     if (err instanceof LeaseLostError) return;
-    if (!(err instanceof SandboxGoneError || err instanceof NoConnectionError)) throw err; // the lease runs out and another worker tries again
+    if (!(err instanceof SandboxGoneError || err instanceof NoConnectionError || err instanceof ImageBuildError)) throw err; // the lease runs out and another worker tries again
     await emit({ kind: "turn_failed", payload: { reason: err.message } });
     await end("failed", "failed");
   }

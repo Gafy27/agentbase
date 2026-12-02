@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { Config, imageName, shellAdapter, TAG, type Driver } from "./adapter.ts";
+import { parseRecipe } from "./provision.ts";
 
 const run = promisify(execFile);
 const MACHINE = "9b1d6c2e-3f4a-4b5c-8d6e-7f8091a2b3c4";
@@ -22,7 +23,8 @@ const local: Driver = {
   ],
   exec: async (_id, command) => { execs++; return (await run("bash", ["-c", command])).stdout; },
 };
-const sandbox = shellAdapter(local, "t1");
+const recipe = parseRecipe("FROM x\nRUN true\n");
+const sandbox = shellAdapter(local, recipe, Config.parse({}));
 
 test("list keeps only sandboxes whose tag is a machine row id; other tags are not the service's machines", async () => {
   assert.deepEqual(await sandbox.list(), [{ id: "a", tag: MACHINE }]);
@@ -54,12 +56,17 @@ test("a key or pid that is not plain is refused before it reaches a shell", asyn
   await assert.rejects(sandbox.poll("x", "1; echo", "/tmp/x.log", 0));
 });
 
-test("config needs an image tag of lowercase letters, digits and dashes; the image is the spec's own or the base build", () => {
-  assert.throws(() => Config.parse({}));
-  assert.equal(Config.parse({ AGENTBASE_IMAGE_TAG: "t1" }).AGENTBASE_SAFETY_NET_MINUTES, 60);
-  assert.equal(Config.parse({ AGENTBASE_IMAGE_TAG: "2026-12-a" }).AGENTBASE_IMAGE_TAG, "2026-12-a");
-  for (const bad of ["V1", "a_b", "a b", "a.b", ""]) assert.throws(() => Config.parse({ AGENTBASE_IMAGE_TAG: bad }), bad);
+test("config defaults come from the schema, and the image is the spec's own or the recipe's", () => {
+  const cfg = Config.parse({});
+  assert.deepEqual([cfg.AGENTBASE_SAFETY_NET_MINUTES, cfg.AGENTBASE_IMAGE_BUILD_MINUTES, cfg.AGENTBASE_IMAGE_STEP_MINUTES, cfg.AGENTBASE_IMAGE_POLL_SECONDS], [60, 30, 10, 15]);
+  assert.equal(Config.parse({ AGENTBASE_IMAGE_BUILD_MINUTES: "45" }).AGENTBASE_IMAGE_BUILD_MINUTES, 45);
+  assert.throws(() => Config.parse({ AGENTBASE_IMAGE_BUILD_MINUTES: "0" }));
   const spec = { provider: "e2b", cpu: null, memory_gib: null, timeout_minutes: 10, image: null } as const;
-  assert.equal(imageName(spec, "t1"), "agentbase-t1");
-  assert.equal(imageName({ ...spec, image: "mine" }, "t1"), "mine");
+  assert.equal(imageName(spec, recipe.image), recipe.image);
+  assert.equal(imageName({ ...spec, image: "mine" }, recipe.image), "mine");
+  assert.equal(sandbox.imageTag, recipe.image);
+});
+
+test("a provider with no build step has no ensureImage", () => {
+  assert.equal(sandbox.ensureImage, undefined);
 });

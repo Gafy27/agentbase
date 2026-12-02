@@ -5,6 +5,7 @@
 import { z } from "zod";
 import type { SandboxSpec } from "../agent-spec/index.ts";
 import type { SandboxAdapter } from "../worker/ports.ts";
+import { ensureImage, type ImageBuilder, type Recipe } from "./provision.ts";
 
 /** L1: the provider tag that carries the machine row id. */
 export const TAG = "agentbase_machine";
@@ -16,27 +17,40 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
   list(): Promise<{ id: string; tags: Record<string, string> }[]>;
   /** Runs a shell command to completion and returns its stdout. Throws on a non-zero exit. */
   exec(id: string, command: string): Promise<string>;
-};
+} & (ImageBuilder | { [K in keyof ImageBuilder]?: never }); // a provider with no Dockerfile build (E2B, Daytona) has neither member
 
 export const Config = z.object({
-  /** P6.1 D3: lowercase letters, digits and dashes, the characters every provider's image name accepts. */
-  AGENTBASE_IMAGE_TAG: z.string().regex(/^[a-z0-9-]+$/),
   /** Provider-side safety net (P3.1 D4): the provider pauses or stops a sandbox nobody has touched for this long. */
   AGENTBASE_SAFETY_NET_MINUTES: z.coerce.number().int().positive().default(60),
+  /** A base-image build that has run this long is dead: nobody waits for it and another may start. */
+  AGENTBASE_IMAGE_BUILD_MINUTES: z.coerce.number().int().positive().default(30),
+  /** The longest one step of a base-image build may run. */
+  AGENTBASE_IMAGE_STEP_MINUTES: z.coerce.number().int().positive().default(10),
+  /** How often a worker looks for another worker's build to finish. */
+  AGENTBASE_IMAGE_POLL_SECONDS: z.coerce.number().int().positive().default(15),
+  /** The InstaBox template a base snapshot is built on. It must provide Node 22 and apt. */
+  INSTABOX_BASE_TEMPLATE: z.string().min(1).default("universal"),
 });
 export type Config = z.infer<typeof Config>;
 
-/** The snapshot or template a sandbox starts from: the spec's own image, else the base image `agentbase-<tag>` (P6.1 D3). */
-export const imageName = (spec: Pick<SandboxSpec, "image">, tag: string) => spec.image ?? `agentbase-${tag}`;
+/** The snapshot or template a sandbox starts from: the spec's own image, else the base image named by the recipe (P6.1 D3). */
+export const imageName = (spec: Pick<SandboxSpec, "image">, base: string) => spec.image ?? base;
 
 const Key = z.string().regex(/^[\w-]+$/); // it becomes part of a path in a shell command
 const Pid = z.coerce.number().int().positive();
 export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
-export function shellAdapter(driver: Driver, imageTag: string): SandboxAdapter {
+export function shellAdapter(driver: Driver, recipe: Recipe, cfg: Config): SandboxAdapter {
   const { exec } = driver;
   return {
-    imageTag,
+    imageTag: recipe.image,
+    // A spec with its own image is the caller's to provide: only the service's base image is built.
+    ensureImage: driver.buildImage && (async (spec, lock, progress) => {
+      if (spec.image !== null) return;
+      await ensureImage(driver, recipe, {
+        lock, progress, log: console.log, timeoutMs: cfg.AGENTBASE_IMAGE_BUILD_MINUTES * 60_000, pollMs: cfg.AGENTBASE_IMAGE_POLL_SECONDS * 1000,
+      });
+    }),
     create: driver.create,
     suspend: driver.suspend,
     resume: driver.resume,

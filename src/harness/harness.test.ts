@@ -77,15 +77,26 @@ test("claude code output becomes P1.3 events; noise and repeated text give none 
     { type: "assistant", message: { content: [text] } },
     { type: "assistant", message: { content: [use] } },
     { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } },
-    { type: "result", subtype: "success", is_error: false, result: "done", permission_denials: [{ tool_name: "Bash" }] },
+    { type: "result", subtype: "success", is_error: false, result: "done", permission_denials: [{ tool_name: "Bash", tool_input: { command: "rm" } }] },
     { type: "result", subtype: "success", is_error: true, result: "Invalid API key" },
   ]);
   assert.deepEqual(got.map((l) => l?.kind ?? null), ["turn_started", null, "message", null, null, "tool_call", "tool_result", "turn_completed", "turn_failed"]);
   assert.equal(got[0]!.harness_session_id, "s-1");
   assert.deepEqual(got[2]!.payload, { delta: "h" });
-  assert.deepEqual(got[7]!.payload, { result: "done", permission_denials: [{ tool_name: "Bash" }] });
+  assert.deepEqual(got[5]!.payload, { id: "t1", name: "Read", input: {}, parent_id: undefined });
+  assert.deepEqual(got[6]!.payload, { id: "t1", output: "ok", is_error: false });
+  assert.deepEqual(got[7]!.payload, { denied: [{ name: "Bash", input: { command: "rm" } }] });
   assert.deepEqual(got[8]!.payload, { reason: "Invalid API key" });
   assert.equal(claudeCode.parse("Warning: something on stderr"), null);
+});
+
+test("claude code: a subagent's call carries its parent, a result's content list becomes text, and a denial with no input still counts (P11.1 D1, D6)", () => {
+  const sub = claudeCode.parse(JSON.stringify({ type: "assistant", parent_tool_use_id: "t0", message: { content: [{ type: "tool_use", id: "t2", name: "Grep", input: { pattern: "x" } }] } }));
+  assert.deepEqual(sub?.payload, { id: "t2", name: "Grep", input: { pattern: "x" }, parent_id: "t0" });
+  const list = claudeCode.parse(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t2", is_error: true, content: [{ type: "text", text: "a" }, { type: "image" }, { type: "text", text: "b" }] }] } }));
+  assert.deepEqual(list?.payload, { id: "t2", output: "a\n\nb", is_error: true });
+  const denied = claudeCode.parse(JSON.stringify({ type: "result", subtype: "success", is_error: false, permission_denials: [{ tool_name: "Write" }] }));
+  assert.deepEqual(denied?.payload, { denied: [{ name: "Write", input: {} }] });
 });
 
 test("codex output becomes P1.3 events (D6)", () => {
@@ -93,7 +104,7 @@ test("codex output becomes P1.3 events (D6)", () => {
     { type: "thread.started", thread_id: "t-1" },
     { type: "turn.started" },
     { type: "item.started", item: { id: "i1", type: "command_execution", command: "ls" } },
-    { type: "item.completed", item: { id: "i1", type: "command_execution", exit_code: 0 } },
+    { type: "item.completed", item: { id: "i1", type: "command_execution", command: "ls", aggregated_output: "a", exit_code: 0, status: "completed" } },
     { type: "item.completed", item: { id: "i2", type: "reasoning", text: "hm" } },
     { type: "item.completed", item: { id: "i3", type: "agent_message", text: "done" } },
     { type: "error", message: "Reconnecting... 1/5" },
@@ -104,6 +115,27 @@ test("codex output becomes P1.3 events (D6)", () => {
   assert.equal(got[0]!.harness_session_id, "t-1");
   assert.deepEqual(got[8]!.payload, { reason: "boom" });
   assert.equal(codex.parse("not json"), null);
+});
+
+test("codex items become calls and results; a file change is a result alone; other items give none (P11.1 D1, Q65, Q69)", () => {
+  const got = lines(codex, [
+    { type: "item.started", item: { id: "c1", type: "command_execution", command: "ls", aggregated_output: "", status: "in_progress" } },
+    { type: "item.completed", item: { id: "c1", type: "command_execution", command: "ls", aggregated_output: "a\nb", exit_code: 2, status: "completed" } },
+    { type: "item.completed", item: { id: "f1", type: "file_change", changes: [{ path: "x.ts", kind: "update" }], status: "completed" } },
+    { type: "item.started", item: { id: "m1", type: "mcp_tool_call", server: "linear", tool: "get", arguments: { id: 1 }, status: "in_progress" } },
+    { type: "item.completed", item: { id: "m1", type: "mcp_tool_call", server: "linear", tool: "get", arguments: { id: 1 }, status: "failed", result: null, error: { message: "nope" } } },
+    { type: "item.started", item: { id: "r1", type: "reasoning", text: "hm" } },
+    { type: "item.started", item: { id: "w1", type: "web_search", query: "news" } },
+  ]);
+  assert.deepEqual(got.map((l) => l && { kind: l.kind, payload: l.payload }), [
+    { kind: "tool_call", payload: { id: "c1", name: "shell", input: { command: "ls" } } },
+    { kind: "tool_result", payload: { id: "c1", output: "a\nb", is_error: true } },
+    { kind: "tool_result", payload: { id: "f1", output: "update x.ts", is_error: false } },
+    { kind: "tool_call", payload: { id: "m1", name: "mcp__linear__get", input: { id: 1 } } },
+    { kind: "tool_result", payload: { id: "m1", output: "nope", is_error: true } },
+    null,
+    { kind: "tool_call", payload: { id: "w1", name: "web_search", input: { query: "news" } } },
+  ]);
 });
 
 test("apply rejects tool rules on a codex agent (D4, B-11) and accepts them on claude code", async () => {

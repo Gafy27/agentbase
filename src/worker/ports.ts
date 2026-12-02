@@ -3,14 +3,20 @@
 
 import type { Harness, Provider, SandboxSpec } from "../agent-spec/index.ts";
 import type { HarnessSpec } from "../harness/spec.ts";
+import type { BuildLock, BuildState } from "../sandbox/provision.ts";
 import type { EventKind } from "../storage/entities.ts";
 
 /** The provider no longer has the sandbox. The session cannot continue (D5). */
 export class SandboxGoneError extends Error {}
 
 export interface SandboxAdapter {
-  /** The base image build sandboxes start from (P3.1 D1). The machine row records it. */
+  /** The name of the base image sandboxes start from (P3.1 D1). The machine row records it. */
   readonly imageTag: string;
+  /**
+   * Builds the base image on this connection's account when `spec` uses it and it is missing, or waits for another worker's
+   * build (P6.1). Absent for a provider with no build step. Throws ImageBuildError.
+   */
+  readonly ensureImage?: (spec: Pick<SandboxSpec, "image">, lock: BuildLock, progress: (state: BuildState) => Promise<void> | void) => Promise<void>;
   /** Creates a sandbox carrying `tag` (the machine row id) as a provider tag (P3.1 L1). Returns the provider's id. */
   create(spec: Pick<SandboxSpec, "cpu" | "memory_gib" | "image">, tag: string): Promise<string>;
   /** Every sandbox the service created at this provider, with its tag. */

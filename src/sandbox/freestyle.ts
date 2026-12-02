@@ -1,28 +1,54 @@
 // Freestyle (P3.1, P8.1). A VM is paused by suspend, which keeps its memory, and started again by resume. Each VM carries the
-// machine tag as metadata, so the listing can match it to its machine row (P3.1 L1). The image is a snapshot slug, so the
-// operator makes `agentbase-<tag>` with vm.snapshot({ slug }). Hardware is set when the snapshot is made; a spec's cpu and
-// memory are applied with a resize after create, and a resize only grows, so a smaller size than the snapshot's is refused.
+// machine tag as metadata, so the listing can match it to its machine row (P3.1 L1). The image is a snapshot slug, built from the
+// recipe the first time a connection needs it (provision.ts). Hardware is set when the snapshot is made, and the builder has the
+// platform's default size; a spec's cpu and memory are applied with a resize after create, and a resize only grows, so a smaller
+// size than the snapshot's is refused.
 
 import { Freestyle, FreestyleApiError, type FirewallSpec, type VmData } from "freestyle";
 import { SandboxGoneError } from "../worker/ports.ts";
 import { imageName, TAG, type Config, type Driver } from "./adapter.ts";
+import { runSteps } from "./provision.ts";
 
 /** Freestyle refuses a VM without a firewall: this one lets it reach the public internet and nothing else. */
 const FIREWALL: FirewallSpec = { rules: [{ action: "allow", source: {}, destination: { public: true } }] };
 const MIB_PER_GIB = 1024;
+/** The recipe installs system packages, so its steps run as root; a turn runs as the VM's default user. */
+const BUILD_USER = "root";
 
 /** P8.1 D5: the client is built with the key the worker opened for it; nothing is read from the environment. */
-export function freestyleDriver(cfg: Config, apiKey: string): Driver {
+export function freestyleDriver(cfg: Config, apiKey: string, base: string): Driver {
   const freestyle = new Freestyle({ apiKey });
+  const hasImage = async (name: string) => {
+    for (let seen = 0, page; ; seen += page.snapshots.length) {
+      page = await freestyle.vms.snapshots.list({ offset: seen });
+      if (page.snapshots.some((s) => s.slug === name)) return true;
+      if (page.snapshots.length === 0 || seen + page.snapshots.length >= page.totalCount) return false;
+    }
+  };
   return {
     async create(spec, tag) {
       const { vm, vmId } = await freestyle.vms.create({
-        snapshotId: imageName(spec, cfg.AGENTBASE_IMAGE_TAG),
+        snapshotId: imageName(spec, base),
         metadata: { [TAG]: tag },
         firewall: FIREWALL,
       });
       if (spec.cpu !== null && spec.memory_gib !== null) await vm.resize({ cpu: spec.cpu, memory: spec.memory_gib * MIB_PER_GIB });
       return vmId;
+    },
+    hasImage,
+    async buildImage(name, steps, log) {
+      // ttlSeconds deletes a builder whose worker died, so it is not left running for good.
+      const { vm, vmId } = await freestyle.vms.create({ firewall: FIREWALL, ttlSeconds: cfg.AGENTBASE_IMAGE_BUILD_MINUTES * 60 });
+      try {
+        await runSteps(async (command) => {
+          const { stderr, statusCode } = await vm.exec({ command, linuxUser: BUILD_USER, timeoutMs: cfg.AGENTBASE_IMAGE_STEP_MINUTES * 60_000 });
+          if (statusCode !== 0) throw new Error(`exit ${statusCode}: ${stderr ?? ""}`);
+        }, steps, log);
+        if (await hasImage(name)) return;
+        await vm.snapshot({ slug: name });
+      } finally {
+        await freestyle.vms.delete(vmId); // saved, or the name was taken, or the build failed: the builder is not needed any more
+      }
     },
     async list() {
       const all: VmData[] = [];

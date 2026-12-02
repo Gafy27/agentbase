@@ -26,10 +26,11 @@ test("signup makes a user and an org they own, named after the email, with the p
   const db = await setup();
   const userId = await signup(db, { email: "  Ada@Example.com ", password: PASSWORD });
 
-  const [row] = (await db.query("SELECT u.id, u.email, u.password_hash, o.name FROM users u JOIN orgs o ON o.id = u.org_id")).rows as any[];
+  const [row] = (await db.query("SELECT u.id, u.email, u.password_hash, o.name, m.role FROM users u JOIN memberships m ON m.user_id = u.id JOIN orgs o ON o.id = m.org_id")).rows as any[];
   assert.equal(row.id, userId);
   assert.equal(row.email, "ada@example.com");
   assert.equal(row.name, "ada@example.com");
+  assert.equal(row.role, "owner", "the person owns the org signup made (P9.1 D1)");
   assert.match(row.password_hash, /^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
   assert.ok(!JSON.stringify((await db.query("SELECT * FROM users")).rows).includes(PASSWORD));
 });
@@ -70,7 +71,7 @@ test("an address that keeps failing is locked for every account, and the lock en
 test("a login code works once and expires; the token it becomes is stored only as a hash and fails once logged out (D4, D5)", async () => {
   const db = await setup();
   const userId = await signup(db, { email: "ada@example.com", password: PASSWORD });
-  const [orgRow] = (await db.query("SELECT org_id FROM users")).rows as { org_id: string }[];
+  const [orgRow] = (await db.query("SELECT org_id FROM memberships")).rows as { org_id: string }[];
 
   const code = await issueCode(db, userId);
   const token = await exchangeCode(db, code);
@@ -97,7 +98,7 @@ test("a CLI token that has expired stops working, and logout leaves org API keys
   assert.equal(await authenticate(db, token), null);
 
   const [org] = (await db.query("SELECT id FROM orgs")).rows as { id: string }[];
-  const { key } = await createKey(db, org!.id);
+  const { key } = await createKey(db, org!.id, null);
   await logout(db, key);
   assert.equal(await authenticate(db, key), org!.id);
 });
@@ -161,6 +162,21 @@ test("the handoff refuses a callback that is not on this machine, and a wrong pa
     });
     assert.equal(wrong.status, 401);
     assert.match(await wrong.text(), /Login failed; Invalid user ID or password\./);
+  } finally {
+    server.close();
+  }
+});
+
+test("behind a tunnel the login throttle counts the client address from the configured header, not the connector's (P7.1 B-47)", async () => {
+  const db = await setup();
+  const server = createServer(db, { pollMs: 10, secret: randomBytes(32), clientIpHeader: "CF-Connecting-IP" }).listen(0);
+  try {
+    await fetch(`http://localhost:${(server.address() as AddressInfo).port}/login`, {
+      method: "POST", headers: { "cf-connecting-ip": "203.0.113.9" },
+      body: new URLSearchParams({ email: "nobody@example.com", password: WRONG, redirect: "http://localhost:45678/cb", state: "s" }),
+    });
+    const { rows } = await db.query("SELECT key FROM login_throttle WHERE key LIKE 'ip:%'");
+    assert.deepEqual(rows, [{ key: "ip:203.0.113.9" }]);
   } finally {
     server.close();
   }

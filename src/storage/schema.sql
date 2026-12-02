@@ -170,3 +170,86 @@ CREATE TABLE IF NOT EXISTS model_usage (
   bytes_out  integer NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+-- P9.1 D1: a person's membership in an org, with a role. At most one active row per person and org; a removed row stays for history.
+CREATE TABLE IF NOT EXISTS memberships (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id     uuid NOT NULL REFERENCES orgs,
+  user_id    uuid NOT NULL REFERENCES users,
+  role       text NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+  status     text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'removed')),
+  invited_by uuid REFERENCES users,
+  joined_at  timestamptz NOT NULL DEFAULT now(),
+  left_at    timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_membership ON memberships (org_id, user_id) WHERE status = 'active';
+-- P9.1 D1: the person's org moves to memberships. The column stays, empty for new accounts; it is dropped in a later release.
+ALTER TABLE users ALTER COLUMN org_id DROP NOT NULL;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_org_id_key;
+-- A person who was in an org before memberships existed becomes its owner. A removed membership is never brought back.
+INSERT INTO memberships (org_id, user_id, role)
+  SELECT u.org_id, u.id, 'owner' FROM users u
+  WHERE u.org_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.org_id = u.org_id AND m.user_id = u.id);
+-- P9.1 D1, Q53: the org a CLI token works in. Set by org switch; a login code carries it into the token it is exchanged for.
+ALTER TABLE tokens ADD COLUMN IF NOT EXISTS org_id uuid REFERENCES orgs;
+UPDATE tokens t SET org_id = u.org_id FROM users u WHERE u.id = t.user_id AND t.org_id IS NULL AND u.org_id IS NOT NULL;
+-- P9.1 D4: a key's creator, expiry and last use. A key made before this gets the org's first member as creator, and 90 days.
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS user_id uuid REFERENCES users;
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS last_used_at timestamptz;
+UPDATE api_keys k SET user_id = (SELECT m.user_id FROM memberships m WHERE m.org_id = k.org_id AND m.status = 'active' ORDER BY m.joined_at LIMIT 1)
+  WHERE k.user_id IS NULL;
+UPDATE api_keys SET expires_at = now() + interval '90 days' WHERE expires_at IS NULL;
+ALTER TABLE api_keys ALTER COLUMN expires_at SET NOT NULL;
+-- P9.1 D3, L2: who sent a user message. Null for a message sent with a key that has no person.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS user_id uuid REFERENCES users;
+UPDATE messages m SET user_id = s.user_id FROM sessions s WHERE s.id = m.session_id AND m.author = 'user' AND m.user_id IS NULL AND s.user_id IS NOT NULL;
+-- P9.1 D3: a turn with no person pays with the org's key, so its placeholder has no user.
+ALTER TABLE model_tokens ALTER COLUMN user_id DROP NOT NULL;
+-- P9.1 D3: the org's own model key per provider, sealed with the vault like a provider connection. Set by an owner or admin.
+CREATE TABLE IF NOT EXISTS model_keys (
+  org_id     uuid NOT NULL REFERENCES orgs,
+  provider   text NOT NULL,
+  sealed     bytea NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, provider)
+);
+-- P9.1 D6: a one-time invite code, stored only as its hash. created_by is null for an invite the operator made.
+CREATE TABLE IF NOT EXISTS invites (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id      uuid NOT NULL REFERENCES orgs,
+  role        text NOT NULL CHECK (role IN ('owner', 'admin', 'member')),
+  code_hash   text NOT NULL UNIQUE,
+  note        text,
+  created_by  uuid REFERENCES users,
+  expires_at  timestamptz NOT NULL,
+  redeemed_by uuid REFERENCES users,
+  redeemed_at timestamptz,
+  revoked_at  timestamptz,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+-- P9.1 D6: a person added by email has no code. Whoever signs up with that email joins, with no personal org.
+ALTER TABLE invites ALTER COLUMN code_hash DROP NOT NULL;
+ALTER TABLE invites ADD COLUMN IF NOT EXISTS email text;
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending_email_invite ON invites (org_id, email)
+  WHERE email IS NOT NULL AND redeemed_at IS NULL AND revoked_at IS NULL;
+-- P9.1 D8: an append-only record of access changes. It holds ids, roles and reasons, never a secret.
+CREATE TABLE IF NOT EXISTS audit_log (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id     uuid NOT NULL REFERENCES orgs,
+  actor      uuid REFERENCES users,
+  action     text NOT NULL,
+  target     text,
+  detail     jsonb NOT NULL DEFAULT '{}',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+-- P6.1: a base-image build in progress on one connection's account, so workers wait for it instead of starting a second. The row
+-- is deleted when the build ends; one that is older than the build limit is dead and may be taken over.
+CREATE TABLE IF NOT EXISTS image_builds (
+  org_id     uuid NOT NULL REFERENCES orgs,
+  provider   text NOT NULL,
+  connection text NOT NULL,
+  image      text NOT NULL,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, provider, connection, image)
+);

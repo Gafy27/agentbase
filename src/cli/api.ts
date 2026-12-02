@@ -3,13 +3,18 @@
 
 import { z } from "zod";
 import { PROVIDERS } from "../agent-spec/schema.ts";
-import { MachineState, Message, Session } from "../storage/entities.ts";
+import { MachineState, Message, Role, Session } from "../storage/entities.ts";
 import { CliError, settings } from "./config.ts";
 
 export const SessionRef = Session.pick({ id: true, status: true });
 /** What the server returns after a subscription is connected. The token itself is never returned. */
 export const Subscription = z.object({ provider: z.string(), expires_at: z.string() });
 export const MessageRef = Message.pick({ id: true });
+/** What an add, an org list and a key create return (P9.1). A new key is shown here once. */
+export const MemberAdded = z.object({ email: z.string(), status: z.enum(["added", "pending"]) });
+export const OrgRef = z.object({ org_id: z.uuid(), name: z.string(), role: Role });
+export const KeyCreated = z.object({ id: z.uuid(), key: z.string(), expires_at: z.string() });
+export const Me = z.object({ org: z.uuid(), user: z.uuid().nullable(), role: Role.nullable(), via: z.enum(["token", "key"]) });
 
 /** A named sandbox record (P1.3 D7). `state` is null until a session first starts its machine. */
 export const Sandbox = z.object({

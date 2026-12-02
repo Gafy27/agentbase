@@ -12,19 +12,23 @@ import { daytonaDriver } from "./daytona.ts";
 import { e2bDriver } from "./e2b.ts";
 import { freestyleDriver } from "./freestyle.ts";
 import { instaboxDriver } from "./instabox.ts";
+import { loadRecipe } from "./provision.ts";
 
-const DRIVERS: Record<Provider, (cfg: Config, apiKey: string) => Driver> = {
+const DRIVERS: Record<Provider, (cfg: Config, apiKey: string, base: string) => Driver> = {
   e2b: e2bDriver,
   daytona: daytonaDriver,
   instabox: instaboxDriver,
   freestyle: freestyleDriver,
 };
 
-/** The worker's sandbox adapters. The image tag and safety net come from its environment; the key comes per call. */
-export const driverFor = (provider: Provider, cfg: Config, apiKey: string): Driver => DRIVERS[provider](cfg, apiKey);
+/** `base` is the name of the recipe's image (provision.ts), which a spec with no image of its own starts from. */
+export const driverFor = (provider: Provider, cfg: Config, apiKey: string, base: string): Driver => DRIVERS[provider](cfg, apiKey, base);
 
-export const sandboxAdapters = (cfg: Config): Adapters["sandbox"] =>
-  (provider, apiKey) => shellAdapter(driverFor(provider, cfg, apiKey), cfg.AGENTBASE_IMAGE_TAG);
+/** The worker's sandbox adapters. The limits come from its environment, the image name from image/Dockerfile; the key comes per call. */
+export function sandboxAdapters(cfg: Config): Adapters["sandbox"] {
+  const recipe = loadRecipe();
+  return (provider, apiKey) => shellAdapter(driverFor(provider, cfg, apiKey, recipe.image), recipe, cfg);
+}
 
 /** P8.1 D4: one cheap read-only call with the key. The provider's error, if any, is thrown as it is. */
 const CHECKS: Record<Provider, (apiKey: string) => Promise<unknown>> = {

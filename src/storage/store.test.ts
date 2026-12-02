@@ -8,6 +8,7 @@ import {
   pgAgentStore, appendEvent, appendEvents, authenticate, createKey, createOrg, createSession, listEvents, migrate, revokeKey, sendMessage, stopSession,
 } from "./store.ts";
 
+const OWNER = { user: null, role: "owner" } as const;
 const EXAMPLE = readFileSync(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
 const CHANGED = EXAMPLE.replace("Never close a ticket.", "Never close or reopen a ticket.");
 
@@ -33,7 +34,7 @@ test("migrate can run twice", async () => {
 
 test("a key resolves to its org, is stored only as a hash, and fails once revoked (G2, D3)", async () => {
   const { db, a } = await setup();
-  const { id, key } = await createKey(db, a.id);
+  const { id, key } = await createKey(db, a.id, null);
   assert.equal(await authenticate(db, key), a.id);
 
   const stored = JSON.stringify((await db.query("SELECT * FROM api_keys")).rows);
@@ -43,14 +44,14 @@ test("a key resolves to its org, is stored only as a hash, and fails once revoke
   assert.equal(await authenticate(db, "ab_" + "x".repeat(43)), null);
   assert.equal(await authenticate(db, "not a key"), null);
 
-  await revokeKey(db, a.id, id);
+  await revokeKey(db, a.id, id, OWNER);
   assert.equal(await authenticate(db, key), null);
 });
 
 test("another org cannot revoke a key", async () => {
   const { db, a, b } = await setup();
-  const { id, key } = await createKey(db, a.id);
-  await assert.rejects(revokeKey(db, b.id, id));
+  const { id, key } = await createKey(db, a.id, null);
+  await assert.rejects(revokeKey(db, b.id, id, OWNER));
   assert.equal(await authenticate(db, key), a.id);
 });
 
@@ -135,7 +136,7 @@ test("a batch is stored in order with consecutive sequence numbers, or not at al
 test("an event holding a plain API key is rejected, in the payload or the raw line (L1)", async () => {
   const t = await setup();
   const { session } = await sessionOn(t);
-  const { key } = await createKey(t.db, t.a.id);
+  const { key } = await createKey(t.db, t.a.id, null);
   await assert.rejects(appendEvent(t.db, t.a.id, session.id, { kind: "message", payload: { text: key } }));
   await assert.rejects(appendEvent(t.db, t.a.id, session.id, { kind: "message", payload: {}, raw: key }));
   assert.equal((await listEvents(t.db, t.a.id, session.id)).length, 2);
