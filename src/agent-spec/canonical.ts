@@ -33,10 +33,14 @@ export function canonicalJson(value: unknown): string {
 
 /** Returns the spec with unordered lists sorted, ready for canonicalJson. */
 export function toCanonicalObject(spec: AgentSpec): Record<string, unknown> {
+  // P5.1: an agent without a named sandbox keeps the canonical form, and so the version id, it had before the id existed.
+  // P8.1: the same for a connection it does not name.
+  const { id, connection, ...sandbox } = spec.sandbox;
+  const sized = connection === null ? sandbox : { ...sandbox, connection };
   return {
     agent: spec.agent,
     run: spec.run,
-    sandbox: spec.sandbox,
+    sandbox: id === null ? sized : { ...sized, id },
     instructions: spec.instructions,
     mcp_servers: [...spec.mcp_servers].sort((a, b) => compare(a.name, b.name)),
     permissions: {

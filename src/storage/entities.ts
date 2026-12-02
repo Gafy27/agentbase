@@ -5,6 +5,7 @@
 
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
+import { ConnectionName, PROVIDERS, SandboxId } from "../agent-spec/schema.ts";
 
 // The one place the secret format is written down: "ab_" and 32 random bytes in base64url (43 characters).
 // Org API keys, CLI tokens and login codes all use it (P1.4 D4), so L1 below covers all three.
@@ -15,7 +16,12 @@ export const ApiKey = z.string().regex(new RegExp(`^${KEY_BODY}$`));
 export const CLAUDE_TOKEN_BODY = "sk-ant-oat01-[\\w-]+";
 export const ClaudeToken = z.string().regex(new RegExp(`^${CLAUDE_TOKEN_BODY}$`));
 export const newSecret = () => `ab_${randomBytes(32).toString("base64url")}`;
-const KEY_ANYWHERE = new RegExp(KEY_BODY);
+
+// P10.1 D3: the placeholder a sandbox holds instead of a model credential. Same shape under its own prefix, and kept out of events too.
+const PLACEHOLDER_BODY = "abm_[A-Za-z0-9_-]{43}";
+export const Placeholder = z.string().regex(new RegExp(`^${PLACEHOLDER_BODY}$`));
+export const newPlaceholder = () => `abm_${randomBytes(32).toString("base64url")}`;
+const KEY_ANYWHERE = new RegExp(`${KEY_BODY}|${PLACEHOLDER_BODY}`);
 const hasNoKey = (text: string) => !KEY_ANYWHERE.test(text);
 
 export const timestamp = z.coerce.date().transform((d) => d.toISOString());
@@ -48,6 +54,27 @@ export const Message = z.object({
 // P3.1: a machine row exists before its sandbox does ("creating"), and is kept after the sandbox is gone ("destroyed").
 export const MachineState = z.enum(["creating", "running", "paused", "destroyed"]);
 
+// A named sandbox record as the API shows it (P5.1 D7). `state` is null until a session starts its instance.
+export const Sandbox = z.object({
+  id: SandboxId,
+  provider: z.enum(PROVIDERS),
+  cpu: z.number().int().nullable(),
+  memory_gib: z.number().int().nullable(),
+  image: z.string().nullable(),
+  timeout_minutes: z.number().int(),
+  connection: ConnectionName.nullable(),
+  state: MachineState.nullable(),
+  active_sessions: z.number().int(),
+});
+
+// A sandbox provider connection as the API shows it (P8.1 D2). The key itself is never part of any view.
+export const ProviderConnection = z.object({
+  provider: z.enum(PROVIDERS),
+  name: ConnectionName,
+  created_at: timestamp,
+  updated_at: timestamp,
+});
+
 // The kinds are P1.3 D6's normalized set; the raw harness line rides along in `raw`.
 export const EventKind = z.enum([
   "message", "tool_call", "tool_result", "turn_started", "turn_completed", "turn_failed", "session_status",
@@ -77,6 +104,8 @@ export const Event = z.object({
 export type EventKind = z.infer<typeof EventKind>;
 export type Org = z.infer<typeof Org>;
 export type Session = z.infer<typeof Session>;
+export type Sandbox = z.infer<typeof Sandbox>;
+export type ProviderConnection = z.infer<typeof ProviderConnection>;
 export type Message = z.infer<typeof Message>;
 export type EventInput = z.input<typeof EventInput>;
 export type AgentSummary = z.infer<typeof AgentSummary>;

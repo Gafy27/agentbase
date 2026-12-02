@@ -122,3 +122,51 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 );
 -- P3.3 D4: the person who created a session. Null for a session created with an organization API key.
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS user_id uuid REFERENCES users;
+-- P5.1 D1, D3: a machine row is either one session's machine (session_id set, no name) or a named sandbox record (name and
+-- org set, no session). A record has no instance until a session starts one, so its state is null until then.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS org_id uuid REFERENCES orgs;
+UPDATE machines m SET org_id = s.org_id FROM sessions s WHERE s.id = m.session_id AND m.org_id IS NULL;
+ALTER TABLE machines ALTER COLUMN org_id SET NOT NULL;
+ALTER TABLE machines ALTER COLUMN session_id DROP NOT NULL;
+ALTER TABLE machines ALTER COLUMN base_image_tag DROP NOT NULL;
+ALTER TABLE machines ALTER COLUMN state DROP NOT NULL;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS name text;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS cpu integer;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS memory_gib integer;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS image text;
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS timeout_minutes integer;
+-- P5.1 D1: a name is unique among the org's live records. A destroyed record keeps its row and frees its name.
+CREATE UNIQUE INDEX IF NOT EXISTS machines_named ON machines (org_id, name) WHERE name IS NOT NULL AND state IS DISTINCT FROM 'destroyed';
+-- P8.1 D1, D2: a sandbox provider key, sealed with the vault (src/credentials/vault.ts). One per org, provider and connection name.
+CREATE TABLE IF NOT EXISTS sandbox_connections (
+  org_id     uuid NOT NULL REFERENCES orgs,
+  provider   text NOT NULL,
+  name       text NOT NULL,
+  sealed     bytea NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, provider, name)
+);
+-- P8.1 D6: the connection a machine runs on. Set when the machine row is made with one, or when its instance is first created.
+ALTER TABLE machines ADD COLUMN IF NOT EXISTS connection text;
+-- P10.1 D3, D8: the placeholder a turn's sandbox holds instead of a model credential, stored as a hash. It works only while its
+-- message and session are running, so a finished turn or a stopped session ends it with no revoke column; endTurn deletes the row.
+CREATE TABLE IF NOT EXISTS model_tokens (
+  token_hash text PRIMARY KEY,
+  message_id uuid NOT NULL REFERENCES messages,
+  user_id    uuid NOT NULL REFERENCES users,
+  provider   text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+-- P10.1 D10: one row of numbers per proxied request. No body, header or credential is ever stored.
+CREATE TABLE IF NOT EXISTS model_usage (
+  message_id uuid NOT NULL REFERENCES messages,
+  provider   text NOT NULL,
+  route      text NOT NULL,
+  status     integer NOT NULL,
+  ttfb_ms    integer,
+  total_ms   integer NOT NULL,
+  bytes_in   integer NOT NULL,
+  bytes_out  integer NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);

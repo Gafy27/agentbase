@@ -219,3 +219,7 @@ test("a missing agent or session is a clear error, and an unknown command prints
   await assert.rejects(run(["frobnicate"]), /usage:/);
   t.teardown();
 });
+
+test("provider add refuses to run without a terminal, so the key is never typed where a pipe or history could keep it (P8.1 D2, L2)", async () => {
+  await assert.rejects(run(["provider", "add", "e2b"]), /needs a terminal/);
+});

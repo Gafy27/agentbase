@@ -1,7 +1,7 @@
 // The message queue (P2.1 D1): claim, renew and end a turn. All of it is SQL on the messages row.
 
 import { z } from "zod";
-import { PROVIDERS, type SandboxSpec } from "../agent-spec/index.ts";
+import { ConnectionName, PROVIDERS, SandboxId, type SandboxSpec } from "../agent-spec/index.ts";
 import { HarnessSpec } from "../harness/spec.ts";
 import { MachineState } from "../storage/entities.ts";
 import { many, type Db } from "../storage/store.ts";
@@ -14,7 +14,22 @@ const Spec = HarnessSpec.extend({
     memory_gib: z.number().nullable(),
     timeout_minutes: z.number().int(),
     image: z.string().nullable(),
+    connection: ConnectionName.nullable().default(null), // a version without one keeps its canonical form (canonical.ts)
+    id: SandboxId.nullable().default(null),
   }) satisfies z.ZodType<SandboxSpec>,
+});
+
+/** A machine row as a turn reads it (P2.1 D4, P5.1 D1): its instance and the size it was created with. */
+export const MachineRow = z.object({
+  id: z.uuid(),
+  provider: z.enum(PROVIDERS),
+  provider_sandbox_id: z.string().nullable(),
+  state: MachineState.nullable(),
+  cpu: z.number().int().nullable(),
+  memory_gib: z.number().int().nullable(),
+  image: z.string().nullable(),
+  connection: z.string().nullable(),
+  org_id: z.uuid(),
 });
 
 /** A claimed message with what the runner needs: its session, agent spec and machine. */
@@ -28,11 +43,10 @@ export const Turn = z.object({
   harness_session_id: z.string().nullable(),
   user_id: z.uuid().nullable(),
   machine_id: z.uuid().nullable(),
-  machine_state: MachineState.nullable(),
-  provider_sandbox_id: z.string().nullable(),
   spec: Spec,
 });
 export type Turn = z.infer<typeof Turn>;
+export type MachineRow = z.infer<typeof MachineRow>;
 
 /**
  * Takes one pending message, or a running one whose lease expired. The row lock only lasts for this statement; the lease
@@ -48,7 +62,7 @@ export async function claimTurn(db: Db, worker: string, leaseMs: number): Promis
          ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
        RETURNING *)
      SELECT c.id, c.text, c.process_id, c.log_path, s.id AS session_id, s.org_id, s.harness_session_id, s.user_id,
-            mc.id AS machine_id, mc.state AS machine_state, mc.provider_sandbox_id, v.canonical AS spec
+            mc.id AS machine_id, v.canonical AS spec
      FROM c JOIN sessions s ON s.id = c.session_id
             JOIN agent_versions v ON v.id = s.agent_version_id
             LEFT JOIN machines mc ON mc.id = s.machine_id`,
@@ -67,20 +81,22 @@ export async function renewLease(db: Db, messageId: string, worker: string, leas
 
 /**
  * D2: the one conditional update that ends a turn. The message leaves 'running', and the session leaves 'running' for
- * `session` only if it is still running (a stopped session stays stopped). A session that goes idle starts its idle clock.
- * Returns whether the session changed.
+ * `session` only if it is still running (a stopped session stays stopped). A session that goes idle starts its machine's
+ * idle clock, which is the machine's own timeout (P5.1 D5). The turn's model placeholder is deleted (P10.1 D8). Returns whether the session changed.
  */
 export async function endTurn(
-  db: Db, turn: Turn, worker: string, end: { message: "done" | "failed"; session: "idle" | "failed" }, idleMinutes: number,
+  db: Db, turn: Turn, worker: string, end: { message: "done" | "failed"; session: "idle" | "failed" },
 ): Promise<boolean> {
   const [row] = await many(db, z.object({ n: z.number().int() }),
     `WITH m AS (
-       UPDATE messages SET state = $3::text, lease_owner = NULL WHERE id = $1 AND lease_owner = $2 AND state = 'running' RETURNING session_id),
+       UPDATE messages SET state = $3::text, lease_owner = NULL WHERE id = $1 AND lease_owner = $2 AND state = 'running' RETURNING id, session_id),
+     d AS (DELETE FROM model_tokens WHERE message_id IN (SELECT id FROM m)),
      s AS (
        UPDATE sessions SET status = $4::text WHERE id IN (SELECT session_id FROM m) AND status = 'running' RETURNING machine_id),
      u AS (
-       UPDATE machines SET idle_at = now() + $5::int * interval '1 minute' WHERE id IN (SELECT machine_id FROM s) AND $4::text = 'idle')
+       UPDATE machines SET idle_at = now() + timeout_minutes * interval '1 minute'
+       WHERE id IN (SELECT machine_id FROM s) AND $4::text = 'idle')
      SELECT count(*)::int AS n FROM s`,
-    [turn.id, worker, end.message, end.session, idleMinutes]);
+    [turn.id, worker, end.message, end.session]);
   return row?.n === 1;
 }

@@ -8,12 +8,13 @@
 // Validation collects every issue before it returns, so one failed apply lists all errors.
 
 import { parseDocument } from "yaml";
+import { z } from "zod";
 import { findCredentialKinds } from "./secret-scan.ts";
 
 export const HARNESSES = ["claude-code", "codex"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
-export const PROVIDERS = ["e2b", "daytona", "instabox"] as const;
+export const PROVIDERS = ["e2b", "daytona", "instabox", "freestyle"] as const;
 export type Provider = (typeof PROVIDERS)[number];
 
 export interface SpecIssue {
@@ -51,7 +52,24 @@ export interface SandboxSpec {
   memory_gib: number | null;
   timeout_minutes: number;
   image: string | null;
+  /** P5.1: the named sandbox record this agent runs on, or null for a fresh machine per session. */
+  id: string | null;
+  /** P8.1 D7: the provider connection (its stored key) to run on, or null for the provider's only connection. */
+  connection: string | null;
 }
+
+/** The size of a sandbox record: a sandbox block without its id (P5.1 D1). */
+export type SandboxRecord = Omit<SandboxSpec, "id">;
+
+/** P5.1 D1: the id a user chooses for a named sandbox. It never reaches a provider or a shell. */
+export const SandboxId = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, "must be 1 to 63 lowercase letters, digits or dashes, starting with a letter");
+
+/** P8.1 D7: the name of a provider connection, the same shape as a sandbox id. */
+const CONNECTION_RE = /^[a-z][a-z0-9-]{0,62}$/;
+const CONNECTION_HINT = "must be 1 to 63 lowercase letters, digits or dashes, starting with a letter";
+export const ConnectionName = z.string().regex(CONNECTION_RE, CONNECTION_HINT);
+/** The name `provider add` uses when none is given (P8.1 D2). */
+export const DEFAULT_CONNECTION = "default";
 
 export interface AgentSpec {
   agent: { name: string; description: string };
@@ -105,9 +123,16 @@ const SANDBOX_RULES: Record<Provider, SandboxRules> = {
     defaults: { cpu: 4, memory_gib: 8 },
     timeout: { min: 5, max: 30 },
   },
+  // Freestyle resizes a running VM to any cpu and memory up to the Pro plan's per-VM maximum (32 vCPU, 64 GiB). Unset means the snapshot's size.
+  freestyle: {
+    cpuRange: [1, 32],
+    memoryRange: [1, 64],
+    defaults: { cpu: null, memory_gib: null },
+    timeout: { min: 1, max: null },
+  },
 };
 
-const DEFAULT_TIMEOUT_MINUTES = 10;
+export const DEFAULT_TIMEOUT_MINUTES = 10;
 
 // ---- patterns -----------------------------------------------------------------------
 
@@ -129,8 +154,11 @@ type Obj = Record<string, unknown>;
 const TOP_LEVEL = ["agent", "run", "sandbox", "instructions", "mcp_servers", "permissions", "secrets", "env"];
 const REQUIRED_TOP_LEVEL = ["agent", "run", "sandbox", "instructions"];
 
-/** Parses and validates one agent spec. Returns the spec with defaults filled, or every issue found. */
-export function parseAgentSpec(text: string): ParseResult {
+/**
+ * Parses and validates one agent spec. Returns the spec with defaults filled, or every issue found. `record` is the named
+ * sandbox the file's sandbox.id refers to, looked up by the caller (see sandboxIdOf); without it such a file is refused.
+ */
+export function parseAgentSpec(text: string, record?: SandboxRecord): ParseResult {
   const issues = new Issues();
 
   const doc = parseDocument(text, { uniqueKeys: true });
@@ -172,7 +200,7 @@ export function parseAgentSpec(text: string): ParseResult {
 
   const agent = readAgent(issues, obj.agent);
   const run = readRun(issues, obj.run);
-  const sandbox = readSandbox(issues, obj.sandbox);
+  const sandbox = readSandbox(issues, obj.sandbox, record);
   const instructions = readInstructions(issues, obj.instructions);
   const servers = readMcpServers(issues, obj.mcp_servers);
   const permissions = readPermissions(issues, obj.permissions);
@@ -222,9 +250,52 @@ function readRun(issues: Issues, value: unknown): AgentSpec["run"] | undefined {
   return { harness, model: { id: modelId } };
 }
 
-function readSandbox(issues: Issues, value: unknown): SandboxSpec | undefined {
-  const obj = readObject(issues, value, "sandbox", ["provider", "cpu", "memory_gib", "timeout_minutes", "image"]);
+/** The sandbox block's fields that a named sandbox record sets (P5.1 D2). */
+const RECORD_KEYS = ["provider", "cpu", "memory_gib", "timeout_minutes", "image", "connection"] as const;
+const NamedBlock = z.object({ sandbox: z.object({ id: z.string() }) });
+
+/** The sandbox id an agent file names, read before its record is looked up. Undefined when the file names none. */
+export function sandboxIdOf(text: string): string | undefined {
+  try {
+    const doc = parseDocument(text, { uniqueKeys: true });
+    return doc.errors.length > 0 ? undefined : NamedBlock.safeParse(doc.toJS({ maxAliasCount: 0 })).data?.sandbox.id;
+  } catch {
+    return undefined; // parseAgentSpec reports the same text's error
+  }
+}
+
+/** A named sandbox's block: the record decides the shape, and a repeated field must equal the record (P5.1 D2). */
+function readNamedSandbox(issues: Issues, obj: Obj, record: SandboxRecord | undefined): SandboxSpec | undefined {
+  const named = SandboxId.safeParse(obj.id);
+  if (!named.success) {
+    issues.add("sandbox.id", named.error.issues[0]!.message);
+    return undefined;
+  }
+  if (!record) {
+    issues.add("sandbox.id", `no sandbox named ${named.data} in this organization; run sandbox apply first`);
+    return undefined;
+  }
+  const clashes = RECORD_KEYS.filter((key) => isSet(obj[key]) && obj[key] !== record[key]);
+  for (const key of clashes) issues.add(`sandbox.${key}`, `the sandbox record sets ${key} to ${record[key]}; remove this field or match the record`);
+  if (clashes.length > 0) return undefined;
+  // Only the size fields: a store's row may carry more (its org, its state), and none of that belongs in the version.
+  const { provider, cpu, memory_gib, timeout_minutes, image, connection } = record;
+  return { provider, cpu, memory_gib, timeout_minutes, image, connection, id: named.data };
+}
+
+/** A sandbox record's size, checked by the same rules as an agent's sandbox block (P5.1 D1, D7). */
+export function parseSandboxRecord(value: unknown): { ok: true; sandbox: SandboxRecord } | { ok: false; issues: SpecIssue[] } {
+  const issues = new Issues();
+  const sandbox = readSandbox(issues, value);
+  if (!sandbox || issues.list.length > 0) return { ok: false, issues: issues.list };
+  const { id: _none, ...record } = sandbox;
+  return { ok: true, sandbox: record };
+}
+
+function readSandbox(issues: Issues, value: unknown, record?: SandboxRecord): SandboxSpec | undefined {
+  const obj = readObject(issues, value, "sandbox", ["id", ...RECORD_KEYS]);
   if (!obj) return undefined;
+  if (isSet(obj.id)) return readNamedSandbox(issues, obj, record);
   const provider = readOneOf(issues, obj, "provider", "sandbox", PROVIDERS, true);
   if (provider === undefined) return undefined;
   const rules = SANDBOX_RULES[provider];
@@ -277,6 +348,7 @@ function readSandbox(issues: Issues, value: unknown): SandboxSpec | undefined {
     ? readInteger(issues, obj, "timeout_minutes", path, rules.timeout.min, rules.timeout.max ?? Number.MAX_SAFE_INTEGER)
     : DEFAULT_TIMEOUT_MINUTES;
   const image = readText(issues, obj, "image", path, { pattern: IMAGE_RE, patternHint: "must be a provider snapshot or template name" });
+  const connection = readText(issues, obj, "connection", path, { pattern: CONNECTION_RE, patternHint: CONNECTION_HINT });
 
   if (!sizesOk || timeoutValue === undefined) return undefined;
   return {
@@ -285,6 +357,8 @@ function readSandbox(issues: Issues, value: unknown): SandboxSpec | undefined {
     memory_gib: memory,
     timeout_minutes: timeoutValue,
     image: image ?? null,
+    connection: connection ?? null,
+    id: null,
   };
 }
 

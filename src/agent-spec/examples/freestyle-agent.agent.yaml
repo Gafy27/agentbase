@@ -1,0 +1,24 @@
+# Agent running in a Freestyle VM from the agentbase-v2 snapshot. Safe to commit: no secret values.
+# Apply the sandbox first: npm run cli -- sandbox apply src/agent-spec/examples/freestyle-sandbox.yaml
+agent:
+  name: freestyle-agent
+  description: General-purpose coding agent running on Freestyle.
+
+run:
+  harness: claude-code
+  model:
+    id: claude-haiku-5-5
+
+sandbox:
+  id: freestyle-shared
+
+instructions:
+  - name: core
+    content:
+      text: |
+        You are a coding agent working in your sandbox. Work in the project
+        folder you are given, keep changes small, and explain what you changed.
+
+permissions:
+  allow:
+    - tool: bash

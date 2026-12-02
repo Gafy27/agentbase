@@ -2,7 +2,7 @@
 
 **Managed coding agents, from a YAML file to a live terminal chat.**
 
-Describe an agent in a YAML file, apply it, and chat with it from your terminal. Every chat runs a real coding harness (Claude Code or Codex) inside its own cloud sandbox (E2B, Daytona or InstaBox). The control plane stays outside the sandbox: it stores agents, sessions, messages and events in Postgres, starts and pauses sandboxes, and streams everything the agent does back to you.
+Describe an agent in a YAML file, apply it, and chat with it from your terminal. Every chat runs a real coding harness (Claude Code or Codex) inside its own cloud sandbox (E2B, Daytona, InstaBox or Freestyle). The control plane stays outside the sandbox: it stores agents, sessions, messages and events in Postgres, starts and pauses sandboxes, and streams everything the agent does back to you.
 
 ```
  agent.yaml ──► agentbase agent apply ──► versioned agent (SHA-256 id)
@@ -10,7 +10,7 @@ Describe an agent in a YAML file, apply it, and chat with it from your terminal.
  terminal ──► agentbase chat ──► session API ──► Postgres (sessions, messages, events)
                                       ▲                    │
                                       │ SSE event stream   ▼
-                                 worker ──► sandbox (E2B | Daytona | InstaBox)
+                                 worker ──► sandbox (E2B | Daytona | InstaBox | Freestyle)
                                               └─ harness: Claude Code | Codex
 ```
 
@@ -31,7 +31,7 @@ Describe an agent in a YAML file, apply it, and chat with it from your terminal.
 | **Agent specs** | One YAML file: harness, model, sandbox, instructions, MCP servers, permission rules, secrets, env. Every problem is reported at once, with its path. |
 | **Versioned agents** | `agent apply` stores an immutable, content-hashed version per org. `agent list` shows what you have. |
 | **Chat from a terminal** | `chat` opens a session, streams the agent's events live, and `stop` ends it. |
-| **Three sandbox providers** | E2B, Daytona and InstaBox, each behind the same adapter. Idle sandboxes pause after a grace period and resume on the next message. |
+| **Four sandbox providers** | E2B, Daytona, InstaBox and Freestyle, each behind the same adapter. Idle sandboxes pause after a grace period and resume on the next message. |
 | **Two harnesses** | Claude Code and Codex, run headless in a per-session folder. |
 | **Accounts without an IdP** | Email and password signup, Argon2id hashing (OWASP minimum), hashed server-side sessions, and a browser handoff that gives the CLI its token. |
 | **Machine access** | Organization API keys for scripts and CI, hashed at rest. |
@@ -70,6 +70,10 @@ npm run cli -- stop <session-id>
 ```
 
 The base sandbox image is defined in [`image/Dockerfile`](image/Dockerfile). Build it for your provider as `agentbase-<tag>` and set `AGENTBASE_IMAGE_TAG` to `<tag>`. Harness versions are pinned there.
+
+On Freestyle the operator makes the snapshot `agentbase-<tag>` with `vm.snapshot({ slug: "agentbase-<tag>" })` from a VM that has the recipe installed. The worker boots each sandbox from that slug and never builds it.
+
+On InstaBox the operator imports the pushed image as the snapshot `agentbase-<tag>` (P6.1 D4). The worker never builds it. If the snapshot is missing, a session's sandbox create fails and the error names the snapshot. Snapshots are private to the API key's account, so "shared" means every sandbox made with that key. The key needs the `images:read` and `images:write` scopes.
 
 ## Writing an agent
 
@@ -173,7 +177,7 @@ src/
 ├── credentials/  AES-256-GCM vault for subscription tokens; run-credential choice and scrubbing
 ├── api/          Session API and SSE stream
 ├── worker/       Turn loop, leases, idle tracking, maintenance
-├── sandbox/      E2B, Daytona and InstaBox adapters behind one interface
+├── sandbox/      E2B, Daytona, InstaBox and Freestyle adapters behind one interface
 ├── harness/      Claude Code and Codex adapters, output parser, spec checks
 └── cli/          The `agentbase` command-line client
 ```
@@ -188,7 +192,7 @@ Design notes, decisions and open questions live in [`phases/`](phases/README.md)
 | `AGENTBASE_SECRET_KEY` | API, worker | Base64 of 32 random bytes; seals stored subscription tokens. Lose it and those tokens must be reconnected. |
 | `AGENTBASE_IMAGE_TAG` | Worker | Which base image to start sandboxes from |
 | `PORT` | API | Defaults to `3000` |
-| `E2B_API_KEY`, `DAYTONA_API_KEY`, `INSTABOX_API_KEY` | Worker | A provider is enabled when its key is set |
+| `E2B_API_KEY`, `DAYTONA_API_KEY`, `INSTABOX_API_KEY`, `FREESTYLE_API_KEY` | Worker | A provider is enabled when its key is set |
 
 ## Scripts
 
@@ -201,7 +205,7 @@ npm test             # node:test over src/**/*.test.ts
 npm run typecheck    # tsc -p tsconfig.json
 ```
 
-Stack: TypeScript on Node, Postgres via `pg`, `zod` for every input boundary, `yaml` for specs, and the provider SDKs for E2B, Daytona and InstaBox.
+Stack: TypeScript on Node, Postgres via `pg`, `zod` for every input boundary, `yaml` for specs, and the provider SDKs for E2B, Daytona, InstaBox and Freestyle.
 
 ## Scope
 

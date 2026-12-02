@@ -9,6 +9,13 @@ import type { Harness } from "../agent-spec/index.ts";
 export const ModelProvider = z.enum(["anthropic", "openai"]);
 export type ModelProvider = z.infer<typeof ModelProvider>;
 
+/** P10.1 D6: the providers the model proxy has a profile for. OpenAI joins when an API key can be stored for it. */
+export const ProxiedProvider = ModelProvider.extract(["anthropic"]);
+export type ProxiedProvider = z.infer<typeof ProxiedProvider>;
+
+/** P10.1 D11, L7: the people whose subscription may be routed through the proxy, as a comma-separated list of user ids. */
+export const SubscriptionUsers = z.string().default("").transform((s) => s.split(",").map((id) => id.trim()).filter(Boolean)).pipe(z.array(z.uuid()));
+
 /** The provider each harness talks to. Typed as a full Record, so a new harness cannot ship without one. */
 const HARNESS_PROVIDER: Record<Harness, ModelProvider> = { "claude-code": "anthropic", codex: "openai" };
 

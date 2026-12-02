@@ -5,13 +5,15 @@ import { NotFoundError, Sandbox } from "e2b";
 import { SandboxGoneError } from "../worker/ports.ts";
 import { imageName, TAG, type Config, type Driver } from "./adapter.ts";
 
-export function e2bDriver(cfg: Config): Driver {
+/** P8.1 D5: every call takes the key the worker opened for it; nothing is read from the environment. */
+export function e2bDriver(cfg: Config, apiKey: string): Driver {
   const timeoutMs = cfg.AGENTBASE_SAFETY_NET_MINUTES * 60_000;
-  const connect = (id: string) => Sandbox.connect(id, { timeoutMs });
+  const connect = (id: string) => Sandbox.connect(id, { apiKey, timeoutMs });
   return {
     async create(spec, tag) {
       const variant = spec.cpu && spec.image === null ? `-${spec.cpu}x${spec.memory_gib}` : "";
       const box = await Sandbox.create(imageName(spec, cfg.AGENTBASE_IMAGE_TAG) + variant, {
+        apiKey,
         metadata: { [TAG]: tag },
         timeoutMs,
         lifecycle: { onTimeout: "pause" },
@@ -19,7 +21,7 @@ export function e2bDriver(cfg: Config): Driver {
       return box.sandboxId;
     },
     async list() {
-      const pages = Sandbox.list();
+      const pages = Sandbox.list({ apiKey });
       const all = [];
       while (pages.hasNext) all.push(...(await pages.nextItems()));
       return all.map((s) => ({ id: s.sandboxId, tags: s.metadata }));
@@ -28,7 +30,7 @@ export function e2bDriver(cfg: Config): Driver {
       return (await (await connect(id)).commands.run(command)).stdout;
     },
     async suspend(id) {
-      await Sandbox.pause(id);
+      await Sandbox.pause(id, { apiKey });
     },
     async resume(id) {
       await connect(id).catch((err) => {
@@ -36,7 +38,7 @@ export function e2bDriver(cfg: Config): Driver {
       });
     },
     async destroy(id) {
-      await Sandbox.kill(id);
+      await Sandbox.kill(id, { apiKey });
     },
   };
 }

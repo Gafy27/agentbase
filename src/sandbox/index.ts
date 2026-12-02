@@ -1,24 +1,37 @@
-import { PROVIDERS, type Provider } from "../agent-spec/index.ts";
-import type { SandboxAdapter } from "../worker/ports.ts";
-import { Config, shellAdapter } from "./adapter.ts";
+// The sandbox drivers by provider (P3.1, P8.1). Each one is built from a key the worker opened for one connection, so a
+// worker never reads a provider key from its environment (P8.1 D5). Typed as a full Record, so a provider cannot ship without one.
+
+import { Daytona } from "@daytonaio/sdk";
+import { Sandbox as InstaboxSandbox } from "@insforge/instabox-sdk";
+import { Sandbox as E2bSandbox } from "e2b";
+import { Freestyle } from "freestyle";
+import type { Provider } from "../agent-spec/index.ts";
+import type { Adapters } from "../worker/ports.ts";
+import { Config, shellAdapter, type Driver } from "./adapter.ts";
 import { daytonaDriver } from "./daytona.ts";
 import { e2bDriver } from "./e2b.ts";
-import { instaboxDriver, InstaboxConfig } from "./instabox.ts";
+import { freestyleDriver } from "./freestyle.ts";
+import { instaboxDriver } from "./instabox.ts";
 
-/** The variable each provider's SDK reads its key from. */
-const KEY_VARIABLE: Record<Provider, string> = { e2b: "E2B_API_KEY", daytona: "DAYTONA_API_KEY", instabox: "INSTABOX_API_KEY" };
+const DRIVERS: Record<Provider, (cfg: Config, apiKey: string) => Driver> = {
+  e2b: e2bDriver,
+  daytona: daytonaDriver,
+  instabox: instaboxDriver,
+  freestyle: freestyleDriver,
+};
 
-/**
- * One adapter per provider that has its key in the environment. A provider without a key gets no adapter, so the worker's
- * loops skip it instead of failing on every pass.
- */
-export function sandboxAdapters(env: Record<string, string | undefined> = process.env): Partial<Record<Provider, SandboxAdapter>> {
-  const cfg = Config.parse(env);
-  const adapter = (driver: Parameters<typeof shellAdapter>[0]) => shellAdapter(driver, cfg.AGENTBASE_IMAGE_TAG);
-  const all: Record<Provider, SandboxAdapter> = {
-    e2b: adapter(e2bDriver(cfg)),
-    daytona: adapter(daytonaDriver(cfg)),
-    instabox: adapter(instaboxDriver(cfg, InstaboxConfig.parse(env))),
-  };
-  return Object.fromEntries(PROVIDERS.filter((p) => env[KEY_VARIABLE[p]]).map((p) => [p, all[p]]));
-}
+/** The worker's sandbox adapters. The image tag and safety net come from its environment; the key comes per call. */
+export const driverFor = (provider: Provider, cfg: Config, apiKey: string): Driver => DRIVERS[provider](cfg, apiKey);
+
+export const sandboxAdapters = (cfg: Config): Adapters["sandbox"] =>
+  (provider, apiKey) => shellAdapter(driverFor(provider, cfg, apiKey), cfg.AGENTBASE_IMAGE_TAG);
+
+/** P8.1 D4: one cheap read-only call with the key. The provider's error, if any, is thrown as it is. */
+const CHECKS: Record<Provider, (apiKey: string) => Promise<unknown>> = {
+  e2b: (apiKey) => E2bSandbox.list({ apiKey }).nextItems(),
+  daytona: async (apiKey) => new Daytona({ apiKey }).list().next(),
+  instabox: (apiKey) => InstaboxSandbox.list({ apiKey }),
+  freestyle: (apiKey) => new Freestyle({ apiKey }).vms.list({ limit: 1 }),
+};
+
+export const checkKey = (provider: Provider, apiKey: string) => CHECKS[provider](apiKey);

@@ -1,5 +1,4 @@
 // The `agentbase` CLI (P4.1). A thin client of the session API: one command table, and each command is a few lines.
-// The sandbox routes (P1.3 D7) are not served yet, so those commands get the server's own 404 until they are.
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -9,8 +8,8 @@ import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { z } from "zod";
-import { PROVIDERS } from "../agent-spec/schema.ts";
-import { AgentSummary, CLAUDE_TOKEN_BODY } from "../storage/entities.ts";
+import { ConnectionName, DEFAULT_CONNECTION, PROVIDERS } from "../agent-spec/schema.ts";
+import { AgentSummary, CLAUDE_TOKEN_BODY, ProviderConnection } from "../storage/entities.ts";
 import { ApiError, Sandbox, Subscription, api, SessionRef } from "./api.ts";
 import { chat } from "./chat.ts";
 import { CliError, readConfig, settings, writeConfig } from "./config.ts";
@@ -98,6 +97,7 @@ const SandboxFile = z.strictObject({
   memory_gib: z.number().int().positive().optional(),
   timeout_minutes: z.number().int().positive().optional(),
   image: z.string().min(1).optional(),
+  connection: ConnectionName.optional(),
 });
 
 async function sandboxApply([file]: string[]): Promise<void> {
@@ -115,6 +115,57 @@ async function sandboxList(): Promise<void> {
 async function sandboxDelete([id]: string[]): Promise<void> {
   await api("DELETE", `/sandboxes/${encodeURIComponent(need(id, "sandbox id"))}`, z.unknown());
   console.log(`deleted ${id}`);
+}
+
+/**
+ * P8.1 D2: reads one line with echo off. It needs a terminal, so the key never comes from a flag, an argument or a pipe that
+ * a shell history or a process list could keep.
+ */
+function hiddenLine(question: string): Promise<string> {
+  if (!process.stdin.isTTY) throw new CliError("provider add needs a terminal, so the key is entered hidden");
+  const { stdin } = process;
+  process.stdout.write(question);
+  return new Promise((resolve, reject) => {
+    let typed = "";
+    const finish = (settle: () => void) => {
+      stdin.off("data", onData);
+      stdin.setRawMode(false);
+      stdin.pause();
+      process.stdout.write("\n");
+      settle();
+    };
+    const onData = (chunk: Buffer) => {
+      for (const ch of chunk.toString("utf8")) {
+        if (ch === "\r" || ch === "\n") return finish(() => resolve(typed));
+        if (ch === "\u0003") return finish(() => reject(new CliError("cancelled")));
+        typed = ch === "\u007f" || ch === "\b" ? typed.slice(0, -1) : typed + ch;
+      }
+    };
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.on("data", onData);
+  });
+}
+
+/** P8.1: the key is sent once, checked by the server, sealed and never printed or saved here. */
+async function providerAdd([provider, name]: string[]): Promise<void> {
+  const p = z.enum(PROVIDERS).parse(need(provider, "provider"));
+  const key = await hiddenLine(`${p} API key: `);
+  const saved = await api("POST", "/providers", ProviderConnection, { body: { provider: p, name, key } });
+  console.log(`${saved.provider} connection ${saved.name} saved`);
+}
+
+async function providerList(): Promise<void> {
+  const rows = await api("GET", "/providers", z.array(ProviderConnection));
+  if (rows.length === 0) console.log("no provider connections yet: provider add <provider>");
+  for (const r of rows) console.log(columns([r.provider, r.name, r.updated_at]));
+}
+
+async function providerRemove([provider, name]: string[]): Promise<void> {
+  const p = z.enum(PROVIDERS).parse(need(provider, "provider"));
+  const connection = name ?? DEFAULT_CONNECTION;
+  await api("DELETE", `/providers/${p}?name=${encodeURIComponent(connection)}`, z.unknown());
+  console.log(`removed ${p} connection ${connection}`);
 }
 
 async function stop([id]: string[]): Promise<void> {
@@ -167,6 +218,9 @@ const commands = new Map<string, Command>([
   ["sandbox apply", sandboxApply],
   ["sandbox list", sandboxList],
   ["sandbox delete", sandboxDelete],
+  ["provider add", providerAdd],
+  ["provider list", providerList],
+  ["provider remove", providerRemove],
   ["chat", ([target]) => chat(need(target, "agent or session id"))],
   ["stop", stop],
 ]);

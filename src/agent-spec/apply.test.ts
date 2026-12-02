@@ -101,6 +101,7 @@ test("a concurrent apply of the same content returns the existing version", asyn
   const inner = new MemoryAgentStore();
   const racing: AgentStore = {
     findVersion: (org, agent, id) => inner.findVersion(org, agent, id),
+    findSandbox: async () => null,
     latestNumber: (org, agent) => inner.latestNumber(org, agent),
     async insertVersion(record: VersionRecord) {
       await inner.insertVersion(record);
@@ -127,6 +128,7 @@ test("a concurrent apply of other content takes the next free number", async () 
   let numberCalls = 0;
   const racing: AgentStore = {
     findVersion: (org, agent, id) => inner.findVersion(org, agent, id),
+    findSandbox: async () => null,
     async latestNumber(org, agent) {
       numberCalls += 1;
       return numberCalls === 1 ? 0 : inner.latestNumber(org, agent); // stale on the first read
@@ -142,10 +144,34 @@ test("a concurrent apply of other content takes the next free number", async () 
 test("apply gives up after repeated conflicts instead of looping forever", async () => {
   const always: AgentStore = {
     findVersion: async () => null,
+    findSandbox: async () => null,
     latestNumber: async () => 0,
     insertVersion: async () => {
       throw new DuplicateVersionError("always");
     },
   };
   await assert.rejects(applyAgentSpec(always, "org-a", EXAMPLE), DuplicateVersionError);
+});
+
+const NAMED = EXAMPLE.replace(/^sandbox:\n(  .*\n)+/m, "sandbox:\n  id: shared-dev\n");
+
+test("an agent names a sandbox record: the record decides the shape, and a clash or a missing record is refused (P5.1 D2)", async () => {
+  const store = new MemoryAgentStore();
+  store.sandboxes.push({ org: "org-a", id: "shared-dev", provider: "e2b", cpu: 2, memory_gib: 4, image: null, timeout_minutes: 10, connection: null });
+
+  const applied = await applyAgentSpec(store, "org-a", NAMED);
+  assert.ok(applied.ok);
+  assert.match(store.rows[0]!.canonical, /"sandbox":\{"cpu":2,"id":"shared-dev","image":null,"memory_gib":4,"provider":"e2b","timeout_minutes":10\}/);
+
+  const matching = NAMED.replace("sandbox:\n  id: shared-dev\n", "sandbox:\n  id: shared-dev\n  cpu: 2\n");
+  assert.ok((await applyAgentSpec(store, "org-a", matching)).ok, "a repeated field that matches the record is fine");
+
+  const clash = await applyAgentSpec(store, "org-a", NAMED.replace("sandbox:\n  id: shared-dev\n", "sandbox:\n  id: shared-dev\n  cpu: 4\n"));
+  assert.deepEqual(clash.ok ? [] : clash.errors.map((e) => e.path), ["sandbox.cpu"]);
+
+  const missing = await applyAgentSpec(store, "org-a", NAMED.replace("shared-dev", "other"));
+  assert.deepEqual(missing.ok ? [] : missing.errors.map((e) => e.path), ["sandbox.id"]);
+
+  const otherOrg = await applyAgentSpec(store, "org-b", NAMED);
+  assert.equal(otherOrg.ok, false, "a record of one organization is not visible to another");
 });

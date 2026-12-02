@@ -6,13 +6,10 @@ agent:
 run:
   harness: claude-code
   model:
-    id: claude-sonnet-5-5
+    id: claude-haiku-5-5
 
 sandbox:
-  provider: instabox
-  cpu: 4
-  memory_gib: 8
-  timeout_minutes: 10
+  id: rift-shared
 
 instructions:
   - name: core
@@ -20,3 +17,7 @@ instructions:
       text: |
         You are a coding agent working in the rift org's sandbox. Work in the project
         folder you are given, keep changes small, and explain what you changed.
+
+permissions:
+  allow:
+    - tool: bash

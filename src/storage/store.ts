@@ -6,7 +6,9 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { canonicalJson } from "../agent-spec/canonical.ts";
 import { DuplicateVersionError, type AgentStore, type VersionRecord } from "../agent-spec/apply.ts";
-import { AgentSummary, ApiKey, Event, EventInput, Message, MessageText, newSecret, Org, Session, timestamp } from "./entities.ts";
+import { PROVIDERS, type SandboxRecord } from "../agent-spec/schema.ts";
+import { ProxiedProvider } from "../credentials/credentials.ts";
+import { AgentSummary, ApiKey, Event, EventInput, Message, MessageText, newPlaceholder, newSecret, Org, ProviderConnection, Sandbox, Session, timestamp } from "./entities.ts";
 
 export interface Db {
   query(text: string, params?: unknown[]): Promise<{ rows: unknown[] }>;
@@ -90,12 +92,97 @@ export async function connectSubscription(db: Db, userId: string, provider: stri
     [userId, provider, sealed, expiresAt]);
 }
 
-/** The sealed token a session's run may use: its creator's, for that provider, while it has not expired. */
-export async function subscriptionFor(db: Db, userId: string | null, provider: string): Promise<Buffer | null> {
-  if (!userId) return null;
-  const [row] = await many(db, z.object({ sealed: Sealed }),
-    "SELECT sealed FROM subscriptions WHERE user_id = $1 AND provider = $2 AND expires_at > now()", [userId, provider]);
+/** Whether the person has a live subscription for the provider. Only the model proxy opens the token (P10.1 L5). */
+export async function hasSubscription(db: Db, userId: string | null, provider: ProxiedProvider): Promise<boolean> {
+  if (!userId) return false;
+  return (await many(db, z.object({ ok: z.literal(1) }),
+    "SELECT 1 AS ok FROM subscriptions WHERE user_id = $1 AND provider = $2 AND expires_at > now()", [userId, provider])).length > 0;
+}
+
+// --- The model proxy's placeholders and usage rows (P10.1 D3, D8, D10) ---
+
+/** Returns the placeholder for one running message. This is the only time it exists in the clear: the database keeps its hash. */
+export async function mintPlaceholder(db: Db, messageId: string, userId: string, provider: ProxiedProvider): Promise<string> {
+  const placeholder = newPlaceholder();
+  await db.query("INSERT INTO model_tokens (token_hash, message_id, user_id, provider) VALUES ($1, $2, $3, $4)", [hashSecret(placeholder), messageId, userId, provider]);
+  return placeholder;
+}
+
+export const ModelCaller = z.object({ message_id: z.uuid(), user_id: z.uuid(), provider: ProxiedProvider, sealed: Sealed.nullable() });
+export type ModelCaller = z.infer<typeof ModelCaller>;
+
+/**
+ * Who a placeholder pays for, while its message and its session are running (L2, L6): the rows are read on every request, so
+ * a finished turn, a stop, or a replaced or expired subscription takes effect on the next one. `sealed` is null when the payer
+ * has no live subscription. Null for an unknown placeholder or one whose turn is over.
+ */
+export async function modelCaller(db: Db, placeholder: string): Promise<ModelCaller | null> {
+  const [row] = await many(db, ModelCaller,
+    `SELECT t.message_id, t.user_id, t.provider, sub.sealed
+     FROM model_tokens t
+       JOIN messages m ON m.id = t.message_id AND m.state = 'running'
+       JOIN sessions s ON s.id = m.session_id AND s.status = 'running'
+       LEFT JOIN subscriptions sub ON sub.user_id = t.user_id AND sub.provider = t.provider AND sub.expires_at > now()
+     WHERE t.token_hash = $1`, [hashSecret(placeholder)]);
+  return row ?? null;
+}
+
+export const ModelUsage = z.object({
+  message_id: z.uuid(), provider: ProxiedProvider, route: z.string(), status: z.number().int(),
+  ttfb_ms: z.number().int().nullable(), total_ms: z.number().int(), bytes_in: z.number().int(), bytes_out: z.number().int(),
+});
+export type ModelUsage = z.infer<typeof ModelUsage>;
+
+export async function recordModelUsage(db: Db, u: ModelUsage): Promise<void> {
+  await db.query(
+    "INSERT INTO model_usage (message_id, provider, route, status, ttfb_ms, total_ms, bytes_in, bytes_out) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    [u.message_id, u.provider, u.route, u.status, u.ttfb_ms, u.total_ms, u.bytes_in, u.bytes_out]);
+}
+
+// --- Sandbox provider connections (P8.1). The key is sealed by the caller; this file never sees it in clear. ---
+
+const ConnectionKey = z.object({ sealed: Sealed });
+
+/** D2: adds or replaces the org's key for one provider and name. Returns the metadata, never the key. */
+export async function putConnection(db: Db, org: string, provider: string, name: string, sealed: Buffer): Promise<ProviderConnection> {
+  return one(db, ProviderConnection,
+    `INSERT INTO sandbox_connections (org_id, provider, name, sealed) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (org_id, provider, name) DO UPDATE SET sealed = excluded.sealed, updated_at = now()
+     RETURNING provider, name, created_at, updated_at`, [org, provider, name, sealed]);
+}
+
+export const listConnections = (db: Db, org: string): Promise<ProviderConnection[]> =>
+  many(db, ProviderConnection,
+    "SELECT provider, name, created_at, updated_at FROM sandbox_connections WHERE org_id = $1 ORDER BY provider, name", [org]);
+
+/** The sealed key a machine's connection uses, or null when the org has no such connection (P8.1 D5). */
+export async function connectionKey(db: Db, org: string, provider: string, name: string): Promise<Buffer | null> {
+  const [row] = await many(db, ConnectionKey,
+    "SELECT sealed FROM sandbox_connections WHERE org_id = $1 AND provider = $2 AND name = $3", [org, provider, name]);
   return row ? Buffer.from(row.sealed) : null;
+}
+
+/** Every connection in every org, for the reconciler. The keys are not read here. */
+export const allConnections = (db: Db) =>
+  many(db, z.object({ org: z.uuid(), provider: z.enum(PROVIDERS), name: z.string() }),
+    "SELECT org_id AS org, provider, name FROM sandbox_connections", []);
+
+/**
+ * D6: removed only while no machine that is not destroyed still names it. Refusing is the only way the provider's
+ * instances stay reachable by a key the service still holds.
+ */
+export async function removeConnection(db: Db, org: string, provider: string, name: string): Promise<void> {
+  const [gone] = await many(db, z.object({ name: z.string() }),
+    `DELETE FROM sandbox_connections c WHERE c.org_id = $1 AND c.provider = $2 AND c.name = $3
+       AND NOT EXISTS (SELECT 1 FROM machines m WHERE m.org_id = c.org_id AND m.provider = c.provider AND m.connection = c.name
+                       AND m.state IS DISTINCT FROM 'destroyed')
+     RETURNING c.name`, [org, provider, name]);
+  if (gone) return;
+  const [live] = await many(db, z.object({ n: z.number().int() }),
+    `SELECT count(*)::int AS n FROM machines WHERE org_id = $1 AND provider = $2 AND connection = $3 AND state IS DISTINCT FROM 'destroyed'`,
+    [org, provider, name]);
+  if (live?.n) throw new ConflictError(`${live.n} sandbox(es) still run on ${name}; delete them first`);
+  throw new NotFoundError("not found");
 }
 
 // --- Agents and versions: the AgentStore that P1.1's apply service asks for ---
@@ -128,6 +215,11 @@ export function pgAgentStore(db: Db): AgentStore {
       return row.n;
     },
 
+    async findSandbox(org, id) {
+      const [row] = await many(db, Sandbox, `${SANDBOX_SELECT} AND m.name = $2`, [org, id]);
+      return row ?? null;
+    },
+
     async insertVersion(r) {
       try {
         await db.query(
@@ -143,6 +235,41 @@ export function pgAgentStore(db: Db): AgentStore {
       }
     },
   };
+}
+
+// --- Named sandboxes (P5.1). A record is a machines row with a name; its sessions point at it through sessions.machine_id ---
+
+const SANDBOX_SELECT = `SELECT m.name AS id, m.provider, m.cpu, m.memory_gib, m.image, m.timeout_minutes, m.connection, m.state,
+  (SELECT count(*)::int FROM sessions s WHERE s.machine_id = m.id AND s.status IN ('running', 'idle')) AS active_sessions
+  FROM machines m WHERE m.org_id = $1 AND m.name IS NOT NULL AND m.state IS DISTINCT FROM 'destroyed'`;
+
+export const listSandboxes = (db: Db, org: string): Promise<Sandbox[]> => many(db, Sandbox, `${SANDBOX_SELECT} ORDER BY m.name`, [org]);
+
+export const getSandbox = (db: Db, org: string, id: string): Promise<Sandbox> =>
+  one(db, Sandbox, `${SANDBOX_SELECT} AND m.name = $2`, [org, id]);
+
+const SIZE_KEYS = ["provider", "cpu", "memory_gib", "image", "timeout_minutes", "connection"] as const;
+
+/** P5.1 D7: creating the same record again is not an error; the same id with other settings is a conflict. */
+export async function createSandbox(db: Db, org: string, id: string, record: SandboxRecord): Promise<{ sandbox: Sandbox; created: boolean }> {
+  const [fresh] = await many(db, z.object({ id: z.uuid() }),
+    `INSERT INTO machines (org_id, name, provider, cpu, memory_gib, image, timeout_minutes, connection) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     ON CONFLICT (org_id, name) WHERE name IS NOT NULL AND state IS DISTINCT FROM 'destroyed' DO NOTHING RETURNING id`,
+    [org, id, record.provider, record.cpu, record.memory_gib, record.image, record.timeout_minutes, record.connection]);
+  const sandbox = await getSandbox(db, org, id);
+  if (fresh) return { sandbox, created: true };
+  if (SIZE_KEYS.some((key) => sandbox[key] !== record[key])) throw new ConflictError(`sandbox ${id} exists with other settings`);
+  return { sandbox, created: false };
+}
+
+/** P5.1 D7: refused while any session on the record is running or idle. The worker destroys the instance after this. */
+export async function deleteSandbox(db: Db, org: string, id: string): Promise<void> {
+  const [gone] = await many(db, z.object({ id: z.uuid() }),
+    `UPDATE machines m SET state = 'destroyed'
+     WHERE m.org_id = $1 AND m.name = $2 AND m.state IS DISTINCT FROM 'destroyed'
+       AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.machine_id = m.id AND s.status IN ('running', 'idle'))
+     RETURNING m.id`, [org, id]);
+  if (!gone) throw new ConflictError(`${(await getSandbox(db, org, id)).active_sessions} session(s) on ${id} are running or idle`);
 }
 
 // --- Sessions, messages and events ---

@@ -34,7 +34,7 @@ test("the example spec parses and gets its defaults filled in", () => {
   const spec = result.spec;
   assert.equal(spec.agent.name, "support-triage");
   assert.deepEqual(spec.run, { harness: "claude-code", model: { id: "claude-sonnet-5-5" } });
-  assert.deepEqual(spec.sandbox, { provider: "e2b", cpu: 2, memory_gib: 4, timeout_minutes: 10, image: null });
+  assert.deepEqual(spec.sandbox, { provider: "e2b", cpu: 2, memory_gib: 4, timeout_minutes: 10, image: null, connection: null, id: null });
   assert.equal(spec.mcp_servers[0]!.url, "https://mcp.linear.app/mcp");
   assert.deepEqual(spec.mcp_servers[0]!.headers, { Authorization: "Bearer ${LINEAR_TOKEN}" });
   assert.deepEqual(spec.secrets, [
@@ -57,7 +57,7 @@ test("every error is reported in one pass", () => {
   const issues = issuesOf(text);
   expectIssue(issues, "uap", /unknown field/);
   expectIssue(issues, "run.harness", /must be one of claude-code, codex/);
-  expectIssue(issues, "sandbox.provider", /must be one of e2b, daytona, instabox/);
+  expectIssue(issues, "sandbox.provider", /must be one of e2b, daytona, instabox, freestyle/);
   assert.ok(issues.length >= 3, JSON.stringify(issues));
 });
 
@@ -83,6 +83,15 @@ test("Daytona ranges are enforced and default to 1 vCPU and 1 GiB", () => {
   const result = parseAgentSpec(sandboxBlock("    provider: daytona"));
   assert.ok(result.ok);
   assert.deepEqual([result.ok && result.spec.sandbox.cpu, result.ok && result.spec.sandbox.memory_gib], [1, 1]);
+});
+
+test("Freestyle ranges are enforced; unset means the snapshot's size", () => {
+  expectIssue(issuesOf(sandboxBlock("    provider: freestyle\n    cpu: 33\n    memory_gib: 2")), "sandbox.cpu", /between 1 and 32/);
+  expectIssue(issuesOf(sandboxBlock("    provider: freestyle\n    cpu: 2\n    memory_gib: 65")), "sandbox.memory_gib", /between 1 and 64/);
+  const result = parseAgentSpec(sandboxBlock("    provider: freestyle\n    cpu: 3\n    memory_gib: 6"));
+  assert.deepEqual(result.ok && [result.spec.sandbox.cpu, result.spec.sandbox.memory_gib], [3, 6]);
+  const unset = parseAgentSpec(sandboxBlock("    provider: freestyle"));
+  assert.deepEqual(unset.ok && [unset.spec.sandbox.cpu, unset.spec.sandbox.memory_gib], [null, null]);
 });
 
 test("InstaBox defaults to 4 vCPU and 8 GiB, and its timeout must be 5 to 30 minutes", () => {

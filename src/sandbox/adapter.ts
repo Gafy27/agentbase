@@ -8,6 +8,8 @@ import type { SandboxAdapter } from "../worker/ports.ts";
 
 /** L1: the provider tag that carries the machine row id. */
 export const TAG = "agentbase_machine";
+/** A machine row id is a uuid, so a tag that is not one belongs to no machine (the sweep and adoption ignore it). */
+const MachineId = z.uuid();
 
 export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "destroy"> & {
   /** Every sandbox at the provider with its tags, labels or metadata. */
@@ -17,14 +19,15 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
 };
 
 export const Config = z.object({
-  AGENTBASE_IMAGE_TAG: z.string().min(1),
+  /** P6.1 D3: lowercase letters, digits and dashes, the characters every provider's image name accepts. */
+  AGENTBASE_IMAGE_TAG: z.string().regex(/^[a-z0-9-]+$/),
   /** Provider-side safety net (P3.1 D4): the provider pauses or stops a sandbox nobody has touched for this long. */
   AGENTBASE_SAFETY_NET_MINUTES: z.coerce.number().int().positive().default(60),
 });
 export type Config = z.infer<typeof Config>;
 
-/** The snapshot or template a sandbox starts from: the spec's own image, else the base image build. */
-export const imageName = (spec: SandboxSpec, tag: string) => spec.image ?? `agentbase-${tag}`;
+/** The snapshot or template a sandbox starts from: the spec's own image, else the base image `agentbase-<tag>` (P6.1 D3). */
+export const imageName = (spec: Pick<SandboxSpec, "image">, tag: string) => spec.image ?? `agentbase-${tag}`;
 
 const Key = z.string().regex(/^[\w-]+$/); // it becomes part of a path in a shell command
 const Pid = z.coerce.number().int().positive();
@@ -39,7 +42,10 @@ export function shellAdapter(driver: Driver, imageTag: string): SandboxAdapter {
     resume: driver.resume,
     destroy: driver.destroy,
     async list() {
-      return (await driver.list()).flatMap(({ id, tags }) => (tags[TAG] ? [{ id, tag: tags[TAG] }] : []));
+      return (await driver.list()).flatMap(({ id, tags }) => {
+        const machine = MachineId.safeParse(tags[TAG]);
+        return machine.success ? [{ id, tag: machine.data }] : [];
+      });
     },
     async start(id, command, key) {
       const logPath = `/tmp/agentbase/${Key.parse(key)}.log`;

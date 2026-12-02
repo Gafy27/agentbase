@@ -8,19 +8,24 @@ import { promisify } from "node:util";
 import { Config, imageName, shellAdapter, TAG, type Driver } from "./adapter.ts";
 
 const run = promisify(execFile);
+const MACHINE = "9b1d6c2e-3f4a-4b5c-8d6e-7f8091a2b3c4";
 let execs = 0;
 const local: Driver = {
   create: async () => "local",
   suspend: async () => {},
   resume: async () => {},
   destroy: async () => {},
-  list: async () => [{ id: "a", tags: { [TAG]: "m1" } }, { id: "b", tags: {} as Record<string, string> }],
+  list: async () => [
+    { id: "a", tags: { [TAG]: MACHINE } },
+    { id: "b", tags: {} as Record<string, string> },
+    { id: "c", tags: { [TAG]: "release-check" } },
+  ],
   exec: async (_id, command) => { execs++; return (await run("bash", ["-c", command])).stdout; },
 };
 const sandbox = shellAdapter(local, "t1");
 
-test("list keeps only sandboxes that carry the machine tag", async () => {
-  assert.deepEqual(await sandbox.list(), [{ id: "a", tag: "m1" }]);
+test("list keeps only sandboxes whose tag is a machine row id; other tags are not the service's machines", async () => {
+  assert.deepEqual(await sandbox.list(), [{ id: "a", tag: MACHINE }]);
 });
 
 test("a started process is polled from an offset, and seen to exit; each poll is one provider call", async () => {
@@ -49,9 +54,11 @@ test("a key or pid that is not plain is refused before it reaches a shell", asyn
   await assert.rejects(sandbox.poll("x", "1; echo", "/tmp/x.log", 0));
 });
 
-test("config needs an image tag; the image is the spec's own or the base build", () => {
+test("config needs an image tag of lowercase letters, digits and dashes; the image is the spec's own or the base build", () => {
   assert.throws(() => Config.parse({}));
   assert.equal(Config.parse({ AGENTBASE_IMAGE_TAG: "t1" }).AGENTBASE_SAFETY_NET_MINUTES, 60);
+  assert.equal(Config.parse({ AGENTBASE_IMAGE_TAG: "2026-12-a" }).AGENTBASE_IMAGE_TAG, "2026-12-a");
+  for (const bad of ["V1", "a_b", "a b", "a.b", ""]) assert.throws(() => Config.parse({ AGENTBASE_IMAGE_TAG: bad }), bad);
   const spec = { provider: "e2b", cpu: null, memory_gib: null, timeout_minutes: 10, image: null } as const;
   assert.equal(imageName(spec, "t1"), "agentbase-t1");
   assert.equal(imageName({ ...spec, image: "mine" }, "t1"), "mine");

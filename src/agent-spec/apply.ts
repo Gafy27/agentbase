@@ -7,7 +7,7 @@
 
 import { harnessIssues } from "../harness/issues.ts";
 import { canonicalSpec } from "./canonical.ts";
-import { parseAgentSpec, type SpecIssue } from "./schema.ts";
+import { parseAgentSpec, sandboxIdOf, type SandboxRecord, type SpecIssue } from "./schema.ts";
 
 export interface VersionRecord {
   org: string;
@@ -35,6 +35,8 @@ export interface AgentStore {
   latestNumber(org: string, agent: string): Promise<number>;
   /** Must reject with DuplicateVersionError on a unique-key conflict, so concurrent applies cannot duplicate a version. */
   insertVersion(record: VersionRecord): Promise<void>;
+  /** The named sandbox record with this id in the org, or null (P5.1 D2). */
+  findSandbox(org: string, id: string): Promise<SandboxRecord | null>;
 }
 
 export type ApplyResult =
@@ -49,7 +51,9 @@ export async function applyAgentSpec(
   yaml: string,
   now: () => Date = () => new Date(),
 ): Promise<ApplyResult> {
-  const parsed = parseAgentSpec(yaml);
+  const id = sandboxIdOf(yaml);
+  const record = id === undefined ? null : await store.findSandbox(org, id);
+  const parsed = parseAgentSpec(yaml, record ?? undefined);
   if (!parsed.ok) return { ok: false, errors: parsed.issues };
   const unsupported = harnessIssues(parsed.spec);
   if (unsupported.length > 0) return { ok: false, errors: unsupported };

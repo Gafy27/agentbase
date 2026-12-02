@@ -12,7 +12,7 @@ export interface SandboxAdapter {
   /** The base image build sandboxes start from (P3.1 D1). The machine row records it. */
   readonly imageTag: string;
   /** Creates a sandbox carrying `tag` (the machine row id) as a provider tag (P3.1 L1). Returns the provider's id. */
-  create(spec: SandboxSpec, tag: string): Promise<string>;
+  create(spec: Pick<SandboxSpec, "cpu" | "memory_gib" | "image">, tag: string): Promise<string>;
   /** Every sandbox the service created at this provider, with its tag. */
   list(): Promise<{ id: string; tag: string }[]>;
   /** Starts `command` detached, output redirected to a log file named by `key`. */
@@ -20,7 +20,7 @@ export interface SandboxAdapter {
   /** One provider call: whether the process is alive, and the log's bytes from `offset` to its current end. */
   poll(id: string, pid: string, path: string, offset: number): Promise<{ alive: boolean; chunk: Buffer }>;
   kill(id: string, pid: string): Promise<void>;
-  /** Pause (E2B, InstaBox) or stop (Daytona): files survive either way. */
+  /** Pause (E2B, InstaBox, Freestyle) or stop (Daytona): files survive either way. */
   suspend(id: string): Promise<void>;
   /** Throws SandboxGoneError when the provider no longer has it. */
   resume(id: string): Promise<void>;
@@ -42,7 +42,7 @@ export interface HarnessAdapter {
 }
 
 export interface Adapters {
-  /** Only the providers configured in this process; a missing one is skipped by the loops and fails a turn that needs it. */
-  sandboxes: Partial<Record<Provider, SandboxAdapter>>;
+  /** The sandbox adapter for one provider, built from the key of one connection (P8.1 D5). Nothing here reads the environment. */
+  sandbox(provider: Provider, apiKey: string): SandboxAdapter;
   harnesses: Record<Harness, HarnessAdapter>;
 }

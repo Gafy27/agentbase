@@ -1,69 +1,82 @@
 // The two jobs that keep sandboxes honest. Both are safe to run in every worker at once.
 
 import { z } from "zod";
-import { PROVIDERS } from "../agent-spec/index.ts";
+import { PROVIDERS, type Provider } from "../agent-spec/index.ts";
 import { MachineState } from "../storage/entities.ts";
-import { appendEvent, many, type Db } from "../storage/store.ts";
+import { allConnections, appendEvent, many, type Db } from "../storage/store.ts";
+import { resolveConnection, sandboxFor } from "./connections.ts";
 import type { Adapters } from "./ports.ts";
 
 const Machine = z.object({
   id: z.uuid(),
-  provider: z.enum(PROVIDERS),
-  provider_sandbox_id: z.string().nullable(),
-  state: MachineState,
-  session_id: z.uuid(),
   org_id: z.uuid(),
-  session_status: z.string(),
+  provider: z.enum(PROVIDERS),
+  connection: z.string().nullable(),
+  provider_sandbox_id: z.string().nullable(),
+  state: MachineState.nullable(),
+  session_status: z.string().nullable(),
 });
 
-/** D5: pauses or stops the sandbox of every idle session whose idle time is up. Returns how many. */
-export async function sweepIdle(db: Db, adapters: Adapters): Promise<number> {
+/** D5: pauses or stops the sandbox of every machine whose idle time is up and none of whose sessions is running. Returns how many. */
+export async function sweepIdle(db: Db, adapters: Adapters, secret: Buffer): Promise<number> {
   // Marked paused before the call, so a message that arrives meanwhile resumes it instead of racing the pause.
-  const swept = await many(db, z.object({ provider: z.enum(PROVIDERS), provider_sandbox_id: z.string() }),
-    `UPDATE machines m SET state = 'paused' FROM sessions s
-     WHERE s.machine_id = m.id AND s.status = 'idle' AND m.state = 'running' AND m.idle_at < now()
-     RETURNING m.provider, m.provider_sandbox_id`, []);
+  const swept = await many(db, z.object({
+    org_id: z.uuid(), provider: z.enum(PROVIDERS), connection: z.string().nullable(), provider_sandbox_id: z.string(),
+  }),
+    `UPDATE machines m SET state = 'paused'
+     WHERE m.state = 'running' AND m.idle_at < now()
+       AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.machine_id = m.id AND s.status = 'running')
+     RETURNING m.org_id, m.provider, m.connection, m.provider_sandbox_id`, []);
   for (const m of swept) {
-    const sandbox = adapters.sandboxes[m.provider];
-    if (!sandbox) throw new Error(`sandbox provider ${m.provider} is not configured in this worker; cannot pause its sandbox`);
-    await sandbox.suspend(m.provider_sandbox_id);
+    const connection = await resolveConnection(db, m.org_id, m.provider, m.connection);
+    await (await sandboxFor(db, adapters, secret, m.org_id, m.provider, connection)).suspend(m.provider_sandbox_id);
   }
   return swept.length;
 }
 
-const liveMachines = (db: Db, provider: string) => many(db, Machine,
-  `SELECT m.id, m.provider, m.provider_sandbox_id, m.state, s.id AS session_id, s.org_id, s.status AS session_status
-   FROM machines m JOIN sessions s ON s.id = m.session_id WHERE m.provider = $1 AND m.state <> 'destroyed'`, [provider]);
+const liveMachines = (db: Db, provider: Provider) => many(db, Machine,
+  `SELECT m.id, m.org_id, m.provider, m.connection, m.provider_sandbox_id, m.state, s.status AS session_status
+   FROM machines m LEFT JOIN sessions s ON s.id = m.session_id
+   WHERE m.provider = $1 AND m.state IS DISTINCT FROM 'destroyed'`, [provider]);
+
+const FINISHED = ["stopped", "failed"];
 
 /**
- * L1: a sandbox exists only if its machine row exists and is not destroyed. Destroys sandboxes that have no live row
- * and those whose session is over; fails sessions whose sandbox the provider lost. Returns how many it destroyed.
+ * L1: a sandbox exists only if its machine row exists and is not destroyed. Each connection's listing is checked against
+ * the rows of its machines: it destroys sandboxes that have no live row and those whose session is over, and fails sessions
+ * whose sandbox the provider lost. Returns how many it destroyed.
  */
-export async function reconcile(db: Db, adapters: Adapters): Promise<number> {
+export async function reconcile(db: Db, adapters: Adapters, secret: Buffer): Promise<number> {
   let destroyed = 0;
-  for (const provider of PROVIDERS) {
-    const sandbox = adapters.sandboxes[provider];
-    if (!sandbox) continue; // not configured in this process: no sandbox of ours can be there
+  for (const c of await allConnections(db)) {
+    const sandbox = await sandboxFor(db, adapters, secret, c.org, c.provider, c.name);
     // Rows are read before and after the listing. A sandbox in the listing has its row from before the listing, so the
     // later read never calls a new sandbox an orphan; the earlier read never calls a new row's sandbox lost.
-    const before = await liveMachines(db, provider);
+    const before = await liveMachines(db, c.provider);
     const tagged = new Map((await sandbox.list()).map((s) => [s.tag, s.id]));
-    const after = await liveMachines(db, provider);
+    const after = await liveMachines(db, c.provider);
+    const mine = (ms: z.infer<typeof Machine>[]) => ms.filter((m) => m.org_id === c.org && m.connection === c.name);
 
     const rows = new Set(after.map((m) => m.id));
     for (const [tag, id] of tagged) if (!rows.has(tag)) { await sandbox.destroy(id); destroyed++; }
 
-    for (const m of after.filter((m) => ["stopped", "failed"].includes(m.session_status))) {
+    // A session's own machine goes with the session (D6). A named sandbox has no session, so only its delete ends it.
+    for (const m of mine(after).filter((m) => FINISHED.includes(m.session_status ?? ""))) {
       const id = tagged.get(m.id);
       if (id) { await sandbox.destroy(id); destroyed++; }
       await db.query("UPDATE machines SET state = 'destroyed' WHERE id = $1", [m.id]);
     }
 
-    for (const m of before.filter((m) => m.provider_sandbox_id && !tagged.has(m.id))) {
-      const [failed] = await many(db, z.object({ id: z.uuid() }),
-        "UPDATE sessions SET status = 'failed' WHERE id = $1 AND status IN ('running', 'idle') RETURNING id", [m.session_id]);
-      if (failed) await appendEvent(db, m.org_id, m.session_id, { kind: "session_status", payload: { status: "failed", reason: "sandbox lost" } });
+    // The provider lost the instance: every session still on it fails (P5.1 D5).
+    for (const m of mine(before).filter((m) => m.provider_sandbox_id && !tagged.has(m.id))) {
+      const failed = await many(db, z.object({ id: z.uuid(), org_id: z.uuid() }),
+        "UPDATE sessions SET status = 'failed' WHERE machine_id = $1 AND status IN ('running', 'idle') RETURNING id, org_id", [m.id]);
+      for (const s of failed) await appendEvent(db, s.org_id, s.id, { kind: "session_status", payload: { status: "failed", reason: "sandbox lost" } });
     }
   }
+  // A machine that never got a connection has no sandbox, but its finished session still ends it.
+  await db.query(
+    `UPDATE machines m SET state = 'destroyed' FROM sessions s
+     WHERE s.id = m.session_id AND m.connection IS NULL AND m.state IS DISTINCT FROM 'destroyed' AND s.status IN ('stopped', 'failed')`);
   return destroyed;
 }

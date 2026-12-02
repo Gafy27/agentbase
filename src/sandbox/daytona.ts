@@ -5,13 +5,12 @@ import { Daytona, DaytonaNotFoundError } from "@daytonaio/sdk";
 import { SandboxGoneError } from "../worker/ports.ts";
 import { imageName, TAG, type Config, type Driver } from "./adapter.ts";
 
-export function daytonaDriver(cfg: Config): Driver {
-  // The SDK throws at construction without DAYTONA_API_KEY, so build it on first use.
-  let client: Daytona | undefined;
-  const daytona = () => (client ??= new Daytona());
+/** P8.1 D5: the client is built with the key the worker opened for it; nothing is read from the environment. */
+export function daytonaDriver(cfg: Config, apiKey: string): Driver {
+  const daytona = new Daytona({ apiKey });
   return {
     async create(spec, tag) {
-      const box = await daytona().create({
+      const box = await daytona.create({
         snapshot: imageName(spec, cfg.AGENTBASE_IMAGE_TAG),
         labels: { [TAG]: tag },
         autoStopInterval: cfg.AGENTBASE_SAFETY_NET_MINUTES,
@@ -20,27 +19,27 @@ export function daytonaDriver(cfg: Config): Driver {
     },
     async list() {
       const all = [];
-      for await (const box of daytona().list()) all.push({ id: box.id, tags: box.labels });
+      for await (const box of daytona.list()) all.push({ id: box.id, tags: box.labels });
       return all;
     },
     async exec(id, command) {
-      const { exitCode, result } = await (await daytona().get(id)).process.executeCommand(command);
+      const { exitCode, result } = await (await daytona.get(id)).process.executeCommand(command);
       if (exitCode !== 0) throw new Error(`exit ${exitCode}: ${result}`);
       return result;
     },
     async suspend(id) {
-      await daytona().stop(await daytona().get(id));
+      await daytona.stop(await daytona.get(id));
     },
     async resume(id) {
       try {
-        const box = await daytona().get(id);
-        if (box.state !== "started") await daytona().start(box);
+        const box = await daytona.get(id);
+        if (box.state !== "started") await daytona.start(box);
       } catch (err) {
         throw err instanceof DaytonaNotFoundError ? new SandboxGoneError(`sandbox ${id} is gone`) : err;
       }
     },
     async destroy(id) {
-      await daytona().delete(await daytona().get(id));
+      await daytona.delete(await daytona.get(id));
     },
   };
 }

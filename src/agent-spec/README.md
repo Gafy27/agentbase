@@ -31,7 +31,7 @@ The spec leaves these open. The code takes the proposed option so the work can p
 
 - **Placeholders.** `${NAME}` is allowed only in `mcp_servers` headers. Anywhere else it is an error.
 - **Secrets.** Each declared secret needs a `used_by` entry naming a server (`mcp_servers/<name>`) whose header references it. Each `${NAME}` in a header needs a declared secret.
-- **Sandbox limits.** Daytona cpu 1 to 4, memory 1 to 8 GiB, defaults 1 and 1. InstaBox pairs (2, 4), (4, 8), (8, 16), read as a 2:1 ratio, defaults 4 and 8, timeout 5 to 30 minutes. E2B timeout up to 1,440 minutes (Pro cap; Hobby is 60, and the plan is unknown at apply). Daytona timeout has no maximum (B-15). The idle timeout defaults to 10 minutes everywhere.
+- **Sandbox limits.** Freestyle cpu 1 to 32, memory 1 to 64 GiB (the Pro plan's per-VM maximum), each set on its own, unset means the snapshot's size. Daytona cpu 1 to 4, memory 1 to 8 GiB, defaults 1 and 1. InstaBox pairs (2, 4), (4, 8), (8, 16), read as a 2:1 ratio, defaults 4 and 8, timeout 5 to 30 minutes. E2B timeout up to 1,440 minutes (Pro cap; Hobby is 60, and the plan is unknown at apply). Daytona timeout has no maximum (B-15). The idle timeout defaults to 10 minutes everywhere.
 - **Canonical form.** Keys are sorted at every depth. The MCP server list, secrets, `used_by` and permission rules are sorted, so their order does not change the id. Instruction blocks keep their order. Instruction text is normalized to LF and trimmed.
 - **YAML.** Duplicate keys and aliases are rejected. Aliases are rejected so that a repeated value cannot hide a secret.
 - **Length limits.** Description 500 characters, secret description 300, rule match 500, model id and image names have patterns. These are not in the spec and are easy to change.
@@ -40,6 +40,6 @@ The spec leaves these open. The code takes the proposed option so the work can p
 ## Not in this unit
 
 - Postgres and the store (P1.2), and the HTTP API (P1.3).
-- Checking that an E2B template, Daytona snapshot or InstaBox image exists. Apply cannot see inside an image (spec D7).
+- Checking that an E2B template, Daytona snapshot, InstaBox image or Freestyle snapshot exists. Apply cannot see inside an image (spec D7).
 - Resolving secret values (P3.3).
 - Open blockers still open: B-2 (Brainbase id scheme), B-14 (Daytona snapshot sizing), B-15 (Daytona timeout limits), B-16 (E2B minimum sizes).

@@ -4,58 +4,91 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { EventInput } from "../storage/entities.ts";
-import { appendEvent, appendEvents, many, one, subscriptionFor, type Db } from "../storage/store.ts";
+import { appendEvent, appendEvents, hasSubscription, many, mintPlaceholder, one, type Db } from "../storage/store.ts";
 import type { Harness } from "../agent-spec/index.ts";
 import { quote } from "../sandbox/adapter.ts";
-import { open } from "../credentials/vault.ts";
+import type { ProxiedProvider } from "../credentials/credentials.ts";
+import { NoConnectionError, resolveConnection, sandboxFor } from "./connections.ts";
 import { SandboxGoneError, type Adapters, type SandboxAdapter } from "./ports.ts";
-import { endTurn, renewLease, type Turn } from "./queue.ts";
+import { endTurn, MachineRow, renewLease, type Turn } from "./queue.ts";
 
 /** Another worker holds the lease now. This one stops without touching anything. */
 class LeaseLostError extends Error {}
 
-export interface TurnConfig { worker: string; leaseMs: number; pollMs: number; secret: Buffer }
+export interface TurnConfig {
+  worker: string; leaseMs: number; pollMs: number; secret: Buffer;
+  /** P10.1 D1: where sandboxes reach the model proxy. */
+  modelProxyUrl: string;
+  /** P10.1 D11: the people whose subscription may be routed through it. */
+  subscriptionUsers: string[];
+}
 
 /**
- * P3.3 D4: the subscription a run uses. The provider is the one the harness talks to, and the variable is the one its CLI
- * reads the token from. Codex has no verified mapping yet (Q14), so its turns fail with that reason.
+ * P10.1 D5: what a harness gets instead of a credential: the provider it talks to, and the environment that points it at the
+ * model proxy with a placeholder. Codex has no mapping until an OpenAI API key can be stored (D6), so its turns fail with that reason.
  */
-const CREDENTIAL: Record<Harness, { provider: string; variable: string } | null> = {
-  "claude-code": { provider: "anthropic", variable: "CLAUDE_CODE_OAUTH_TOKEN" },
+const PROXIED: Record<Harness, { provider: ProxiedProvider; env: (proxyUrl: string, placeholder: string) => Record<string, string> } | null> = {
+  "claude-code": {
+    provider: "anthropic",
+    env: (url, placeholder) => ({ ANTHROPIC_BASE_URL: url, CLAUDE_CODE_OAUTH_TOKEN: placeholder, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" }),
+  },
   codex: null,
 };
 
-/** D4: the machine row is written before the sandbox, and the sandbox carries the row's id. Returns the provider's sandbox id. */
-async function ensureMachine(db: Db, sandbox: SandboxAdapter, turn: Turn): Promise<string> {
-  let { machine_id: id, machine_state: state, provider_sandbox_id: sandboxId } = turn;
-  if (!id) {
-    // One statement, so a machine row never exists without its session pointing at it.
-    ({ machine_id: id } = await one(db, z.object({ machine_id: z.uuid() }),
-      `WITH m AS (INSERT INTO machines (session_id, provider, base_image_tag, state) VALUES ($1, $2, $3, 'creating') RETURNING id)
-       UPDATE sessions SET machine_id = (SELECT id FROM m) WHERE id = $1 RETURNING machine_id`,
-      [turn.session_id, turn.spec.sandbox.provider, sandbox.imageTag]));
-    state = "creating";
+const MACHINE = "id, provider, provider_sandbox_id, state, cpu, memory_gib, image, connection, org_id";
+
+/**
+ * D2, D3, P5.1 D1: the machine a turn runs on. A named sandbox is found by its id, and its instance is created later, by its
+ * first session. An ephemeral one is written with its session in one statement, so no machine row exists without its session.
+ */
+async function machineFor(db: Db, turn: Turn): Promise<MachineRow> {
+  if (turn.machine_id) return one(db, MachineRow, `SELECT ${MACHINE} FROM machines WHERE id = $1`, [turn.machine_id]);
+  const { provider, cpu, memory_gib, image, timeout_minutes, connection, id: named } = turn.spec.sandbox;
+  if (named) {
+    const [row] = await many(db, MachineRow, `SELECT ${MACHINE} FROM machines WHERE org_id = $1 AND name = $2 AND state IS DISTINCT FROM 'destroyed'`, [turn.org_id, named]);
+    if (!row) throw new SandboxGoneError(`sandbox ${named} is gone: its record was deleted`);
+    await db.query("UPDATE sessions SET machine_id = $2 WHERE id = $1", [turn.session_id, row.id]);
+    return row;
   }
-  if (state === "creating") {
+  return one(db, MachineRow,
+    `WITH m AS (
+       INSERT INTO machines (org_id, session_id, provider, state, cpu, memory_gib, image, timeout_minutes, connection)
+       SELECT org_id, id, $2, 'creating', $3, $4, $5, $6, $7 FROM sessions WHERE id = $1 RETURNING *),
+     s AS (UPDATE sessions SET machine_id = (SELECT id FROM m) WHERE id = $1)
+     SELECT ${MACHINE} FROM m`,
+    [turn.session_id, provider, cpu, memory_gib, image, timeout_minutes, connection]);
+}
+
+/**
+ * D3, P8.1 D5: the machine's instance exists and is running. Returns the adapter built from the machine's connection and the
+ * provider's sandbox id. The connection is chosen once, when the instance is created, and the machine keeps it.
+ */
+async function ensureMachine(db: Db, adapters: Adapters, secret: Buffer, turn: Turn): Promise<{ sandbox: SandboxAdapter; sandboxId: string }> {
+  const row = await machineFor(db, turn);
+  if (row.state === "destroyed") throw new SandboxGoneError(`machine ${row.id} has no sandbox`);
+  const connection = await resolveConnection(db, row.org_id, row.provider, row.connection);
+  const sandbox = await sandboxFor(db, adapters, secret, row.org_id, row.provider, connection);
+  if (row.state === null || row.state === "creating") {
     // A crash after create and before the id was recorded left a tagged sandbox: adopt it rather than make a second.
-    sandboxId = (await sandbox.list()).find((s) => s.tag === id)?.id ?? await sandbox.create(turn.spec.sandbox, id);
-    await db.query("UPDATE machines SET provider_sandbox_id = $2, state = 'running' WHERE id = $1", [id, sandboxId]);
-  } else if (state === "paused" && sandboxId) {
-    await sandbox.resume(sandboxId);
-    await db.query("UPDATE machines SET state = 'running' WHERE id = $1", [id]);
+    await db.query("UPDATE machines SET state = 'creating', connection = $2 WHERE id = $1", [row.id, connection]);
+    const sandboxId = (await sandbox.list()).find((s) => s.tag === row.id)?.id ?? await sandbox.create(row, row.id);
+    await db.query("UPDATE machines SET provider_sandbox_id = $2, state = 'running', base_image_tag = $3 WHERE id = $1", [row.id, sandboxId, row.image ?? sandbox.imageTag]);
+    return { sandbox, sandboxId };
   }
-  if (!sandboxId || state === "destroyed") throw new SandboxGoneError(`machine ${id} has no sandbox`);
-  return sandboxId;
+  if (row.provider_sandbox_id === null) throw new SandboxGoneError(`machine ${row.id} has no sandbox`);
+  if (row.state === "paused") {
+    await sandbox.resume(row.provider_sandbox_id);
+    await db.query("UPDATE machines SET state = 'running' WHERE id = $1", [row.id]);
+  }
+  return { sandbox, sandboxId: row.provider_sandbox_id };
 }
 
 export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn: Turn): Promise<void> {
-  const { run, sandbox: sandboxSpec } = turn.spec;
-  const sandbox = adapters.sandboxes[sandboxSpec.provider];
-  if (!sandbox) throw new Error(`sandbox provider ${sandboxSpec.provider} is not configured in this worker (set its API key)`);
+  const { run } = turn.spec;
   const harness = adapters.harnesses[run.harness];
   const emit = (e: EventInput) => appendEvent(db, turn.org_id, turn.session_id, { message_id: turn.id, ...e });
   const end = async (message: "done" | "failed", session: "idle" | "failed") => {
-    if (await endTurn(db, turn, cfg.worker, { message, session }, sandboxSpec.timeout_minutes)) {
+    if (await endTurn(db, turn, cfg.worker, { message, session })) {
       await appendEvent(db, turn.org_id, turn.session_id, { kind: "session_status", payload: { status: session } });
     }
   };
@@ -68,21 +101,24 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
 
   try {
     // P3.3 D4: no credential means the session fails before any sandbox is created.
-    const credential = CREDENTIAL[run.harness];
-    const sealed = credential && await subscriptionFor(db, turn.user_id, credential.provider);
-    if (!credential || !sealed) {
-      await emit({ kind: "turn_failed", payload: { reason: credential ? "no subscription: run agentbase login claude" : `${run.harness} has no credential yet (P3.3 Q14)` } });
-      return await end("failed", "failed");
-    }
-    // STAND-IN (P3.3 D3): the token goes into the run's command line, so the sandbox's shell and process list can see it.
-    // The model proxy replaces this; nothing else reads the token.
-    const env = `${credential.variable}=${quote(open(cfg.secret, sealed))}`;
+    const proxied = PROXIED[run.harness];
+    const userId = turn.user_id;
+    const refusal = async (reason: string) => {
+      await emit({ kind: "turn_failed", payload: { reason } });
+      await end("failed", "failed");
+    };
+    if (!proxied) return await refusal(`${run.harness} has no model credential yet: it needs an OpenAI API key (P10.1 D6)`);
+    if (!userId || !cfg.subscriptionUsers.includes(userId)) return await refusal("subscription routing is not enabled for you (P10.1 D11)");
+    if (!(await hasSubscription(db, userId, proxied.provider))) return await refusal("no subscription: run agentbase login claude");
 
-    const sandboxId = await ensureMachine(db, sandbox, turn);
+    const { sandbox, sandboxId } = await ensureMachine(db, adapters, cfg.secret, turn);
 
     // D2, D3: the message row says whether the harness already started. A reattach reads the same log.
     let { process_id: pid, log_path: logPath } = turn;
     if (!pid || !logPath) {
+      // P10.1 D3: the sandbox gets a placeholder for this message and the proxy's address, never the credential.
+      const env = Object.entries(proxied.env(cfg.modelProxyUrl, await mintPlaceholder(db, turn.id, userId, proxied.provider)))
+        .map(([name, value]) => `${name}=${quote(value)}`).join(" ");
       ({ pid, logPath } = await sandbox.start(sandboxId, `${env} ${harness.command(turn.spec, turn.text, turn.harness_session_id)}`, turn.id));
       await db.query("UPDATE messages SET process_id = $2, log_path = $3 WHERE id = $1 AND lease_owner = $4", [turn.id, pid, logPath, cfg.worker]);
     }
@@ -128,7 +164,7 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
     await end(final?.kind === "turn_completed" ? "done" : "failed", "idle");
   } catch (err) {
     if (err instanceof LeaseLostError) return;
-    if (!(err instanceof SandboxGoneError)) throw err; // the lease runs out and another worker tries again
+    if (!(err instanceof SandboxGoneError || err instanceof NoConnectionError)) throw err; // the lease runs out and another worker tries again
     await emit({ kind: "turn_failed", payload: { reason: err.message } });
     await end("failed", "failed");
   }

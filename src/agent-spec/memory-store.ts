@@ -1,9 +1,15 @@
 // In-memory AgentStore for tests and local use. Postgres (P1.2) replaces it in production.
 
 import { DuplicateVersionError, type AgentStore, type VersionRecord } from "./apply.ts";
+import type { SandboxRecord } from "./schema.ts";
 
 export class MemoryAgentStore implements AgentStore {
   readonly rows: VersionRecord[] = [];
+  readonly sandboxes: (SandboxRecord & { org: string; id: string })[] = [];
+
+  async findSandbox(org: string, id: string): Promise<SandboxRecord | null> {
+    return this.sandboxes.find((s) => s.org === org && s.id === id) ?? null;
+  }
 
   async findVersion(org: string, agent: string, versionId: string): Promise<VersionRecord | null> {
     return this.rows.find((r) => r.org === org && r.agent === agent && r.versionId === versionId) ?? null;
