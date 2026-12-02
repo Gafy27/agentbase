@@ -1,15 +1,17 @@
 # P4.1 CLI: login, apply, list, chat, stop
 
-Status: draft (architecture pass 2, 2026-12-02). Not reviewed. No D is BINDING. Gates Q17–Q18 open.
-Depends on: [P1.3](../phase-1/PHASE1_P1.3_SESSION_API.md), [P3.3](../phase-3/PHASE3_P3.3_CREDENTIALS.md); research [CLI surfaces](indexing/CLI_SURFACES.md).
+Status: draft (architecture pass 3, 2026-12-02). Not reviewed. No D is BINDING. Gates Q17–Q18 open.
+Depends on: [P1.3](../phase-1/PHASE1_P1.3_SESSION_API.md), [P1.4](../phase-1/PHASE1_P1.4_USERS_AND_AUTH.md), [P3.3](../phase-3/PHASE3_P3.3_CREDENTIALS.md); research [CLI surfaces](indexing/CLI_SURFACES.md).
 
 ## Design explained
 
-The CLI is a thin client of the P1.3 API. It holds no state except where to find the API and which API key to use. It has five commands, the fewest that cover v1 (owner, t477u, t483u). [pass 1]
+The CLI is a thin client of the P1.3 API. It holds no state except where to find the API and which API key to use. It has a small command set that covers v1 (owner, t477u, t483u, t496u). [pass 3]
 
 | Command | What it does |
 |---------|--------------|
-| `login claude` / `login codex` | Connects the user's Claude or ChatGPT plan once, using the vendor's own sign-in on the user's machine (P3.3) |
+| `login` | Signs the person in (or signs them up through the same browser page) and stores a CLI token (P1.4) |
+| `logout` | Revokes that CLI token on the server and deletes it from the config file |
+| `login claude` / `login codex` | Connects the signed-in user's Claude or ChatGPT plan once, using the vendor's own sign-in on the user's machine (P3.3). Requires `login` first |
 | `agent apply <file>` | Validates and applies a spec; prints name, version number and version id |
 | `agent list` | Lists the org's agents with their latest version |
 | `chat <agent>` | Starts a session and opens an interactive chat; with a session id, reconnects to an existing session |
@@ -25,7 +27,7 @@ Omnara's CLI launches an agent from a YAML file and chats with it in the termina
 
 **Goals**
 
-- **G1 —** A developer goes from a spec file to a chat in three commands. [pass 1]
+- **G1 —** A developer goes from signup to a chat with a short command list. [pass 3]
 - **G2 —** Losing the network during a chat loses nothing on screen. [pass 1]
 
 **Non-goals**
@@ -36,7 +38,7 @@ Omnara's CLI launches an agent from a YAML file and chats with it in the termina
 
 ### D1 — Configuration from the environment first
 
-The CLI reads the API address and API key from environment variables, falling back to a config file in the user's config directory. It never prints the key. [pass 1]
+The CLI reads the API address from an environment variable, falling back to a config file in the user's config directory. A person authenticates with the CLI token written by `login`. An organization API key in the environment, when set, is used instead, so CI does not run as a person (P1.4 D6). The CLI never prints a key or a token. [pass 3]
 
 ### D2 — Ctrl-C leaves the chat; `stop` ends the session
 
@@ -46,9 +48,11 @@ Leaving and stopping are different actions, so neither happens by accident. A se
 
 The CLI remembers the last event id it printed and reconnects with it, with backoff. On `chat <session>` it replays the session's history from the start, then continues live. [pass 1]
 
-### D4 — `login` runs the vendor's own sign-in locally
+### D4 — `login` signs the person in; `login claude` and `login codex` connect a plan
 
-`login claude` runs Claude Code's `setup-token` if Claude Code is installed, otherwise asks the user to run it and paste the token. The CLI sends that token and does not write it to disk. `login codex` obtains a fresh ChatGPT login (a browser authorization-code plus PKCE flow, or Codex's own login into a temporary directory when that official client is what we use), uploads the tokens, and deletes any temporary files. Neither command reads the user's existing `~/.codex/auth.json` or Claude Code's own login files (P3.3 D3; [OpenComputer source notes](../phase-3/indexing/OPENCOMPUTER_SOURCE_NOTES.md)). [pass 2]
+`login` (with no harness name) authenticates the person. It starts a loopback listener, opens the service login page, and exchanges the one-time callback code for a CLI token, which it stores in the config file (P1.4 D5). The same page can create an account. `logout` revokes the token on the server and removes it locally. A device-code flow is the alternative in P1.4 Q20, not the default. [pass 3]
+
+`login claude` and `login codex` still connect a subscription plan, and they require a CLI token already in place. `login claude` runs Claude Code's `setup-token` if Claude Code is installed, otherwise asks the user to run it and paste the token. The CLI sends that token and does not write it to disk. `login codex` obtains a fresh ChatGPT login (a browser authorization-code plus PKCE flow, or Codex's own login into a temporary directory when that official client is what we use), uploads the tokens, and deletes any temporary files. Neither command reads the user's existing `~/.codex/auth.json` or Claude Code's own login files (P3.3 D3; [OpenComputer source notes](../phase-3/indexing/OPENCOMPUTER_SOURCE_NOTES.md)). The connected plan is stored under the signed-in user (P3.3 D2). [pass 3]
 
 ## Unresolved questions and blockers
 
@@ -63,3 +67,4 @@ The CLI remembers the last event id it printed and reconnects with it, with back
 |------|------|--------|-----|--------|----------|-----------|
 | 1 | 2026-12-01 | draft | G1–G2, D1–D4, Q17–Q18 | First pass | Separate `attach`, `send` and `logs` commands, folded into `chat` to keep v1 minimal. `login` through a browser page served by the API, needs a web surface v1 does not have | owner, t475u (CLI first), t476u (chat with agents), t477u (minimal), t483u (CLI login); D1–D4 detail proposed by designer, not reviewed |
 | 2 | 2026-12-02 | draft | D4 | Amendment: login matches P3.3 — fresh setup-token or ChatGPT login, never read the user's existing local credential files | Keeping `login codex` as a copy of `~/.codex/auth.json` | designer, t492u (OpenComputer source study); not reviewed |
+| 3 | 2026-12-02 | draft | D1, D4, command table | Amendment: `login` and `logout` are user authentication (localhost browser handoff, P1.4); `login claude` and `login codex` require that and still connect a plan | Making device code the default CLI login (P1.4 Q20) | owner, t496u; designer, not reviewed |

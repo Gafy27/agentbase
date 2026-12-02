@@ -1,7 +1,7 @@
 # P3.3 Credentials: API keys or a one-time subscription login, injected per run
 
-Status: draft (architecture pass 2, 2026-12-02). Not reviewed. No D is BINDING. Gates Q13–Q16 open. Blockers B-13, B-17, B-18 and B-20–B-23 open. B-19 is narrowed, not closed. **Q14 is a legal gate: do not offer subscription login to anyone but the owner until it is answered.**
-Depends on: [P1.1](../phase-1/PHASE1_P1.1_AGENT_SPEC.md), [P1.2](../phase-1/PHASE1_P1.2_STORAGE_AND_KEYS.md), [P2.1](../phase-2/PHASE2_P2.1_TURN_WORKER.md), [P3.2](PHASE3_P3.2_HARNESS_ADAPTERS.md); research [credentials and subscription logins](indexing/CREDENTIALS_AND_LOGINS.md) and [OpenComputer source notes](indexing/OPENCOMPUTER_SOURCE_NOTES.md).
+Status: draft (architecture pass 3, 2026-12-02). Not reviewed. No D is BINDING. Gates Q13–Q16 open. Blockers B-13, B-17, B-18 and B-20–B-23 open. B-19 is narrowed, not closed. **Q14 is a legal gate: do not offer subscription login to anyone but the owner until it is answered.**
+Depends on: [P1.1](../phase-1/PHASE1_P1.1_AGENT_SPEC.md), [P1.2](../phase-1/PHASE1_P1.2_STORAGE_AND_KEYS.md), [P1.4](../phase-1/PHASE1_P1.4_USERS_AND_AUTH.md), [P2.1](../phase-2/PHASE2_P2.1_TURN_WORKER.md), [P3.2](PHASE3_P3.2_HARNESS_ADAPTERS.md); research [credentials and subscription logins](indexing/CREDENTIALS_AND_LOGINS.md) and [OpenComputer source notes](indexing/OPENCOMPUTER_SOURCE_NOTES.md).
 
 ## Design explained
 
@@ -44,11 +44,11 @@ Claude Code reads an Anthropic API key, or a one-year subscription token from `s
 
 ### D1 — Credential values live only in a secret manager
 
-The secret manager holds org API keys under org and name, and subscription logins under API key and harness. Postgres holds names, owners, creation and expected-expiry dates. Values are fetched by the worker just before a run, held in memory for that run only, never logged. [pass 1]
+The secret manager holds org API keys under org and name, and subscription logins under user and harness. Postgres holds names, owners, creation and expected-expiry dates. Values are fetched by the worker just before a run, held in memory for that run only, never logged. [pass 1]
 
-### D2 — A subscription login belongs to the API key that connected it
+### D2 — A subscription login belongs to the user who connected it
 
-v1 has no user accounts (P1.2 D5), so the API key stands for the person. A login connected with one key is used only for sessions created with that same key, which keeps one person's plan from serving another's requests (G3). Revoking the key removes its logins. [pass 1]
+A Claude or ChatGPT plan is connected by a logged-in user and is stored under that user and harness. It is used only for sessions that user creates, which keeps one person's plan from serving another's requests (G3). Deleting the user or revoking their ability to act removes those logins. Organization API keys no longer stand in for a person (P1.4 D6). [pass 3]
 
 ### D3 — A model proxy holds the real credential; the sandbox sees only a placeholder
 
@@ -60,7 +60,7 @@ Putting the real value in an environment variable or a Codex credential file ins
 
 ### D4 — Which credential a run uses
 
-If the session's API key has a subscription login for the agent's harness, the run uses it. Otherwise it uses the org API key the spec names for that harness. If neither exists, the session fails before a sandbox is created, with an error naming what to connect. See Q15. [pass 1]
+If the session was created by a user who has a subscription login for the agent's harness, the run uses it. Otherwise it uses the organization API key the spec names for that harness. A session created only with an organization API key (CI) never uses a person's plan. If neither exists, the session fails before a sandbox is created, with an error naming what to connect. See Q15. [pass 3]
 
 ### D5 — The GitHub token goes in as the GitHub CLI's token variable
 
@@ -99,3 +99,4 @@ Before storing an event, the worker replaces any exact occurrence of a credentia
 |------|------|--------|-----|--------|----------|-----------|
 | 1 | 2026-12-01 | draft | G1–G3, D1–D6, Q13–Q16, B-13, B-17–B-23 | First pass | D1: encrypted column in Postgres, owner said never in Postgres. D3: set credentials only at sandbox creation, a resumed sandbox would keep a stale Codex file. Login inside each sandbox: matches Anthropic's wording better, but needs a login per session, which the owner ruled out | owner, t472u (secrets outside Postgres), t480u (no logins in the sandbox, env vars), t483u (one-time subscription login like boat.dev, API keys as alternative); D2–D6 proposed by designer, not reviewed |
 | 2 | 2026-12-02 | draft | D3, Q16, B-19, B-22, B-23, design explained, non-goals, exposure | Amendment: D3 becomes a model proxy (placeholder in the sandbox, real secret on the control plane, ChatGPT refresh in one place). Q16 retargeted at single-flight refresh. B-19 and B-22 narrowed, not closed. B-13, Q14, B-20 and B-21 unchanged | Keeping pass-1 injection of real values into the sandbox environment and a Codex `auth.json` (leaves secrets readable and keeps the refresh race). Copying OpenComputer's hardcoded OpenAI client id | designer, t492u (OpenComputer source study); not reviewed |
+| 3 | 2026-12-02 | draft | D1, D2, D4 | Amendment: a subscription login belongs to the user (P1.4), not to an organization API key | Keeping ownership on the API key after user accounts exist | owner, t496u; designer, not reviewed |

@@ -1,7 +1,7 @@
 # P1.3 Session API and event stream: one chat, four states, a resumable stream
 
-Status: draft (architecture pass 1, 2026-12-01). Not reviewed. No D is BINDING. Gates Q6–Q7 open. Blockers B-3 and B-4 open.
-Depends on: [P1.1](PHASE1_P1.1_AGENT_SPEC.md), [P1.2](PHASE1_P1.2_STORAGE_AND_KEYS.md); research [Brainbase and UAP](indexing/BRAINBASE_AND_UAP.md).
+Status: draft (architecture pass 2, 2026-12-02). Not reviewed. No D is BINDING. Gates Q6–Q7 open. Blockers B-3 and B-4 open.
+Depends on: [P1.1](PHASE1_P1.1_AGENT_SPEC.md), [P1.2](PHASE1_P1.2_STORAGE_AND_KEYS.md), [P1.4](PHASE1_P1.4_USERS_AND_AUTH.md); research [Brainbase and UAP](indexing/BRAINBASE_AND_UAP.md).
 
 ## Design explained
 
@@ -42,7 +42,7 @@ Brainbase returns from session creation before the agent finishes, then lets the
 
 ### D1 — Six calls
 
-Apply agent, list agents, create session (agent name or version id plus the first message), read session, send message, stop session. Create with a name resolves the latest version at that moment and pins it. Every call is scoped to the caller's org (P1.2 L2). Create and send take a client idempotency key, so a retried request never creates a second session or a second message. [pass 1]
+Apply agent, list agents, create session (agent name or version id plus the first message), read session, send message, stop session. Create with a name resolves the latest version at that moment and pins it. Every call is authenticated as a user (CLI token or login-session cookie) or with an organization API key (P1.4 D6), and is scoped to the caller's org (P1.2 L2). Create and send take a client idempotency key, so a retried request never creates a second session or a second message. [pass 1]
 
 ### D2 — The event stream is SSE replayed from Postgres
 
@@ -90,3 +90,4 @@ Kinds: message (user or assistant text, with partial text deltas when the harnes
 | Pass | Date | Status | Ids | Change | Rejected | Picked by |
 |------|------|--------|-----|--------|----------|-----------|
 | 1 | 2026-12-01 | draft | G1–G2, D1–D6, L1–L2, Q6–Q7, B-3–B-4 | First pass | D2: WebSocket, needs a custom resume protocol; SSE has last-event-id built in. D3: Brainbase's five statuses, owner chose four (t484u). D4: queue messages, more rules than v1 needs | owner, t475u (API first, SSE), t477u (minimal: chat, stream, stop), t484u (states running, idle, stopped, failed); D1, D2, D4–D6 proposed by designer, not reviewed |
+| 2 | 2026-12-02 | draft | D1 | Amendment: calls authenticate with a user credential or an organization API key (P1.4) | — | owner, t496u; designer, not reviewed |

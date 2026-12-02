@@ -1,15 +1,15 @@
 # P1.2 Storage, orgs and API keys: Postgres holds all control-plane state
 
-Status: draft (architecture pass 1, 2026-12-01). Not reviewed. No D is BINDING. Gate Q5 open.
-Depends on: [P1.1](PHASE1_P1.1_AGENT_SPEC.md); research [Brainbase and UAP](indexing/BRAINBASE_AND_UAP.md), [open-source alternatives](indexing/OPEN_SOURCE_ALTERNATIVES.md).
+Status: draft (architecture pass 2, 2026-12-02). Not reviewed. No D is BINDING. Gate Q5 open.
+Depends on: [P1.1](PHASE1_P1.1_AGENT_SPEC.md), [P1.4](PHASE1_P1.4_USERS_AND_AUTH.md); research [Brainbase and UAP](indexing/BRAINBASE_AND_UAP.md), [open-source alternatives](indexing/OPEN_SOURCE_ALTERNATIVES.md).
 
 ## Design explained
 
-One Postgres database holds everything the control plane knows: orgs, API keys, agents and their versions, sessions, messages, events and machines. There is no second store and no cache in v1. Every API server and worker is stateless and reads and writes this one database, so any process can pick up any session after a restart. [pass 1]
+One Postgres database holds everything the control plane knows: organizations, users, login sessions, CLI tokens, API keys, agents and their versions, chat sessions, messages, events and machines. There is no second store and no cache in v1. Every API server and worker is stateless and reads and writes this one database, so any process can pick up any session after a restart. [pass 1]
 
-Secret values are the one exception. Postgres stores secret names only; the values sit in a secret manager (P3.3). API keys are stored as hashes, so a database leak does not leak working keys ([D3](#d3--api-keys-are-org-scoped-and-stored-only-as-hashes)). [pass 1]
+Secret values are the one exception. Postgres stores secret names only; the values sit in a secret manager (P3.3). API keys, passwords, login-session verifiers and CLI tokens are stored as hashes, so a database leak does not leak working credentials ([D3](#d3--api-keys-are-org-scoped-and-stored-only-as-hashes); P1.4). [pass 2]
 
-For example, when a developer applies a spec, the API checks the key's hash, finds the org, writes an agent row if the name is new, and writes a version row holding the canonical spec as JSONB beside the original YAML text. When they open a chat, the API writes a session row pointing at that version and a message row for the first message. Workers (P2.1) then add a machine row and event rows. [pass 1]
+For example, when a developer applies a spec, the API checks their CLI token or an organization API key, finds the org, writes an agent row if the name is new, and writes a version row holding the canonical spec as JSONB beside the original YAML text. When they open a chat, the API writes a session row pointing at that version and a message row for the first message. Workers (P2.1) then add a machine row and event rows. [pass 1]
 
 ## Context and scope
 
@@ -20,11 +20,11 @@ Omnara stores each agent's whole event log in Postgres and treats it as the agen
 **Goals**
 
 - **G1 —** All control-plane state is in one Postgres database. [pass 1]
-- **G2 —** A stolen database copy yields no API key and no secret value. [pass 1]
+- **G2 —** A stolen database copy yields no API key, no password, no login-session or CLI-token value, and no secret value. [pass 2]
 
 **Non-goals**
 
-- Org signup, users, SSO and roles. An operator creates orgs and keys.
+- SSO, MFA, Google sign-in, and roles beyond the organization's owner. How a second person joins is P1.4 Q19.
 - Retention and deletion policies for events.
 
 ## Responsibilities and dependencies
@@ -32,7 +32,10 @@ Omnara stores each agent's whole event log in Postgres and treats it as the agen
 | Entity | Owns | Caller-visible behavior | Depends on, and why |
 |--------|------|-------------------------|---------------------|
 | Org | Tenant boundary | Every other row belongs to exactly one org | Nothing |
-| API key | Hash, prefix for display, org, created and revoked times | Key shown once at creation; revoked keys fail at once | Org |
+| User | Email, password hash, org, owner flag | Created at signup with the org (P1.4) | Org |
+| Login session | Hash of an opaque verifier, expiry, revoked time, user | Browser cookie; server-side revoke (P1.4) | User |
+| CLI token | Hash of an opaque verifier, expiry, revoked time, user | Issued to the CLI; server-side revoke (P1.4) | User |
+| API key | Hash, prefix for display, org, created and revoked times | Key shown once at creation; revoked keys fail at once; for machines (P1.4 D6) | Org |
 | Agent | Org and name | Stable handle for `agent list` | Org |
 | Agent version | Version id (hash), number, canonical spec as JSONB, original YAML text | Immutable once written | Agent |
 | Session | Pinned version id, status, harness session id, current machine | One chat with one agent | Agent version |
@@ -52,19 +55,19 @@ Each version row keeps the canonical JSONB (what the hash covers and what adapte
 
 ### D3 — API keys are org-scoped and stored only as hashes
 
-A key is a random token with a short visible prefix. The database stores the prefix and a hash. The plain key is shown once. Every request resolves to exactly one org. v1 has no per-key scopes. [pass 1]
+A key is a random token with a short visible prefix. The database stores the prefix and a hash. The plain key is shown once. Every request resolves to exactly one org. v1 has no per-key scopes. Organization API keys are for machine use; people authenticate as users (P1.4 D6). [pass 2]
 
 ### D4 — Events are append-only with a per-session sequence
 
 Each event gets the next sequence number in its session. Nothing updates or deletes an event. The sequence is the SSE event id in P1.3, so a client can resume exactly where it stopped. [pass 1]
 
-### D5 — An operator bootstrap step creates orgs and keys
+### D5 — Signup creates the organization; an operator path remains as an escape hatch
 
-v1 has no signup flow. An operator-only command creates an org and its first key against the database. This keeps auth out of v1 except key checking. [pass 1]
+Self-serve signup creates the user and the organization (P1.4 D2). That reverses pass 1, which kept signup out of v1. An operator can still create or repair an organization, issue an organization API key, clear a lockout, or set a new password hash, because v1 has no email-based password reset. [pass 2]
 
 ## Invariants
 
-- **L1 —** No secret value and no plain API key is ever written to Postgres or to an event. [pass 1]
+- **L1 —** No secret value, plain password, raw login-session or CLI-token value, or plain API key is ever written to Postgres or to an event. [pass 2]
 - **L2 —** Every row is reachable from exactly one org, and every API read filters by the caller's org. [pass 1]
 
 ## Unresolved questions and blockers
@@ -78,3 +81,4 @@ v1 has no signup flow. An operator-only command creates an org and its first key
 | Pass | Date | Status | Ids | Change | Rejected | Picked by |
 |------|------|--------|-----|--------|----------|-----------|
 | 1 | 2026-12-01 | draft | G1–G2, D1–D5, L1–L2, Q5 | First pass | D1: Redis for queue and fan-out, a second store to run and back up. D3: plain keys in the database, a leak gives working keys. D5: self-serve signup, out of v1 scope | owner, t472u (Postgres entities, secrets outside Postgres); D2–D5 proposed by designer, not reviewed |
+| 2 | 2026-12-02 | draft | D3, D5, G2, L1, entity table | Amendment: users, login sessions and CLI tokens live in Postgres as hashes; signup creates the org (P1.4); operator path is an escape hatch. Self-serve signup is no longer rejected | Keeping v1 as API keys only, which the owner reversed (t496u) | owner, t496u (built-in login, no IdP); D5 rewrite proposed by designer, not reviewed |
