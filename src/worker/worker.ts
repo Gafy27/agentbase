@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
+import { VaultKey } from "../credentials/vault.ts";
 import type { Db } from "../storage/store.ts";
 import { reconcile, sweepIdle } from "./maintenance.ts";
 import type { Adapters } from "./ports.ts";
@@ -17,12 +18,14 @@ export const WorkerConfig = z.object({
   leaseMs: ms(30_000),
   sweepMs: ms(60_000),
   reconcileMs: ms(300_000),
+  /** Opens the subscription tokens the turns use (src/credentials/vault.ts). */
+  AGENTBASE_SECRET_KEY: VaultKey,
 }).refine((c) => c.leaseMs >= 3 * c.pollMs, "the lease must outlast a few polls, or a healthy turn loses it");
 
 /** Starts the loops and returns a function that stops them, after the turn in progress. */
-export function startWorker(db: Db, adapters: Adapters, input: z.input<typeof WorkerConfig> = {}): () => Promise<void> {
+export function startWorker(db: Db, adapters: Adapters, input: z.input<typeof WorkerConfig>): () => Promise<void> {
   const cfg = WorkerConfig.parse(input);
-  const turnCfg = { worker: randomUUID(), leaseMs: cfg.leaseMs, pollMs: cfg.pollMs };
+  const turnCfg = { worker: randomUUID(), leaseMs: cfg.leaseMs, pollMs: cfg.pollMs, secret: cfg.AGENTBASE_SECRET_KEY };
   const stop = new AbortController();
 
   const every = async (wait: number, job: () => Promise<unknown>) => {

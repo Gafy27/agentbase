@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { z } from "zod";
 import { PROVIDERS } from "../agent-spec/schema.ts";
-import { AgentSummary } from "../storage/entities.ts";
-import { ApiError, Sandbox, api, SessionRef } from "./api.ts";
+import { AgentSummary, CLAUDE_TOKEN_BODY } from "../storage/entities.ts";
+import { ApiError, Sandbox, Subscription, api, SessionRef } from "./api.ts";
 import { chat } from "./chat.ts";
 import { CliError, readConfig, settings, writeConfig } from "./config.ts";
 
@@ -122,15 +122,45 @@ async function stop([id]: string[]): Promise<void> {
   console.log(`session ${s.id} ${s.status}`);
 }
 
-/** P3.3 Q13 (secret store) and Q14 (legal gate on subscription logins) are open, so these two are not built. */
+/** Not built yet: login codex needs the ChatGPT login flow and a Codex credential mapping (P3.3 D3, Q14). */
 const notBuilt = (name: string): Command => async () => {
-  throw new CliError(`${name} is not built yet: it needs the secret store (P3.3 Q13) and the subscription terms answer (Q14)`);
+  throw new CliError(`${name} is not built yet (P3.3 Q14)`);
 };
+
+/**
+ * P3.3 D2, owner-only (Q14 option A): runs Claude Code's own setup-token, which opens its browser sign-in and prints a token,
+ * then sends that token. The output is shown with the token replaced, so it never reaches the terminal or a log.
+ * UNVERIFIED: the output format and the browser flow are checked by the first real run, not by tests.
+ */
+function setupToken(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("claude", ["setup-token"], { stdio: ["inherit", "pipe", "inherit"] });
+    let out = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      out += text;
+      process.stdout.write(text.replace(new RegExp(CLAUDE_TOKEN_BODY, "g"), "[token]"));
+    });
+    child.on("error", (err) => reject(new CliError(
+      (err as NodeJS.ErrnoException).code === "ENOENT" ? "Claude Code is not installed: install it, then run login claude again" : err.message)));
+    child.on("close", (code) => {
+      const token = out.match(new RegExp(CLAUDE_TOKEN_BODY))?.[0];
+      if (code === 0 && token) resolve(token);
+      else reject(new CliError("claude setup-token did not finish with a token"));
+    });
+  });
+}
+
+async function loginClaude(): Promise<void> {
+  const token = await setupToken();
+  const saved = await api("POST", "/subscriptions", Subscription, { body: { provider: "anthropic", token } });
+  console.log(`claude subscription connected; expected to last until ${saved.expires_at}`);
+}
 
 const commands = new Map<string, Command>([
   ["login", login],
   ["logout", logout],
-  ["login claude", notBuilt("login claude")],
+  ["login claude", loginClaude],
   ["login codex", notBuilt("login codex")],
   ["agent apply", agentApply],
   ["agent list", agentList],

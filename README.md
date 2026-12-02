@@ -1,53 +1,210 @@
 # agentbase
 
-**Status: DRAFT, design only.** No code exists. Every spec is an unreviewed architecture draft. Nothing is BINDING.
+**Managed coding agents, from a YAML file to a live terminal chat.**
 
-agentbase is a managed agents platform built from scratch. You describe an agent in a YAML file and apply it. Then you chat with it from a terminal. Each chat runs a coding harness (Claude Code or Codex) inside a cloud sandbox owned by a sandbox provider (E2B, Daytona or InstaBox). The control plane runs outside the sandbox. It stores agents, sessions, messages and events in Postgres, starts and stops sandboxes, and streams what the agent does back to you.
+Describe an agent in a YAML file, apply it, and chat with it from your terminal. Every chat runs a real coding harness (Claude Code or Codex) inside its own cloud sandbox (E2B, Daytona or InstaBox). The control plane stays outside the sandbox: it stores agents, sessions, messages and events in Postgres, starts and pauses sandboxes, and streams everything the agent does back to you.
 
-The shape follows Brainbase's Universal Managed Agents ([post](https://brainbaselabs.com/blog/universal-managed-agents)): a control plane outside the sandbox, an agent spec, sessions with statuses, and harness and sandbox adapters. The research behind each choice is in each phase's `indexing/` folder.
+```
+ agent.yaml ──► agentbase agent apply ──► versioned agent (SHA-256 id)
+                                                 │
+ terminal ──► agentbase chat ──► session API ──► Postgres (sessions, messages, events)
+                                      ▲                    │
+                                      │ SSE event stream   ▼
+                                 worker ──► sandbox (E2B | Daytona | InstaBox)
+                                              └─ harness: Claude Code | Codex
+```
 
-## v1 in one paragraph
+---
 
-A developer signs up with an email and password; that creates their organization. They run `login` in the CLI (a browser handoff stores a CLI token), then optionally `login claude` or `login codex` to connect a plan, write an agent spec, run `agent apply`, and get a versioned agent. Machines use an organization API key instead of a user login. The spec picks the harness and either names a shared sandbox or picks a provider, size and optional image. `agent list` shows the org's agents. `sandbox apply` records a named sandbox; the machine starts on first use. `chat` opens a session with one agent: the service starts or reuses that sandbox from the prebuilt base image, binds the current credential through a model proxy (the sandbox sees only a placeholder), runs the harness for each message in its own folder, and streams its events to the terminal. `stop` ends the session and its process; the sandbox is destroyed only when no running or idle session remains, or when it is explicitly deleted. A crashed worker never loses events and never leaves a sandbox running.
+## Why it's built this way
 
-## Design
+- **The control plane never runs in the agent's box.** The sandbox holds the harness and nothing else of yours. The API, the worker and Postgres live outside it.
+- **Agents are data.** A YAML spec is validated, canonicalized and hashed. The hash is the version id, so the same spec always gets the same id, and a running session keeps the version it started with.
+- **Crashes lose nothing.** Each message is a turn that a stateless worker claims with a lease. If a worker dies mid-turn, another one finishes it. Events are stored before they are streamed, so a dropped connection resumes from the last event id.
+- **Secrets stay out of the database.** Subscription tokens are sealed with AES-256-GCM under a server key. Secret values are never written into agent specs, and the spec scanner refuses values that look like real credentials.
+- **Every choice is a small swap.** Sandbox providers and harnesses sit behind adapter interfaces. Adding one means writing one file and registering it.
 
-The phase plan is [`phases/README.md`](phases/README.md).
+## What you get
 
-| Phase | What it delivers |
-|-------|------------------|
-| [1 — Agents and sessions API](phases/phase-1/README.md) | Agent spec, storage, API keys, users and built-in login, named sandboxes, the session API and its event stream |
-| [2 — Worker and crash recovery](phases/phase-2/README.md) | Turns run by stateless workers; a crash loses nothing and orphans nothing |
-| [3 — Sandbox, harness and credentials](phases/phase-3/README.md) | Base image and E2B, Daytona and InstaBox adapters, Claude Code and Codex adapters, API keys and subscription logins bound at start through a model proxy |
-| [4 — CLI](phases/phase-4/README.md) | `login`, `logout`, `login claude` / `login codex`, `agent apply`, `agent list`, `sandbox apply`, `sandbox list`, `sandbox delete`, `chat`, `stop` |
+| | |
+|---|---|
+| **Agent specs** | One YAML file: harness, model, sandbox, instructions, MCP servers, permission rules, secrets, env. Every problem is reported at once, with its path. |
+| **Versioned agents** | `agent apply` stores an immutable, content-hashed version per org. `agent list` shows what you have. |
+| **Chat from a terminal** | `chat` opens a session, streams the agent's events live, and `stop` ends it. |
+| **Three sandbox providers** | E2B, Daytona and InstaBox, each behind the same adapter. Idle sandboxes pause after a grace period and resume on the next message. |
+| **Two harnesses** | Claude Code and Codex, run headless in a per-session folder. |
+| **Accounts without an IdP** | Email and password signup, Argon2id hashing (OWASP minimum), hashed server-side sessions, and a browser handoff that gives the CLI its token. |
+| **Machine access** | Organization API keys for scripts and CI, hashed at rest. |
+| **Shared sandboxes** | Named, org-scoped sandboxes that several agents or sessions can use, with per-session folders. |
 
-## Not in v1
+## Quick start
 
-Cut to keep v1 minimal (owner, t477u, t480u, t482u, t483u, t485u, t496u, t497u–t499u). Specs may name a cut as a non-goal; they do not design it.
+You need Node.js 22+ and a Postgres database.
 
-- Modal and self-hosted sandbox providers. Harnesses other than Claude Code and Codex.
-- Files API, `files push` and `files pull`, mounted folders shared across sessions.
-- A shell into the sandbox, port previews. Stronger isolation between sessions that share a sandbox (separate filesystems or cgroups).
-- Extra CLI commands (`attach`, `logs`, `send`, `show`) and output formats for scripts.
-- Web, Slack, MCP-server and webhook surfaces. A minimal login and signup page is in v1, only for the CLI's browser handoff (P1.4); it is not a web product.
-- Skills, commands, subagents and hooks in the agent spec.
-- Setup commands and disk size in the spec. Nothing installs at session start; a custom image must be built ahead of time on top of the base image.
-- Subscription logins for anyone but the user who owns them. A login serves only its own user's sessions (see P3.3 and its terms blockers).
-- An egress proxy or network allowlist.
-- An API for setting secret values. Operators write them into the secret manager.
-- Human approvals mid-turn and the `need_more_info` status.
-- Email verification and password reset (they need a mail sender; P1.4 records the cost and an operator escape hatch).
-- Google sign-in, SSO, MFA and passkeys.
-- Inviting a second person into an organization, and roles other than the organization's owner (P1.4 Q19).
-- Audit log and tracing.
-- An LLM gateway with bring-your-own-key routing and spend tracking.
-- Install into a customer's own cloud.
-- A durable workflow runtime such as DBOS.
+```bash
+# 1. Install
+npm install
 
-## Roadmap after v1 (not designed)
+# 2. Configure (.env is loaded automatically by the npm scripts)
+cat > .env <<'EOF'
+DATABASE_URL=postgres://user:pass@localhost:5432/agentbase
+AGENTBASE_SECRET_KEY=<output of: openssl rand -base64 32>
+AGENTBASE_IMAGE_TAG=<your base image tag>
+E2B_API_KEY=...            # any one or more sandbox provider keys
+EOF
 
-1. Files API and the CLI commands that use it.
-2. Egress allowlist and provider-side secret injection.
-3. More surfaces: web, Slack, MCP server, webhooks.
-4. Enterprise: SSO, roles, audit and tracing, LLM gateway, in-customer-cloud install, self-hosted sandboxes.
-5. Multi-step orchestration, where a durable runtime may pay off.
+# 3. Create the schema, the first org and its API key
+npm run bootstrap
+
+# 4. Start the API and a worker
+npm run serve              # session API on :3000
+npm run worker             # runs turns in sandboxes
+
+# 5. Use the CLI
+npm run cli -- login
+npm run cli -- login claude            # connect a Claude subscription (optional)
+npm run cli -- agent apply src/agent-spec/examples/support-triage.agent.yaml
+npm run cli -- agent list
+npm run cli -- chat support-triage
+npm run cli -- stop <session-id>
+```
+
+The base sandbox image is defined in [`image/Dockerfile`](image/Dockerfile). Build it for your provider as `agentbase-<tag>` and set `AGENTBASE_IMAGE_TAG` to `<tag>`. Harness versions are pinned there.
+
+## Writing an agent
+
+```yaml
+agent:
+  name: support-triage
+  description: Triages inbound support tickets in Linear.
+
+run:
+  harness: claude-code
+  model:
+    id: claude-sonnet-5-5
+
+sandbox:
+  provider: e2b
+  cpu: 2
+  memory_gib: 4
+
+instructions:
+  - name: core
+    content:
+      text: |
+        You triage support tickets. For each ticket, read the linked issue,
+        label it by area and priority, and write one sentence explaining why.
+        Never close a ticket.
+
+mcp_servers:
+  - name: linear
+    transport: http
+    url: https://mcp.linear.app/mcp
+    headers:
+      Authorization: "Bearer ${LINEAR_TOKEN}"
+
+permissions:
+  allow:
+    - tool: read
+    - tool: grep
+  deny:
+    - tool: bash
+      match: "rm -rf *"
+
+secrets:
+  - name: LINEAR_TOKEN
+    description: Linear API key for the triage bot
+    used_by: [mcp_servers/linear]
+
+env:
+  TRIAGE_QUEUE: support
+```
+
+Secret *values* are never in the file. A secret is declared, and the operator puts its value into the secret manager. Real-looking credentials in the spec are rejected at apply time, and the error names the kind of secret without echoing it.
+
+More examples live in [`src/agent-spec/examples/`](src/agent-spec/examples/).
+
+## CLI reference
+
+| Command | What it does |
+|---|---|
+| `login` | Browser handoff; stores a CLI token |
+| `logout` | Revokes the CLI token |
+| `login claude` | Connects a Claude subscription (sealed at rest, owner-only) |
+| `agent apply <file>` | Validates a spec and stores a new immutable version |
+| `agent list` | Lists the org's agents |
+| `sandbox apply` / `sandbox list` / `sandbox delete` | Manages named, shared sandboxes |
+| `chat <agent or session id>` | Opens or resumes a session and streams its events |
+| `stop <session id>` | Ends the session; the sandbox is destroyed only when nothing else needs it |
+
+## Session API
+
+All routes take either a user session or an organization API key.
+
+| Method | Route | Purpose |
+|---|---|---|
+| `POST` | `/agents` | Apply an agent spec |
+| `GET` | `/agents` | List agents |
+| `POST` | `/sessions` | Start a session with an agent |
+| `GET` | `/sessions/:id` | Read a session and its state |
+| `POST` | `/sessions/:id/messages` | Send a message (queues a turn) |
+| `GET` | `/sessions/:id/events` | Stream events (SSE, resumable by event id) |
+| `POST` | `/sessions/:id/stop` | Stop a session |
+| `POST` | `/subscriptions` | Store a sealed harness subscription token |
+| `POST` | `/login`, `/signup`, `/token`, `/logout` | Built-in auth and the CLI handoff |
+
+Session states are `running`, `idle`, `stopped` and `failed`.
+
+## How a turn runs
+
+1. `POST /sessions/:id/messages` writes the message and a queued turn.
+2. A worker claims the turn with a lease, gets or starts the sandbox for the agent's provider, and writes the sandbox row before the machine exists, so nothing is ever orphaned.
+3. The harness runs headless in the session's folder. Its output is read from a log file by offset, and each line becomes an event stored in Postgres.
+4. The API streams those events to the client. If the worker crashes, the lease expires and another worker resumes from the last stored offset.
+5. When every session on a sandbox is idle past its grace period, the sandbox pauses. The next message resumes the same machine.
+
+## Architecture
+
+```
+src/
+├── agent-spec/   YAML schema, canonical form, SHA-256 version id, apply service, secret scanner
+├── storage/      Postgres schema, typed store, bootstrap (orgs, keys, agents, sessions, events, users)
+├── auth/         Argon2id passwords, hashed sessions, CLI handoff, login throttling
+├── credentials/  AES-256-GCM vault for subscription tokens; run-credential choice and scrubbing
+├── api/          Session API and SSE stream
+├── worker/       Turn loop, leases, idle tracking, maintenance
+├── sandbox/      E2B, Daytona and InstaBox adapters behind one interface
+├── harness/      Claude Code and Codex adapters, output parser, spec checks
+└── cli/          The `agentbase` command-line client
+```
+
+Design notes, decisions and open questions live in [`phases/`](phases/README.md). Each phase has a plan, one spec per unit and an `indexing/` folder of research.
+
+## Configuration
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `DATABASE_URL` | API, worker, bootstrap | Postgres connection string |
+| `AGENTBASE_SECRET_KEY` | API, worker | Base64 of 32 random bytes; seals stored subscription tokens. Lose it and those tokens must be reconnected. |
+| `AGENTBASE_IMAGE_TAG` | Worker | Which base image to start sandboxes from |
+| `PORT` | API | Defaults to `3000` |
+| `E2B_API_KEY`, `DAYTONA_API_KEY`, `INSTABOX_API_KEY` | Worker | A provider is enabled when its key is set |
+
+## Scripts
+
+```bash
+npm run serve        # session API
+npm run worker       # turn worker
+npm run cli -- ...   # the CLI
+npm run bootstrap    # schema, first org and key
+npm test             # node:test over src/**/*.test.ts
+npm run typecheck    # tsc -p tsconfig.json
+```
+
+Stack: TypeScript on Node, Postgres via `pg`, `zod` for every input boundary, `yaml` for specs, and the provider SDKs for E2B, Daytona and InstaBox.
+
+## Scope
+
+**In v1:** signup and login, agent apply and list, named sandboxes, chat sessions with one agent, streamed events, stop, idle pause and resume, crash-safe turns.
+
+**Not yet:** a web product, Slack and MCP-server surfaces, webhooks, files API, shell access into the sandbox, egress allowlists, SSO and MFA, email verification and password reset, audit logs, an LLM gateway with spend tracking, and self-hosted sandboxes. Several of these are listed as cuts in the phase docs.

@@ -21,9 +21,9 @@ export class AuthError extends Error {}
 // D1: the username is the email, trimmed and lower-cased.
 const Email = z.string().trim().toLowerCase().pipe(z.email({ error: "enter a valid email address" }));
 
-// D3: 15 to 128 characters, any characters, no composition rules.
+// D3: 1 to 128 characters, any characters, no composition rules. The 15-character minimum was removed by the owner.
 const Password = z.string()
-  .min(15, { error: "the password must be at least 15 characters" })
+  .min(1, { error: "enter a password" })
   .max(128, { error: "the password must be at most 128 characters" });
 
 const Credentials = z.object({ email: Email, password: Password });

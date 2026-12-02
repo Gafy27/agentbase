@@ -26,7 +26,7 @@ async function setup() {
   await migrate(db);
   const org = await createOrg(db, "acme");
   const { key } = await createKey(db, org.id);
-  const server = createServer(db, { pollMs: 10 }).listen(0);
+  const server = createServer(db, { pollMs: 10, secret: randomBytes(32) }).listen(0);
   const url = `http://localhost:${(server.address() as AddressInfo).port}`;
   Object.assign(process.env, { AGENTBASE_URL: url, AGENTBASE_API_KEY: key, XDG_CONFIG_HOME: mkdtempSync(join(tmpdir(), "agentbase-cli-")) });
   // The worker (P2.1) is not built: this is its part of a turn.

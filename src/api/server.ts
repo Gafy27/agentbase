@@ -8,10 +8,11 @@ import { z } from "zod";
 import { applyAgentSpec } from "../agent-spec/apply.ts";
 import { authRoutes } from "../auth/routes.ts";
 import { AuthError } from "../auth/auth.ts";
-import { Message, Session } from "../storage/entities.ts";
+import { seal } from "../credentials/vault.ts";
+import { ClaudeToken, Message, Session } from "../storage/entities.ts";
 import {
-  ConflictError, NotFoundError, authenticate, createSession, getSession, listAgents, listEvents, pgAgentStore, sendMessage, stopSession,
-  type Db,
+  ConflictError, NotFoundError, connectSubscription, createSession, getSession, listAgents, listEvents, pgAgentStore, principal,
+  sendMessage, stopSession, type Db,
 } from "../storage/store.ts";
 
 // --- Request and response shapes ---
@@ -23,10 +24,14 @@ const SessionView = Session.pick({ id: true, agent_version_id: true, status: tru
 const MessageView = Message.pick({ id: true, session_id: true, text: true, state: true });
 const LastEventId = z.string().regex(/^\d+$/).transform(Number).default(0);
 const Id = z.uuid();
+// P3.3 Q14: a claude setup-token is one-year (B-18), so the expected expiry is a year from now until the real one is read.
+const Subscribe = z.strictObject({ provider: z.literal("anthropic"), token: ClaudeToken });
+const SUBSCRIPTION_MS = 365 * 24 * 60 * 60 * 1000;
 
 // --- Routes ---
 
-interface Ctx { db: Db; org: string; id: string; req: IncomingMessage; res: ServerResponse; pollMs: number }
+/** `user` is the person behind a CLI token, or null for an organization API key. `secret` seals stored subscription tokens. */
+interface Ctx { db: Db; org: string; user: string | null; secret: Buffer; id: string; req: IncomingMessage; res: ServerResponse; pollMs: number }
 type Reply = [status: number, body: unknown];
 
 const body = <T extends z.ZodType>(c: Ctx, schema: T) => json(c.req).then((raw) => schema.parse(raw));
@@ -61,7 +66,14 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   "GET /agents": async (c) => [200, await listAgents(c.db, c.org)],
   "POST /sessions": async (c) => {
     const { message, idempotency_key, ...target } = await body(c, Create);
-    return [201, SessionView.parse(await createSession(c.db, c.org, target, message, idempotency_key))];
+    return [201, SessionView.parse(await createSession(c.db, c.org, target, message, idempotency_key, c.user))];
+  },
+  "POST /subscriptions": async (c) => {
+    if (!c.user) throw new AuthError("a subscription is connected by a person: run login first");
+    const { provider, token } = await body(c, Subscribe);
+    const expiresAt = new Date(Date.now() + SUBSCRIPTION_MS);
+    await connectSubscription(c.db, c.user, provider, seal(c.secret, token), expiresAt);
+    return [201, { provider, expires_at: expiresAt.toISOString() }]; // the token is never sent back
   },
   "GET /sessions/:id": async (c) => [200, SessionView.parse(await getSession(c.db, c.org, c.id))],
   "POST /sessions/:id/messages": async (c) => {
@@ -85,7 +97,7 @@ function statusOf(err: unknown): number {
   return 500;
 }
 
-export function createServer(db: Db, { pollMs = 1000 } = {}): Server {
+export function createServer(db: Db, { pollMs = 1000, secret }: { pollMs?: number; secret: Buffer }): Server {
   return httpServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
@@ -93,14 +105,14 @@ export function createServer(db: Db, { pollMs = 1000 } = {}): Server {
       const open = authRoutes[`${req.method} ${url.pathname}`];
       if (open) return void (await open({ db, req, res, url, ip: req.socket.remoteAddress ?? "" }));
 
-      const org = await authenticate(db, req.headers.authorization?.replace(/^Bearer /, "") ?? "");
-      if (!org) return void send(res, 401, { error: "unauthorized" });
+      const who = await principal(db, req.headers.authorization?.replace(/^Bearer /, "") ?? "");
+      if (!who) return void send(res, 401, { error: "unauthorized" });
 
       const [, collection, id, action] = url.pathname.split("/");
       const route = routes[`${req.method} /${[collection, id && ":id", action].filter(Boolean).join("/")}`];
       if (!route) return void send(res, 404, { error: "not found" });
 
-      const reply = await route({ db, org, id: id ? Id.parse(id) : "", req, res, pollMs });
+      const reply = await route({ db, org: who.org, user: who.user, secret, id: id ? Id.parse(id) : "", req, res, pollMs });
       if (reply) send(res, ...reply);
     } catch (err) {
       if (res.headersSent) return void res.end();

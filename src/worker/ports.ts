@@ -43,6 +43,7 @@ export interface HarnessAdapter {
 }
 
 export interface Adapters {
-  sandboxes: Record<Provider, SandboxAdapter>;
+  /** Only the providers configured in this process; a missing one is skipped by the loops and fails a turn that needs it. */
+  sandboxes: Partial<Record<Provider, SandboxAdapter>>;
   harnesses: Record<Harness, HarnessAdapter>;
 }

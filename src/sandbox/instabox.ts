@@ -1,7 +1,8 @@
 // InstaBox (P3.1 D5). Pause is called suspend and keeps memory and processes.
 // The public API fixes the size (4 vCPU, 8 GiB) and refuses others, so the spec's size is not sent.
-// Auto-suspend is turned off: a harness waiting on a model API looks idle to it, and the worker's own sweep pauses
-// idle sessions. That replaces the per-turn activity lease the design describes. Needs a paid plan.
+// Auto-suspend is left at InstaBox's default. The free plan cannot change it (403 spec_not_allowed when sent), and it
+// pauses a sandbox after 30 idle minutes. A harness waiting on a model API can look idle to it; a paid plan can turn it
+// off (autoSuspendMs: 0). The worker's own sweep pauses idle sessions too.
 
 import { InstaboxError, Sandbox } from "@insforge/instabox-sdk";
 import { SandboxGoneError } from "../worker/ports.ts";
@@ -11,7 +12,7 @@ export function instaboxDriver(cfg: Config): Driver {
   const attach = (id: string, resume: boolean) => Sandbox.connect(id, { resume });
   return {
     async create(spec, tag) {
-      const box = await Sandbox.create(imageName(spec, cfg.AGENTBASE_IMAGE_TAG), { metadata: { [TAG]: tag }, autoSuspendMs: 0 });
+      const box = await Sandbox.create(imageName(spec, cfg.AGENTBASE_IMAGE_TAG), { metadata: { [TAG]: tag } });
       return box.sandboxId;
     },
     async list() {

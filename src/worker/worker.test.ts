@@ -1,9 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { applyAgentSpec } from "../agent-spec/index.ts";
-import { createOrg, createSession, getSession, listEvents, migrate, pgAgentStore, sendMessage, stopSession } from "../storage/store.ts";
+import { seal } from "../credentials/vault.ts";
+import { connectSubscription, createOrg, createSession, getSession, listEvents, migrate, pgAgentStore, sendMessage, stopSession } from "../storage/store.ts";
 import { FakeSandbox, fakeHarness, line } from "./fakes.ts";
 import { reconcile, sweepIdle } from "./maintenance.ts";
 import type { Adapters } from "./ports.ts";
@@ -12,7 +14,10 @@ import { runTurn } from "./turn.ts";
 import { WorkerConfig, startWorker } from "./worker.ts";
 
 const EXAMPLE = readFileSync(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
-const cfg = (worker: string) => ({ worker, leaseMs: 30_000, pollMs: 1 });
+const KEY = randomBytes(32);
+const TOKEN = "sk-ant-oat01-test-token";
+const cfg = (worker: string) => ({ worker, leaseMs: 30_000, pollMs: 1, secret: KEY });
+const WORKER = { AGENTBASE_SECRET_KEY: KEY.toString("base64"), pollMs: 5, leaseMs: 1000, sweepMs: 5, reconcileMs: 5 };
 const ok = [line("message", { text: "hi" }, "h-1"), line("tool_call", { name: "héllo" }), line("turn_completed")];
 
 async function setup() {
@@ -21,12 +26,15 @@ async function setup() {
   const org = await createOrg(db, "acme");
   const applied = await applyAgentSpec(pgAgentStore(db), org.id, EXAMPLE);
   assert.ok(applied.ok);
+  // The one person in the org, with a subscription connected (P3.3 D2).
+  const { id: userId } = (await db.query("INSERT INTO users (org_id, email, password_hash) VALUES ($1, 'owner@acme.test', 'x') RETURNING id", [org.id])).rows[0] as { id: string };
+  await connectSubscription(db, userId, "anthropic", seal(KEY, TOKEN), new Date(Date.now() + 60_000));
   const sandbox = new FakeSandbox();
   const adapters: Adapters = {
     sandboxes: { e2b: sandbox, daytona: new FakeSandbox(), instabox: new FakeSandbox() },
     harnesses: { "claude-code": fakeHarness, codex: fakeHarness },
   };
-  const start = (text = "hello") => createSession(db, org.id, { agent: applied.agent }, text);
+  const start = (text = "hello", user: string | null = userId) => createSession(db, org.id, { agent: applied.agent }, text, undefined, user);
   const claim = async (worker: string) => {
     const turn = await claimTurn(db, worker, 30_000);
     assert.ok(turn, "a message should be claimable");
@@ -201,16 +209,42 @@ test("two workers claiming at once never share a message, and a session has one 
 });
 
 test("the lease must outlast a few polls", () => {
-  assert.throws(() => WorkerConfig.parse({ pollMs: 1000, leaseMs: 1000 }));
-  assert.deepEqual(WorkerConfig.parse({}).pollMs, 1000);
+  const key = KEY.toString("base64");
+  assert.throws(() => WorkerConfig.parse({ AGENTBASE_SECRET_KEY: key, pollMs: 1000, leaseMs: 1000 }));
+  assert.deepEqual(WorkerConfig.parse({ AGENTBASE_SECRET_KEY: key }).pollMs, 1000);
+  assert.throws(() => WorkerConfig.parse({}), "the worker refuses to start without the key");
 });
 
 test("a started worker runs a turn end to end and stops cleanly", async () => {
   const t = await setup();
   const session = await t.start();
   t.sandbox.scripts.push(ok);
-  const stop = startWorker(t.db, t.adapters, { pollMs: 5, leaseMs: 1000, sweepMs: 5, reconcileMs: 5 });
+  const stop = startWorker(t.db, t.adapters, WORKER);
   for (let i = 0; i < 200 && (await getSession(t.db, t.org.id, session.id)).status !== "idle"; i++) await new Promise((r) => setTimeout(r, 10));
   await stop();
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
+});
+
+test("a session without its creator's subscription fails before any sandbox is created (P3.3 D4)", async () => {
+  const t = await setup();
+  const session = await t.start("hello", null);
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  assert.deepEqual((await t.events(session.id)).map(([, k]) => k), ["message", "session_status", "turn_failed", "session_status"]);
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "failed");
+  assert.equal(t.sandbox.boxes.size, 0);
+  assert.deepEqual(t.sandbox.commands, []);
+});
+
+test("a session's turn runs under the started worker with its creator's token in the command, and its events are stored in order (G1, D1-D3)", async () => {
+  const t = await setup();
+  const session = await t.start("hello");
+  t.sandbox.scripts.push(ok);
+  const stop = startWorker(t.db, t.adapters, WORKER);
+  for (let i = 0; i < 200 && (await getSession(t.db, t.org.id, session.id)).status !== "idle"; i++) await new Promise((r) => setTimeout(r, 10));
+  await stop();
+
+  assert.deepEqual(await t.events(session.id), [[1, "message"], [2, "session_status"], [3, "message"], [4, "tool_call"], [5, "turn_completed"], [6, "session_status"]]);
+  // The fake harness is not the Claude Code adapter, so the command is the fake's plus the token prefix.
+  assert.deepEqual(t.sandbox.commands, [`CLAUDE_CODE_OAUTH_TOKEN='${TOKEN}' run claude-sonnet-5-5 new hello`]);
   assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
 });

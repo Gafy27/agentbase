@@ -23,7 +23,11 @@ export async function sweepIdle(db: Db, adapters: Adapters): Promise<number> {
     `UPDATE machines m SET state = 'paused' FROM sessions s
      WHERE s.machine_id = m.id AND s.status = 'idle' AND m.state = 'running' AND m.idle_at < now()
      RETURNING m.provider, m.provider_sandbox_id`, []);
-  for (const m of swept) await adapters.sandboxes[m.provider].suspend(m.provider_sandbox_id);
+  for (const m of swept) {
+    const sandbox = adapters.sandboxes[m.provider];
+    if (!sandbox) throw new Error(`sandbox provider ${m.provider} is not configured in this worker; cannot pause its sandbox`);
+    await sandbox.suspend(m.provider_sandbox_id);
+  }
   return swept.length;
 }
 
@@ -39,6 +43,7 @@ export async function reconcile(db: Db, adapters: Adapters): Promise<number> {
   let destroyed = 0;
   for (const provider of PROVIDERS) {
     const sandbox = adapters.sandboxes[provider];
+    if (!sandbox) continue; // not configured in this process: no sandbox of ours can be there
     // Rows are read before and after the listing. A sandbox in the listing has its row from before the listing, so the
     // later read never calls a new sandbox an orphan; the earlier read never calls a new row's sandbox lost.
     const before = await liveMachines(db, provider);

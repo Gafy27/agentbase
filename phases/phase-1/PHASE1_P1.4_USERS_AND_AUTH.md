@@ -55,7 +55,7 @@ Submitting a new email and a password creates a user row and a new organization 
 
 The password is never stored in the clear or encrypted so it can be decrypted. It is hashed with Argon2id, a unique random salt per password, at or above the OWASP minimum of 19 MiB of memory, 2 iterations and 1 degree of parallelism ([Password Storage cheat sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)). Verification uses the language or framework's password-verify function, or a constant-time comparison if that is all that is available ([Authentication cheat sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html), Compare Password Hashes). Parameters are stored with the hash so they can be raised later. [pass 1]
 
-Length and composition follow the same cheat sheet and NIST guidance it cites: a minimum of 15 characters, because v1 has no MFA and shorter passwords are considered weak; a maximum of at least 64 characters, with no silent truncation; all characters including unicode and whitespace allowed; no composition rules that require a mix of classes. New passwords are rejected if they appear on a common- or breached-password blocklist. [pass 1]
+Length and composition follow the same cheat sheet and NIST guidance it cites, except that the owner removed the 15-character minimum (the password must be non-empty); a maximum of at least 64 characters, with no silent truncation; all characters including unicode and whitespace allowed; no composition rules that require a mix of classes. New passwords are rejected if they appear on a common- or breached-password blocklist. [pass 1]
 
 ### D4 — Server-side sessions and CLI tokens are opaque and stored hashed
 

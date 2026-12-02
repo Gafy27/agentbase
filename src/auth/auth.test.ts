@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
+import { randomBytes } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { createServer } from "../api/server.ts";
 import { authenticate, createKey, migrate } from "../storage/store.ts";
@@ -33,11 +34,11 @@ test("signup makes a user and an org they own, named after the email, with the p
   assert.ok(!JSON.stringify((await db.query("SELECT * FROM users")).rows).includes(PASSWORD));
 });
 
-test("signup refuses a used email with a generic error, and a password outside 15 to 128 characters (D1, D3)", async () => {
+test("signup refuses a used email with a generic error, and a password outside 1 to 128 characters (D1, D3)", async () => {
   const db = await setup();
   await signup(db, { email: "ada@example.com", password: PASSWORD });
   await rejectsWith(signup(db, { email: "ADA@example.com", password: PASSWORD }), "could not create the account");
-  await assert.rejects(signup(db, { email: "new@example.com", password: "too short" }), z.ZodError);
+  await assert.rejects(signup(db, { email: "new@example.com", password: "" }), z.ZodError);
   await assert.rejects(signup(db, { email: "new@example.com", password: "x".repeat(129) }), z.ZodError);
 });
 
@@ -103,7 +104,7 @@ test("a CLI token that has expired stops working, and logout leaves org API keys
 
 test("the browser handoff: the form signs the person up and returns a code to the CLI's localhost callback, which becomes a token (D5)", async () => {
   const db = await setup();
-  const server = createServer(db, { pollMs: 10 }).listen(0);
+  const server = createServer(db, { pollMs: 10, secret: randomBytes(32) }).listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   const redirect = "http://127.0.0.1:45678/callback";
   const state = "cli-state-123";
@@ -144,7 +145,7 @@ test("the browser handoff: the form signs the person up and returns a code to th
 test("the handoff refuses a callback that is not on this machine, and a wrong password shows the page again (D5, D7)", async () => {
   const db = await setup();
   await signup(db, { email: "ada@example.com", password: PASSWORD });
-  const server = createServer(db, { pollMs: 10 }).listen(0);
+  const server = createServer(db, { pollMs: 10, secret: randomBytes(32) }).listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   try {
     const elsewhere = await fetch(`${base}/login`, {

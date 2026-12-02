@@ -10,6 +10,10 @@ import { z } from "zod";
 // Org API keys, CLI tokens and login codes all use it (P1.4 D4), so L1 below covers all three.
 const KEY_BODY = "ab_[A-Za-z0-9_-]{43}";
 export const ApiKey = z.string().regex(new RegExp(`^${KEY_BODY}$`));
+
+// A Claude subscription token from `claude setup-token` (P3.3). The body is unanchored so the CLI can find it in output.
+export const CLAUDE_TOKEN_BODY = "sk-ant-oat01-[\\w-]+";
+export const ClaudeToken = z.string().regex(new RegExp(`^${CLAUDE_TOKEN_BODY}$`));
 export const newSecret = () => `ab_${randomBytes(32).toString("base64url")}`;
 const KEY_ANYWHERE = new RegExp(KEY_BODY);
 const hasNoKey = (text: string) => !KEY_ANYWHERE.test(text);

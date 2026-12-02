@@ -110,3 +110,15 @@ CREATE TABLE IF NOT EXISTS login_throttle (
   failures     integer NOT NULL DEFAULT 0,
   locked_until timestamptz
 );
+-- P3.3 D1, amended by the owner: a subscription token is kept here, encrypted (src/credentials/vault.ts). One per user and
+-- provider. P3.3 D2: it serves that user's sessions only. Expiry is the expected one-year date (B-18).
+CREATE TABLE IF NOT EXISTS subscriptions (
+  user_id    uuid NOT NULL REFERENCES users,
+  provider   text NOT NULL,
+  sealed     bytea NOT NULL,
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, provider)
+);
+-- P3.3 D4: the person who created a session. Null for a session created with an organization API key.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS user_id uuid REFERENCES users;

@@ -4,14 +4,26 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { EventInput } from "../storage/entities.ts";
-import { appendEvent, many, one, type Db } from "../storage/store.ts";
+import { appendEvent, many, one, subscriptionFor, type Db } from "../storage/store.ts";
+import type { Harness } from "../agent-spec/index.ts";
+import { quote } from "../sandbox/adapter.ts";
+import { open } from "../credentials/vault.ts";
 import { SandboxGoneError, type Adapters, type SandboxAdapter } from "./ports.ts";
 import { endTurn, renewLease, type Turn } from "./queue.ts";
 
 /** Another worker holds the lease now. This one stops without touching anything. */
 class LeaseLostError extends Error {}
 
-export interface TurnConfig { worker: string; leaseMs: number; pollMs: number }
+export interface TurnConfig { worker: string; leaseMs: number; pollMs: number; secret: Buffer }
+
+/**
+ * P3.3 D4: the subscription a run uses. The provider is the one the harness talks to, and the variable is the one its CLI
+ * reads the token from. Codex has no verified mapping yet (Q14), so its turns fail with that reason.
+ */
+const CREDENTIAL: Record<Harness, { provider: string; variable: string } | null> = {
+  "claude-code": { provider: "anthropic", variable: "CLAUDE_CODE_OAUTH_TOKEN" },
+  codex: null,
+};
 
 /** D4: the machine row is written before the sandbox, and the sandbox carries the row's id. Returns the provider's sandbox id. */
 async function ensureMachine(db: Db, sandbox: SandboxAdapter, turn: Turn): Promise<string> {
@@ -39,6 +51,7 @@ async function ensureMachine(db: Db, sandbox: SandboxAdapter, turn: Turn): Promi
 export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn: Turn): Promise<void> {
   const { run, sandbox: sandboxSpec } = turn.spec;
   const sandbox = adapters.sandboxes[sandboxSpec.provider];
+  if (!sandbox) throw new Error(`sandbox provider ${sandboxSpec.provider} is not configured in this worker (set its API key)`);
   const harness = adapters.harnesses[run.harness];
   const emit = (e: EventInput) => appendEvent(db, turn.org_id, turn.session_id, { message_id: turn.id, ...e });
   const end = async (message: "done" | "failed", session: "idle" | "failed") => {
@@ -54,12 +67,23 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
   };
 
   try {
+    // P3.3 D4: no credential means the session fails before any sandbox is created.
+    const credential = CREDENTIAL[run.harness];
+    const sealed = credential && await subscriptionFor(db, turn.user_id, credential.provider);
+    if (!credential || !sealed) {
+      await emit({ kind: "turn_failed", payload: { reason: credential ? "no subscription: run agentbase login claude" : `${run.harness} has no credential yet (P3.3 Q14)` } });
+      return await end("failed", "failed");
+    }
+    // STAND-IN (P3.3 D3): the token goes into the run's command line, so the sandbox's shell and process list can see it.
+    // The model proxy replaces this; nothing else reads the token.
+    const env = `${credential.variable}=${quote(open(cfg.secret, sealed))}`;
+
     const sandboxId = await ensureMachine(db, sandbox, turn);
 
     // D2, D3: the message row says whether the harness already started. A reattach reads the same log.
     let { process_id: pid, log_path: logPath } = turn;
     if (!pid || !logPath) {
-      ({ pid, logPath } = await sandbox.start(sandboxId, harness.command(turn.spec, turn.text, turn.harness_session_id), turn.id));
+      ({ pid, logPath } = await sandbox.start(sandboxId, `${env} ${harness.command(turn.spec, turn.text, turn.harness_session_id)}`, turn.id));
       await db.query("UPDATE messages SET process_id = $2, log_path = $3 WHERE id = $1 AND lease_owner = $4", [turn.id, pid, logPath, cfg.worker]);
     }
 

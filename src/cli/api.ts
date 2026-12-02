@@ -7,6 +7,8 @@ import { MachineState, Message, Session } from "../storage/entities.ts";
 import { CliError, settings } from "./config.ts";
 
 export const SessionRef = Session.pick({ id: true, status: true });
+/** What the server returns after a subscription is connected. The token itself is never returned. */
+export const Subscription = z.object({ provider: z.string(), expires_at: z.string() });
 export const MessageRef = Message.pick({ id: true });
 
 /** A named sandbox record (P1.3 D7). `state` is null until a session first starts its machine. */

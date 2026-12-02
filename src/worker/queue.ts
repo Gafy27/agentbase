@@ -26,6 +26,7 @@ export const Turn = z.object({
   session_id: z.uuid(),
   org_id: z.uuid(),
   harness_session_id: z.string().nullable(),
+  user_id: z.uuid().nullable(),
   machine_id: z.uuid().nullable(),
   machine_state: MachineState.nullable(),
   provider_sandbox_id: z.string().nullable(),
@@ -46,7 +47,7 @@ export async function claimTurn(db: Db, worker: string, leaseMs: number): Promis
          WHERE state = 'pending' OR (state = 'running' AND lease_expires_at < now())
          ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
        RETURNING *)
-     SELECT c.id, c.text, c.process_id, c.log_path, s.id AS session_id, s.org_id, s.harness_session_id,
+     SELECT c.id, c.text, c.process_id, c.log_path, s.id AS session_id, s.org_id, s.harness_session_id, s.user_id,
             mc.id AS machine_id, mc.state AS machine_state, mc.provider_sandbox_id, v.canonical AS spec
      FROM c JOIN sessions s ON s.id = c.session_id
             JOIN agent_versions v ON v.id = s.agent_version_id

@@ -1,0 +1,22 @@
+# Agent for the rift org, running in an InstaBox VM from the agentbase-v1 snapshot. Safe to commit: no secret values.
+agent:
+  name: rift-agent
+  description: General-purpose coding agent for the rift org on InstaBox.
+
+run:
+  harness: claude-code
+  model:
+    id: claude-sonnet-5-5
+
+sandbox:
+  provider: instabox
+  cpu: 4
+  memory_gib: 8
+  timeout_minutes: 10
+
+instructions:
+  - name: core
+    content:
+      text: |
+        You are a coding agent working in the rift org's sandbox. Work in the project
+        folder you are given, keep changes small, and explain what you changed.

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { PGlite } from "@electric-sql/pglite";
 import { appendEvent, createKey, createOrg, migrate } from "../storage/store.ts";
@@ -12,7 +13,7 @@ async function setup() {
   const db = new PGlite();
   await migrate(db);
   const [a, b] = [await createOrg(db, "acme"), await createOrg(db, "other")];
-  const server = createServer(db, { pollMs: 10 }).listen(0);
+  const server = createServer(db, { pollMs: 10, secret: randomBytes(32) }).listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   const call = (key: string) => async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const res = await fetch(base + path, {

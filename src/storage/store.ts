@@ -60,19 +60,42 @@ export async function revokeKey(db: Db, orgId: string, keyId: string): Promise<v
 }
 
 /**
- * The org a bearer credential acts for: an org API key (a machine, D6), or a live CLI token (a person, P1.4 D6).
- * Null for a malformed, unknown, revoked or expired credential. A login code is not a credential, so it never matches.
+ * Who a bearer credential acts for: an org API key (a machine, D6: org only, user null), or a live CLI token (a person,
+ * P1.4 D6: org and user). Null for a malformed, unknown, revoked or expired credential. A login code never matches.
  */
-export async function authenticate(db: Db, token: string): Promise<string | null> {
+export async function principal(db: Db, token: string): Promise<{ org: string; user: string | null } | null> {
   const secret = ApiKey.safeParse(token);
   if (!secret.success) return null;
-  const [row] = await many(db, z.object({ org_id: z.uuid() }),
-    `SELECT org_id FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL
+  const [row] = await many(db, z.object({ org: z.uuid(), user: z.uuid().nullable() }),
+    `SELECT org_id AS org, NULL::uuid AS user FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL
      UNION ALL
-     SELECT u.org_id FROM tokens t JOIN users u ON u.id = t.user_id
+     SELECT u.org_id AS org, u.id AS user FROM tokens t JOIN users u ON u.id = t.user_id
      WHERE t.token_hash = $1 AND t.kind = 'cli' AND t.revoked_at IS NULL AND t.expires_at > now()`,
     [hashSecret(secret.data)]);
-  return row?.org_id ?? null;
+  return row ?? null;
+}
+
+export async function authenticate(db: Db, token: string): Promise<string | null> {
+  return (await principal(db, token))?.org ?? null;
+}
+
+// --- Subscription tokens (P3.3 D1 as amended, D2). The value is sealed by the caller; this file never sees it in clear. ---
+
+const Sealed = z.custom<Uint8Array>((v) => v instanceof Uint8Array);
+
+export async function connectSubscription(db: Db, userId: string, provider: string, sealed: Buffer, expiresAt: Date): Promise<void> {
+  await db.query(
+    `INSERT INTO subscriptions (user_id, provider, sealed, expires_at) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (user_id, provider) DO UPDATE SET sealed = excluded.sealed, expires_at = excluded.expires_at, created_at = now()`,
+    [userId, provider, sealed, expiresAt]);
+}
+
+/** The sealed token a session's run may use: its creator's, for that provider, while it has not expired. */
+export async function subscriptionFor(db: Db, userId: string | null, provider: string): Promise<Buffer | null> {
+  if (!userId) return null;
+  const [row] = await many(db, z.object({ sealed: Sealed }),
+    "SELECT sealed FROM subscriptions WHERE user_id = $1 AND provider = $2 AND expires_at > now()", [userId, provider]);
+  return row ? Buffer.from(row.sealed) : null;
 }
 
 // --- Agents and versions: the AgentStore that P1.1's apply service asks for ---
@@ -154,18 +177,18 @@ async function announceMessage(db: Db, org: string, sessionId: string, message: 
  * message. One statement, so a session never exists without its message. A repeated idempotency key returns the first session.
  */
 export async function createSession(
-  db: Db, org: string, target: { agent: string } | { version_id: string }, text: string, key?: string,
+  db: Db, org: string, target: { agent: string } | { version_id: string }, text: string, key?: string, user: string | null = null,
 ): Promise<Session> {
   const [created] = await many(db, Session.extend({ message_id: z.uuid() }),
     `WITH v AS (
        SELECT v.id FROM agent_versions v JOIN agents a ON a.id = v.agent_id
        WHERE a.org_id = $1 AND (a.name = $2::text OR v.version_id = $3::text) ORDER BY v.number DESC LIMIT 1),
      s AS (
-       INSERT INTO sessions (org_id, agent_version_id, status, idempotency_key)
-       SELECT $1, id, 'running', $4 FROM v ON CONFLICT (org_id, idempotency_key) DO NOTHING RETURNING *),
+       INSERT INTO sessions (org_id, agent_version_id, status, idempotency_key, user_id)
+       SELECT $1, id, 'running', $4, $6::uuid FROM v ON CONFLICT (org_id, idempotency_key) DO NOTHING RETURNING *),
      m AS (INSERT INTO messages (session_id, author, text) SELECT id, 'user', $5 FROM s RETURNING id)
      SELECT s.*, m.id AS message_id FROM s, m`,
-    [org, "agent" in target ? target.agent : null, "version_id" in target ? target.version_id : null, key ?? null, MessageText.parse(text)]);
+    [org, "agent" in target ? target.agent : null, "version_id" in target ? target.version_id : null, key ?? null, MessageText.parse(text), user]);
   if (!created) {
     const [first] = await many(db, Session, "SELECT * FROM sessions WHERE org_id = $1 AND idempotency_key = $2", [org, key ?? null]);
     if (first) return first;
