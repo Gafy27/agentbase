@@ -4,9 +4,9 @@ Specs and tickets sit here. `prompts/` holds design and implementation session p
 
 Research index: [`indexing/README.md`](indexing/README.md).
 
-**Objective:** Each message runs as one turn on a stateless worker; a worker crash loses no event and leaves no sandbox behind, and idle sandboxes pause or stop and resume on the next message.
+**Objective:** Each message runs as one turn on a stateless worker; a worker crash loses no event and leaves no sandbox behind. Idle tracking is per sandbox: pause or stop happens only when every session on that sandbox is idle, and a later message resumes the same machine.
 
-**Status:** designing (2026-12-01). Architecture pass 1 written for P2.1. Next: owner answers Q8 and Q9, then architecture review.
+**Status:** designing (2026-12-02). Architecture pass 2 of P2.1 adds shared-sandbox first-use create and per-sandbox idle. Next: owner answers Q8 and Q9, then architecture review.
 
 ## Boundaries
 
@@ -14,4 +14,4 @@ Research index: [`indexing/README.md`](indexing/README.md).
 
 | File | Role |
 |------|------|
-| `PHASE2_P2.1_TURN_WORKER.md` | **draft** (2026-12-01) P2.1 Turn worker — D1–D7, L1–L2; messages claimed with leases, harness output read from a log file by offset, machine row written before the sandbox, idle pause or stop with resume |
+| `PHASE2_P2.1_TURN_WORKER.md` | **draft** (2026-12-02) P2.1 Turn worker — D1–D7, L1–L2; messages claimed with leases, harness output read from a log file by offset, sandbox row written before the provider machine, idle tracking per sandbox |
