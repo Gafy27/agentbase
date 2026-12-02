@@ -1,7 +1,7 @@
 # Open-source alternatives: Omnara, Omnigent, engrams, OpenComputer
 
 **Kind:** synthesis
-**Source:** READMEs fetched through the GitHub API on 2026-12-01: omnara-ai/omnara at `7b840ca`, omnigent-ai/omnigent at `e0cbed5`, cortexapps/engrams at `acc32cb`, diggerhq/opencomputer at `bc17907`
+**Source:** READMEs fetched through the GitHub API on 2026-12-01: omnara-ai/omnara at `7b840ca`, omnigent-ai/omnigent at `e0cbed5`, cortexapps/engrams at `acc32cb`, diggerhq/opencomputer at `bc17907`. OpenComputer source was later read at `5b536c946fb04359cd1bacbaef925b97f5dd7fe6`; see the phase-3 source note.
 **Concerns:** Phase 1 objective; which architecture to follow and what to borrow
 **Verdict axis:** dependency-candidate
 **Status:** draft
@@ -14,7 +14,7 @@ Tags: [S] stated in the cited README; [I] inference by this note.
 
 Four projects are close, but only two run a third-party harness inside a provider sandbox the way Brainbase does. **Omnigent** (Apache-2.0, alpha) is a "meta-harness" over Claude Code, Codex, OpenCode and many others, and its server can provision a cloud sandbox per session on Modal, Daytona, E2B, Kubernetes and others. **engrams** (AGPL-3.0, 0.x) runs Claude Code or Codex in Firecracker microVMs on your own Kubernetes cluster, with an egress filter and snapshots of idle VMs. [S]
 
-**Omnara** (Apache-2.0) is a managed-agent platform with its own agent loop. Its workers call the model and run tools; machines, including sandboxes from twelve providers, are tools the agent uses through a daemon. So the harness does not run inside the sandbox. **OpenComputer** (Apache-2.0) is a Slack coding agent whose gateway runs Claude Code, Codex or OpenCode in rootless Podman on one VM you run. [S]
+**Omnara** (Apache-2.0) is a managed-agent platform with its own agent loop. Its workers call the model and run tools; machines, including sandboxes from twelve providers, are tools the agent uses through a daemon. So the harness does not run inside the sandbox. **OpenComputer** (Apache-2.0) is a Slack coding agent whose VM host runs Claude Code or Codex in rootless Podman, with the rest on Cloudflare Workers and Durable Objects. Its top-level README also names OpenCode in that Podman path; the source at `5b536c9` does not start OpenCode from Calvin. OpenCode is hosted in a separate Worker / Durable Object. [S]
 
 ## Why it matters for this project
 
@@ -29,11 +29,11 @@ Omnara: an `agent.yaml` names the model and a machine pool; `omnara agents launc
 - Omnara: "Postgres. Every step of every agent is saved here… any worker can pick an agent back up after a crash"; workers "build the model context, call the model, and run tools"; machines run the `omnarad` daemon; sandboxes from Agent37, Arker, Blaxel, boxd, CreateOS, Daytona, E2B, Freestyle, Modal, Superserve, Tenki, Unikraft (Omnara README). [S]
 - Omnigent: sandboxes on Modal, Daytona, Blaxel, Islo, E2B, Gensee, CoreWeave, Kubernetes, OpenShell, Boxlite, microsandbox, Databricks, "provisioned by the server per session (managed hosts)"; policies for approvals, spend caps and tool limits; status alpha (Omnigent README). [S]
 - engrams: AGPL-3.0, with the harness SDK crates under Apache-2.0; Firecracker, KVM isolation, filtering egress proxy, Terraform plus Helm on GKE or EKS; "not a hosted service… If you want someone else to run the sandboxes, E2B and Modal do that well" (engrams README). [S]
-- OpenComputer: one VM runs the Calvin gateway; each session in rootless Podman; the rest on Cloudflare Workers and Durable Objects (OpenComputer README). [S]
+- OpenComputer: one VM runs the Calvin host; each session in rootless Podman; the rest on Cloudflare Workers and Durable Objects (OpenComputer README). The README's claim that Calvin starts OpenCode in Podman is not matched by the runner source; see the source note. [S]
 
 ## Limits and unknowns
 
-Only READMEs were read, not source. Omnigent's managed-host code and Omnara's failure-handling docs were not opened. Licenses come from the GitHub API.
+For Omnara, Omnigent and engrams, only READMEs were read, not source. Omnigent's managed-host code and Omnara's failure-handling docs were not opened. Licenses come from the GitHub API. OpenComputer source was read in a later pass; findings and file citations are in the phase-3 note, not repeated here.
 
 ## Research recommendation
 
@@ -58,8 +58,9 @@ Only READMEs were read, not source. Omnigent's managed-host code and Omnara's fa
 | File / source | When to open it |
 |---------------|-----------------|
 | https://github.com/cortexapps/engrams | Egress filter and idle snapshots |
-| https://github.com/diggerhq/opencomputer | Gateway plus Durable Objects shape |
+| https://github.com/diggerhq/opencomputer | Gateway plus Durable Objects shape (README only; source study is the phase-3 note) |
 
 ### See also
 
 - [Brainbase and UAP](BRAINBASE_AND_UAP.md).
+- [OpenComputer source notes](../../phase-3/indexing/OPENCOMPUTER_SOURCE_NOTES.md).

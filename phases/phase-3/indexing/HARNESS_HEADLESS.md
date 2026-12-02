@@ -34,11 +34,15 @@ First message: the adapter runs Claude Code in print mode with streaming JSON; t
 
 ## Limits and unknowns
 
-Not read: Claude Code's streaming JSON input format; whether an API key in normal print mode needs approval; Codex rules format for tool limits; Codex signal behavior; Codex refresh-token rotation. Each is a blocker in P3.2 or P3.3. Nothing was run.
+Not read in the official-docs pass: Claude Code's streaming JSON input format; whether an API key in normal print mode needs approval; Codex rules format for tool limits; Codex signal behavior; Codex refresh-token rotation. Each is a blocker in P3.2 or P3.3. Nothing was run. OpenComputer source (later pass) does not use `claude -p` or `codex exec`; it uses the Agent SDK and `codex app-server`, then exits the process on idle and resumes by stored id, so the 'long-lived process breaks on pause' concern is weaker than this note first stated. See the source note.
 
 ## Research recommendation
 
 **Recommendation:** adopt one headless process per message with resume; normal print mode for Claude Code; a private Codex home.
-**Considered:** bare mode (loses subscription tokens); a long-lived streaming process (breaks on pause).
+**Considered:** bare mode (loses subscription tokens); a long-lived streaming process kept alive across idle (breaks on provider pause). OpenComputer instead keeps the process only while warm, exits on idle, and resumes by id.
 **Why / consequences:** resume from disk makes pause, stop and crashes safe; pin harness versions because flags change.
 **Do not copy:** Codex's ephemeral option, which drops the session files resume needs.
+
+### See also
+
+- [OpenComputer source notes](OPENCOMPUTER_SOURCE_NOTES.md).

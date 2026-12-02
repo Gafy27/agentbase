@@ -8,7 +8,7 @@ The shape follows Brainbase's Universal Managed Agents ([post](https://brainbase
 
 ## v1 in one paragraph
 
-An operator creates an organization and an API key. A developer signs in once to Claude or ChatGPT through `login` (or registers API keys instead), writes an agent spec, runs `agent apply`, and gets a versioned agent. The spec picks the harness, the sandbox provider, a size and an optional image. `agent list` shows the org's agents. `chat` opens a session with one agent: the service starts a sandbox from the prebuilt base image, injects the credentials, runs the harness for each message, and streams its events to the terminal. `stop` ends the session and destroys the sandbox. A crashed worker never loses events and never leaves a sandbox running.
+An operator creates an organization and an API key. A developer signs in once to Claude or ChatGPT through `login` (or registers API keys instead), writes an agent spec, runs `agent apply`, and gets a versioned agent. The spec picks the harness, the sandbox provider, a size and an optional image. `agent list` shows the org's agents. `chat` opens a session with one agent: the service starts a sandbox from the prebuilt base image, binds the current credential through a model proxy (the sandbox sees only a placeholder), runs the harness for each message, and streams its events to the terminal. `stop` ends the session and destroys the sandbox. A crashed worker never loses events and never leaves a sandbox running.
 
 ## Design
 
@@ -18,7 +18,7 @@ The phase plan is [`phases/README.md`](phases/README.md).
 |-------|------------------|
 | [1 — Agents and sessions API](phases/phase-1/README.md) | Agent spec, storage, API keys, the session API and its event stream |
 | [2 — Worker and crash recovery](phases/phase-2/README.md) | Turns run by stateless workers; a crash loses nothing and orphans nothing |
-| [3 — Sandbox, harness and credentials](phases/phase-3/README.md) | Base image and E2B, Daytona and InstaBox adapters, Claude Code and Codex adapters, API keys and subscription logins injected at start |
+| [3 — Sandbox, harness and credentials](phases/phase-3/README.md) | Base image and E2B, Daytona and InstaBox adapters, Claude Code and Codex adapters, API keys and subscription logins bound at start through a model proxy |
 | [4 — CLI](phases/phase-4/README.md) | `login`, `agent apply`, `agent list`, `chat`, `stop` |
 
 ## Not in v1

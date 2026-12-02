@@ -1,7 +1,7 @@
 # Credentials and one-time subscription logins
 
 **Kind:** synthesis
-**Source:** https://code.claude.com/docs/en/authentication, https://code.claude.com/docs/en/legal-and-compliance, https://developers.openai.com/codex/auth, https://developers.openai.com/codex/noninteractive, https://openai.com/policies/row-terms-of-use/, https://openai.com/policies/sign-in-with-chatgpt-terms/, https://docs.boat.dev/integrated-agents/keys, https://docs.boat.dev/ai-credentials, https://cli.github.com/manual/gh_help_environment, https://e2b.dev/docs/sandbox/environment-variables (read 2026-12-01)
+**Source:** official auth, legal, boat.dev and E2B pages listed in the 2026-12-01 pass (authentication, legal-and-compliance, Codex auth and non-interactive, OpenAI Terms of Use, Sign in with ChatGPT terms, boat.dev keys and AI credentials, gh environment, E2B environment variables). OpenComputer source at `5b536c946fb04359cd1bacbaef925b97f5dd7fe6` was read on 2026-12-02; see [OpenComputer source notes](OPENCOMPUTER_SOURCE_NOTES.md).
 **Concerns:** Phase 3 objective; how a harness starts logged in, and what the vendors allow
 **Verdict axis:** proposal
 **Status:** draft
@@ -34,13 +34,19 @@ The user runs `login claude`. The CLI runs Claude Code's `setup-token` on the us
 - boat.dev: subscriptions for Claude Pro or Max and ChatGPT Plus, Pro or Team; one-time sign-in; "The server refreshes the token before every prompt and every sandbox start"; Claude Code gets the subscription token variable; an optional proxy keeps real keys out of the sandbox (boat.dev keys and AI-credentials pages). [S]
 - GitHub CLI reads its token variables (gh environment page). E2B: environment variables are readable by any code in the sandbox (E2B page). [S]
 
+OpenComputer (source, 2026-12-02) captures a Claude `setup-token` (`sk-ant-oat01-`) or a fresh ChatGPT PKCE login on the user's machine, never reads the user's existing local login files, stores the secret encrypted, and spends it through a host model proxy so the runner sees only a placeholder. ChatGPT access tokens are refreshed on the control plane 60 seconds early, keeping the previous refresh token when a new one is not returned. The public tree does not include the hosted per-user routing overlay. This does not change the terms above. [S]
+
 ## Limits and unknowns
 
 No vendor confirmation was sought. How boat.dev obtains the Claude credential and whether it has an Anthropic agreement are unknown. Codex refresh-token rotation and the Claude token's exact expiry are unknown. Nothing was run.
 
 ## Research recommendation
 
-**Recommendation:** adapt boat.dev's pattern for the owner's own use only; API keys for everyone else until Anthropic and OpenAI confirm in writing.
+**Recommendation:** adapt boat.dev's and OpenComputer's capture pattern for the owner's own use only, and prefer OpenComputer's model-proxy injection (placeholder in the sandbox, real secret on the host) over putting the real value in the sandbox environment or a Codex credential file. API keys for everyone else until Anthropic and OpenAI confirm in writing.
 **Considered:** sign-in inside each sandbox through the unmodified binary, which matches Anthropic's wording but needs a login per session.
 **Why / consequences:** keeps the owner's workflow while not building a multi-user product on a disputed basis.
 **Do not copy:** sharing one login across users or orgs.
+
+### See also
+
+- [OpenComputer source notes](OPENCOMPUTER_SOURCE_NOTES.md).

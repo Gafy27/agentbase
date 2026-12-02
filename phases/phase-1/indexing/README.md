@@ -1,6 +1,6 @@
 # Phase 1 research index
 
-Status: **draft** (2026-12-01). Research only; nothing here is a design decision.
+Status: **draft** (2026-12-02). Research only; nothing here is a design decision.
 
 **Objective:** know what Brainbase's managed-agents product and its open-source peers do, so the agent spec, storage and session API rest on observed designs.
 
@@ -17,4 +17,5 @@ Status: **draft** (2026-12-01). Research only; nothing here is a design decision
 | Note | Question | Status |
 |------|----------|--------|
 | [`BRAINBASE_AND_UAP.md`](BRAINBASE_AND_UAP.md) | What does Brainbase do, and which parts should agentbase copy? | **draft** (2026-12-01) |
-| [`OPEN_SOURCE_ALTERNATIVES.md`](OPEN_SOURCE_ALTERNATIVES.md) | Which open-source projects do what Brainbase does, and how do they differ? | **draft** (2026-12-01) |
+| [`OPEN_SOURCE_ALTERNATIVES.md`](OPEN_SOURCE_ALTERNATIVES.md) | Which open-source projects do what Brainbase does, and how do they differ? | **draft** (2026-12-01, source qualification 2026-12-02) |
+| [OpenComputer source notes (phase 3)](../../phase-3/indexing/OPENCOMPUTER_SOURCE_NOTES.md) | What does OpenComputer's source actually do? (full source study lives in phase 3) | **draft** (2026-12-02) |

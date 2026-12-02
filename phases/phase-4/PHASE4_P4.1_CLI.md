@@ -1,6 +1,6 @@
 # P4.1 CLI: login, apply, list, chat, stop
 
-Status: draft (architecture pass 1, 2026-12-01). Not reviewed. No D is BINDING. Gates Q17–Q18 open.
+Status: draft (architecture pass 2, 2026-12-02). Not reviewed. No D is BINDING. Gates Q17–Q18 open.
 Depends on: [P1.3](../phase-1/PHASE1_P1.3_SESSION_API.md), [P3.3](../phase-3/PHASE3_P3.3_CREDENTIALS.md); research [CLI surfaces](indexing/CLI_SURFACES.md).
 
 ## Design explained
@@ -48,7 +48,7 @@ The CLI remembers the last event id it printed and reconnects with it, with back
 
 ### D4 — `login` runs the vendor's own sign-in locally
 
-`login claude` runs Claude Code's `setup-token` if Claude Code is installed, otherwise asks the user to run it and paste the token. `login codex` runs Codex's login with file storage in a temporary directory, using device-code sign-in when asked, then uploads the file and deletes the temporary directory. Both need the vendor CLI on the user's machine. [pass 1]
+`login claude` runs Claude Code's `setup-token` if Claude Code is installed, otherwise asks the user to run it and paste the token. The CLI sends that token and does not write it to disk. `login codex` obtains a fresh ChatGPT login (a browser authorization-code plus PKCE flow, or Codex's own login into a temporary directory when that official client is what we use), uploads the tokens, and deletes any temporary files. Neither command reads the user's existing `~/.codex/auth.json` or Claude Code's own login files (P3.3 D3; [OpenComputer source notes](../phase-3/indexing/OPENCOMPUTER_SOURCE_NOTES.md)). [pass 2]
 
 ## Unresolved questions and blockers
 
@@ -62,3 +62,4 @@ The CLI remembers the last event id it printed and reconnects with it, with back
 | Pass | Date | Status | Ids | Change | Rejected | Picked by |
 |------|------|--------|-----|--------|----------|-----------|
 | 1 | 2026-12-01 | draft | G1–G2, D1–D4, Q17–Q18 | First pass | Separate `attach`, `send` and `logs` commands, folded into `chat` to keep v1 minimal. `login` through a browser page served by the API, needs a web surface v1 does not have | owner, t475u (CLI first), t476u (chat with agents), t477u (minimal), t483u (CLI login); D1–D4 detail proposed by designer, not reviewed |
+| 2 | 2026-12-02 | draft | D4 | Amendment: login matches P3.3 — fresh setup-token or ChatGPT login, never read the user's existing local credential files | Keeping `login codex` as a copy of `~/.codex/auth.json` | designer, t492u (OpenComputer source study); not reviewed |
