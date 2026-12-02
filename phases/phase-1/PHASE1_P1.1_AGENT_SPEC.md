@@ -1,15 +1,15 @@
 # P1.1 Agent spec: one YAML file, one content-addressed version
 
-Status: draft (architecture pass 1, 2026-12-01). Not reviewed. No D is BINDING. Gates Q1–Q4 open. Blockers B-1, B-2 and B-14–B-16 open.
+Status: draft (architecture pass 2, 2026-12-02). Not reviewed. No D is BINDING. Gates Q1–Q4 open. Blockers B-1, B-2 and B-14–B-16 open.
 Depends on: [plan](../README.md); research [Brainbase and UAP](indexing/BRAINBASE_AND_UAP.md), [sandbox providers](../phase-3/indexing/SANDBOX_PROVIDERS.md).
 
 ## Design explained
 
-A developer describes an agent in one YAML file and applies it. The file says who the agent is (a name and instructions), what runs it (the harness and the model), where it runs (the sandbox provider, its size and an optional image), what it may connect to (remote MCP servers), what tool calls it may make (allow and deny rules), and which credentials it needs, by name only. The file is meant to live in git, so it never holds a secret value. [pass 1]
+A developer describes an agent in one YAML file and applies it. The file says who the agent is (a name and instructions), what runs it (the harness and the model), where it runs (an optional named sandbox, or the sandbox provider, its size and an optional image), what it may connect to (remote MCP servers), what tool calls it may make (allow and deny rules), and which credentials it needs, by name only. The file is meant to live in git, so it never holds a secret value. [pass 1]
 
 On apply, the service validates the file, rewrites it into one canonical form, and hashes that form. The hash is the version id. Applying the same file twice returns the same version and creates nothing, so a CI job can apply every spec on every push without making duplicates ([D4](#d4--the-canonical-hash-is-the-version-id)). Applying a changed file under the same name creates the next version of that agent. A session pins the version it started with, so editing an agent never changes a chat that is already running ([D5](#d5--an-agent-is-an-org-and-a-name-versions-hang-off-it)). [pass 1]
 
-For example, a developer writes a "support-triage" spec that runs Claude Code on a Sonnet model in an E2B sandbox with 2 vCPUs and 4 GiB, connects one remote MCP server whose header uses the `LINEAR_TOKEN` secret, and denies destructive shell commands. Apply returns version 1 and its hash. Changing one line of the instructions and applying again returns version 2. A chat started before the change keeps running on version 1. [pass 1]
+For example, a developer writes a "support-triage" spec that runs Claude Code on a Sonnet model in an E2B sandbox with 2 vCPUs and 4 GiB, connects one remote MCP server whose header uses the `LINEAR_TOKEN` secret, and denies destructive shell commands. Apply returns version 1 and its hash. Changing one line of the instructions and applying again returns version 2. A chat started before the change keeps running on version 1. If instead the spec names an existing sandbox id, every session of that agent shares that one machine; provider and size come from the sandbox record, not from the agent ([D7](#d7--the-spec-selects-the-sandbox-a-named-id-or-provider-size-and-image)). [pass 2]
 
 ## Context and scope
 
@@ -40,7 +40,7 @@ Brainbase customizes agents with the open Universal Agent Protocol (UAP) and con
 
 ### D1 — The v1 spec holds seven parts
 
-Identity (name, description), instructions, run (harness and model), sandbox (D7), remote MCP servers, tool permissions as allow and deny rules, and secrets as a list of names with what uses each. Non-secret env values are allowed. The harness is Claude Code or Codex. Nothing else is accepted in v1. Fewer fields means smaller adapters in P3.1 and P3.2 and a smaller schema to keep stable. [pass 1]
+Identity (name, description), instructions, run (harness and model), sandbox (D7), remote MCP servers, tool permissions as allow and deny rules, and secrets as a list of names with what uses each. The sandbox block is either a named sandbox id, or the provider, size and optional image that start a fresh sandbox per session. Non-secret env values are allowed. The harness is Claude Code or Codex. Nothing else is accepted in v1. Fewer fields means smaller adapters in P3.1 and P3.2 and a smaller schema to keep stable. [pass 2]
 
 ### D2 — Portable parts use UAP's names; run settings sit in their own block
 
@@ -48,7 +48,7 @@ Instructions, MCP servers, permissions, secrets and env use UAP's field names an
 
 ### D3 — Apply validates before it stores anything
 
-Apply rejects a file that fails the schema, names a harness other than Claude Code or Codex, asks for a sandbox size the provider does not allow (D7), references a secret name it does not declare, or contains a value that looks like a credential (UAP's validator does the same scan). Rejection lists every error at once. Unknown fields are rejected in v1; see Q3. [pass 1]
+Apply rejects a file that fails the schema, names a harness other than Claude Code or Codex, asks for a sandbox size the provider does not allow (D7), names a sandbox id that does not exist in the org, includes provider, size, image or timeout that conflict with that record, references a secret name it does not declare, or contains a value that looks like a credential (UAP's validator does the same scan). Rejection lists every error at once. Unknown fields are rejected in v1; see Q3. [pass 2]
 
 ### D4 — The canonical hash is the version id
 
@@ -62,17 +62,22 @@ The stable handle is the agent name within an org. Each new hash under that name
 
 The service keeps every version, but the docs recommend keeping spec files in git and applying them from CI. Because apply is idempotent, the CI step needs no state of its own. [pass 1]
 
-### D7 — The spec selects the sandbox: provider, size and image
+### D7 — The spec selects the sandbox: a named id, or provider, size and image
+
+The sandbox block may name a sandbox id that already exists in the organization (P1.2 D6, P1.3 D7). If it does, every session of this agent version runs on that one machine, each in its own working folder and harness process (P2.1, P3.1). Provider, size, image and idle timeout come from the sandbox record, not from the agent. The agent may omit those fields. If it includes any of them, each one must match the record; a conflict is rejected at apply. A missing sandbox id is rejected at apply, not created implicitly. [pass 2]
+
+If the spec does not name a sandbox id, the current default stands: each session gets a fresh, ephemeral sandbox, and the fields below are required or defaulted as in pass 1. [pass 2]
 
 | Field | Meaning | Allowed in v1 | Default |
 |-------|---------|---------------|---------|
-| Provider | Which sandbox provider runs the session | E2B, Daytona or InstaBox | None; required |
-| CPU | Whole vCPUs | E2B: one of the sizes the service prebuilds (Q4); E2B's documented ceiling is 8 vCPUs on Hobby and "8+" on Pro. Daytona: 1 to 4. InstaBox: a size of the service's plan (Pro: 2, 4 or 8 vCPUs paired with 4, 8 or 16 GiB) | E2B: the base image's size; Daytona: 1; InstaBox: 4 |
-| Memory | GiB of RAM | E2B: one of the prebuilt sizes; ceiling 8 GiB on Hobby and "8+" on Pro. Daytona: 1 to 8. InstaBox: the memory paired with the chosen vCPUs | E2B: the base image's size; Daytona: 1; InstaBox: 8 |
-| Timeout | Idle grace period: minutes the sandbox stays up after a turn ends before the worker pauses (E2B) or stops (Daytona) it (P2.1 D5) | E2B: at most 60 on Hobby and 1,440 on Pro (the continuous-runtime cap). Daytona: no documented maximum (B-15). InstaBox: its own idle pause takes 5 to 30 whole minutes on paid plans, so the service's sweeper does the pausing and the provider setting is only a safety net | Service default (proposed 10) |
-| Image | Provider image to start from instead of the service's base image | An E2B template, Daytona snapshot or InstaBox snapshot that the service's provider account can see, built on top of the base image | The service's prebuilt base image |
+| Id | An existing org-scoped sandbox to share (optional) | A sandbox already created in the org (Q23) | None; each session gets a fresh sandbox |
+| Provider | Which sandbox provider runs the session | E2B, Daytona or InstaBox | None; required when no id is named; ignored except for a match check when an id is named |
+| CPU | Whole vCPUs | E2B: one of the sizes the service prebuilds (Q4); E2B's documented ceiling is 8 vCPUs on Hobby and "8+" on Pro. Daytona: 1 to 4. InstaBox: a size of the service's plan (Pro: 2, 4 or 8 vCPUs paired with 4, 8 or 16 GiB) | When no id is named: E2B, the base image's size; Daytona, 1; InstaBox, 4. When an id is named: the record |
+| Memory | GiB of RAM | E2B: one of the prebuilt sizes; ceiling 8 GiB on Hobby and "8+" on Pro. Daytona: 1 to 8. InstaBox: the memory paired with the chosen vCPUs | When no id is named: E2B, the base image's size; Daytona, 1; InstaBox, 8. When an id is named: the record |
+| Timeout | Idle grace period: minutes the sandbox stays up after every session in it is idle, before the worker pauses (E2B, InstaBox) or stops (Daytona) it (P2.1 D5) | E2B: at most 60 on Hobby and 1,440 on Pro (the continuous-runtime cap). Daytona: no documented maximum (B-15). InstaBox: its own idle pause takes 5 to 30 whole minutes on paid plans, so the service's sweeper does the pausing and the provider setting is only a safety net | When no id is named: service default (proposed 10). When an id is named: the record |
+| Image | Provider image to start from instead of the service's base image | An E2B template, Daytona snapshot or InstaBox snapshot that the service's provider account can see, built on top of the base image | When no id is named: the service's prebuilt base image. When an id is named: the record |
 
-On E2B, CPU and memory are fixed when a template is built, not when a sandbox starts, so each allowed E2B size is one prebuilt variant of the base image. On Daytona, CPU and memory are set when a sandbox is created from an image; whether they can be set when starting from a snapshot is not verified (B-14). An image is tied to one provider, so apply rejects an image without a provider. Apply cannot see inside an image; if the harness binary is missing, the session fails at its first turn with a clear error (P3.1). Disk size is not a v1 field. On InstaBox, CPU and memory are named at create and must be one of the plan's sizes ([InstaBox API](https://api.instabox.sh/v1/openapi.json)). Sources: [E2B billing and limits](https://e2b.dev/docs/billing), [E2B persistence](https://e2b.dev/docs/sandbox/persistence), [E2B templates](https://e2b.dev/docs/template/quickstart), [Daytona sandboxes](https://www.daytona.io/docs/en/sandbox-management). [pass 1]
+On E2B, CPU and memory are fixed when a template is built, not when a sandbox starts, so each allowed E2B size is one prebuilt variant of the base image. On Daytona, CPU and memory are set when a sandbox is created from an image; whether they can be set when starting from a snapshot is not verified (B-14). An image is tied to one provider, so apply rejects an image without a provider when no sandbox id is named. Apply cannot see inside an image; if the harness binary is missing, the session fails at its first turn with a clear error (P3.1). Disk size is not a v1 field. On InstaBox, CPU and memory are named at create and must be one of the plan's sizes ([InstaBox API](https://api.instabox.sh/v1/openapi.json)). Sources: [E2B billing and limits](https://e2b.dev/docs/billing), [E2B persistence](https://e2b.dev/docs/sandbox/persistence), [E2B templates](https://e2b.dev/docs/template/quickstart), [Daytona sandboxes](https://www.daytona.io/docs/en/sandbox-management). [pass 2]
 
 ## Invariants
 
@@ -98,3 +103,4 @@ On E2B, CPU and memory are fixed when a template is built, not when a sandbox st
 | Pass | Date | Status | Ids | Change | Rejected | Picked by |
 |------|------|--------|-----|--------|----------|-----------|
 | 1 | 2026-12-01 | draft | G1–G3, D1–D7, L1–L2, Q1–Q3, Q4, B-1, B-2, B-14–B-16 | First pass | D2: invent new field names, makes later UAP import a rename. D4: random ids per apply, duplicates on CI retries. D5: sessions follow the agent name, an apply would change running chats | owner, t471u–t472u (YAML, JSONB, content hash, versions, git plus CI), t477u (minimal), t482u (spec selects provider, size and optional image), t485u (InstaBox as a provider), t484u (timeout is the idle grace period); D1–D5 detail proposed by designer, not reviewed |
+| 2 | 2026-12-02 | draft | D1, D3, D7 | Amendment: a spec may name an existing sandbox id; provider, size, image and timeout then come from the sandbox record, and a conflict is rejected. No id still means a fresh sandbox per session | Implicitly creating a sandbox record from the agent, which would hide conflicts until a second agent applied | owner, t497u–t499u; designer, not reviewed |

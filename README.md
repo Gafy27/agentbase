@@ -8,7 +8,7 @@ The shape follows Brainbase's Universal Managed Agents ([post](https://brainbase
 
 ## v1 in one paragraph
 
-A developer signs up with an email and password; that creates their organization. They run `login` in the CLI (a browser handoff stores a CLI token), then optionally `login claude` or `login codex` to connect a plan, write an agent spec, run `agent apply`, and get a versioned agent. Machines use an organization API key instead of a user login. The spec picks the harness, the sandbox provider, a size and an optional image. `agent list` shows the org's agents. `chat` opens a session with one agent: the service starts a sandbox from the prebuilt base image, binds the current credential through a model proxy (the sandbox sees only a placeholder), runs the harness for each message, and streams its events to the terminal. `stop` ends the session and destroys the sandbox. A crashed worker never loses events and never leaves a sandbox running.
+A developer signs up with an email and password; that creates their organization. They run `login` in the CLI (a browser handoff stores a CLI token), then optionally `login claude` or `login codex` to connect a plan, write an agent spec, run `agent apply`, and get a versioned agent. Machines use an organization API key instead of a user login. The spec picks the harness and either names a shared sandbox or picks a provider, size and optional image. `agent list` shows the org's agents. `sandbox apply` records a named sandbox; the machine starts on first use. `chat` opens a session with one agent: the service starts or reuses that sandbox from the prebuilt base image, binds the current credential through a model proxy (the sandbox sees only a placeholder), runs the harness for each message in its own folder, and streams its events to the terminal. `stop` ends the session and its process; the sandbox is destroyed only when no running or idle session remains, or when it is explicitly deleted. A crashed worker never loses events and never leaves a sandbox running.
 
 ## Design
 
@@ -16,18 +16,18 @@ The phase plan is [`phases/README.md`](phases/README.md).
 
 | Phase | What it delivers |
 |-------|------------------|
-| [1 — Agents and sessions API](phases/phase-1/README.md) | Agent spec, storage, API keys, users and built-in login, the session API and its event stream |
+| [1 — Agents and sessions API](phases/phase-1/README.md) | Agent spec, storage, API keys, users and built-in login, named sandboxes, the session API and its event stream |
 | [2 — Worker and crash recovery](phases/phase-2/README.md) | Turns run by stateless workers; a crash loses nothing and orphans nothing |
 | [3 — Sandbox, harness and credentials](phases/phase-3/README.md) | Base image and E2B, Daytona and InstaBox adapters, Claude Code and Codex adapters, API keys and subscription logins bound at start through a model proxy |
-| [4 — CLI](phases/phase-4/README.md) | `login`, `logout`, `login claude` / `login codex`, `agent apply`, `agent list`, `chat`, `stop` |
+| [4 — CLI](phases/phase-4/README.md) | `login`, `logout`, `login claude` / `login codex`, `agent apply`, `agent list`, `sandbox apply`, `sandbox list`, `sandbox delete`, `chat`, `stop` |
 
 ## Not in v1
 
-Cut to keep v1 minimal (owner, t477u, t480u, t482u, t483u, t485u, t496u). Specs may name a cut as a non-goal; they do not design it.
+Cut to keep v1 minimal (owner, t477u, t480u, t482u, t483u, t485u, t496u, t497u–t499u). Specs may name a cut as a non-goal; they do not design it.
 
 - Modal and self-hosted sandbox providers. Harnesses other than Claude Code and Codex.
 - Files API, `files push` and `files pull`, mounted folders shared across sessions.
-- A shell into the machine, a machines API, port previews.
+- A shell into the sandbox, port previews. Stronger isolation between sessions that share a sandbox (separate filesystems or cgroups).
 - Extra CLI commands (`attach`, `logs`, `send`, `show`) and output formats for scripts.
 - Web, Slack, MCP-server and webhook surfaces. A minimal login and signup page is in v1, only for the CLI's browser handoff (P1.4); it is not a web product.
 - Skills, commands, subagents and hooks in the agent spec.

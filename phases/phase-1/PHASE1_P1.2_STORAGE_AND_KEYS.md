@@ -1,15 +1,15 @@
 # P1.2 Storage, orgs and API keys: Postgres holds all control-plane state
 
-Status: draft (architecture pass 2, 2026-12-02). Not reviewed. No D is BINDING. Gate Q5 open.
+Status: draft (architecture pass 3, 2026-12-02). Not reviewed. No D is BINDING. Gate Q5 open.
 Depends on: [P1.1](PHASE1_P1.1_AGENT_SPEC.md), [P1.4](PHASE1_P1.4_USERS_AND_AUTH.md); research [Brainbase and UAP](indexing/BRAINBASE_AND_UAP.md), [open-source alternatives](indexing/OPEN_SOURCE_ALTERNATIVES.md).
 
 ## Design explained
 
-One Postgres database holds everything the control plane knows: organizations, users, login sessions, CLI tokens, API keys, agents and their versions, chat sessions, messages, events and machines. There is no second store and no cache in v1. Every API server and worker is stateless and reads and writes this one database, so any process can pick up any session after a restart. [pass 1]
+One Postgres database holds everything the control plane knows: organizations, users, login sessions, CLI tokens, API keys, agents and their versions, sandboxes, chat sessions, messages and events. There is no second store and no cache in v1. Every API server and worker is stateless and reads and writes this one database, so any process can pick up any session after a restart. [pass 1]
 
 Secret values are the one exception. Postgres stores secret names only; the values sit in a secret manager (P3.3). API keys, passwords, login-session verifiers and CLI tokens are stored as hashes, so a database leak does not leak working credentials ([D3](#d3--api-keys-are-org-scoped-and-stored-only-as-hashes); P1.4). [pass 2]
 
-For example, when a developer applies a spec, the API checks their CLI token or an organization API key, finds the org, writes an agent row if the name is new, and writes a version row holding the canonical spec as JSONB beside the original YAML text. When they open a chat, the API writes a session row pointing at that version and a message row for the first message. Workers (P2.1) then add a machine row and event rows. [pass 1]
+For example, when a developer applies a spec, the API checks their CLI token or an organization API key, finds the org, writes an agent row if the name is new, and writes a version row holding the canonical spec as JSONB beside the original YAML text. When they open a chat, the API writes a session row pointing at that version and a message row for the first message. If the agent names a sandbox, the session points at that org-scoped sandbox row; otherwise the worker inserts an ephemeral sandbox row. The provider machine is created on first use (P2.1). [pass 3]
 
 ## Context and scope
 
@@ -38,10 +38,10 @@ Omnara stores each agent's whole event log in Postgres and treats it as the agen
 | API key | Hash, prefix for display, org, created and revoked times | Key shown once at creation; revoked keys fail at once; for machines (P1.4 D6) | Org |
 | Agent | Org and name | Stable handle for `agent list` | Org |
 | Agent version | Version id (hash), number, canonical spec as JSONB, original YAML text | Immutable once written | Agent |
-| Session | Pinned version id, status, harness session id, current machine | One chat with one agent | Agent version |
+| Sandbox | Org-scoped public id, provider, size, image, timeout, provider instance id, state, named or ephemeral | Listed and deleted through the API; the provider machine is created on first use (P1.3 D7, P2.1 D4) | Org |
+| Session | Pinned version id, status, harness session id, sandbox id | One chat with one agent, on one sandbox | Agent version, Sandbox |
 | Message | Session, author (user or agent), text, processing state | User messages double as the work queue (P2.1) | Session |
 | Event | Session, sequence number, kind, normalized payload, raw harness line | Append-only; ordered per session | Session, message |
-| Machine | Our id, provider, provider sandbox id, base-image tag, state | Written before the sandbox exists (P2.1 D4) | Session |
 
 ## Decisions and rationale
 
@@ -65,6 +65,10 @@ Each event gets the next sequence number in its session. Nothing updates or dele
 
 Self-serve signup creates the user and the organization (P1.4 D2). That reverses pass 1, which kept signup out of v1. An operator can still create or repair an organization, issue an organization API key, clear a lockout, or set a new password hash, because v1 has no email-based password reset. [pass 2]
 
+### D6 — A sandbox is a first-class, org-scoped row
+
+A small sandboxes table holds each machine the org can reuse. A named sandbox has a public id unique in the org (Q23), plus provider, CPU, memory, optional image and idle timeout. Those fields are set when the record is created and do not change afterwards, so two agents cannot disagree about the shape of the same machine. The provider instance id is empty until first use. An ephemeral sandbox is the same kind of row, created for one session when the agent did not name an id, and is not listed as a reusable sandbox. The pass-1 "machine" row is this sandbox row: it is still written before the provider create (P2.1 D4), and it is what the reconciler matches. [pass 3]
+
 ## Invariants
 
 - **L1 —** No secret value, plain password, raw login-session or CLI-token value, or plain API key is ever written to Postgres or to an event. [pass 2]
@@ -82,3 +86,4 @@ Self-serve signup creates the user and the organization (P1.4 D2). That reverses
 |------|------|--------|-----|--------|----------|-----------|
 | 1 | 2026-12-01 | draft | G1–G2, D1–D5, L1–L2, Q5 | First pass | D1: Redis for queue and fan-out, a second store to run and back up. D3: plain keys in the database, a leak gives working keys. D5: self-serve signup, out of v1 scope | owner, t472u (Postgres entities, secrets outside Postgres); D2–D5 proposed by designer, not reviewed |
 | 2 | 2026-12-02 | draft | D3, D5, G2, L1, entity table | Amendment: users, login sessions and CLI tokens live in Postgres as hashes; signup creates the org (P1.4); operator path is an escape hatch. Self-serve signup is no longer rejected | Keeping v1 as API keys only, which the owner reversed (t496u) | owner, t496u (built-in login, no IdP); D5 rewrite proposed by designer, not reviewed |
+| 3 | 2026-12-02 | draft | D6, entity table | Amendment: a sandboxes table is the first-class, org-scoped machine; the old machine row is this row; sessions point at a sandbox | Putting provider and size only on the agent when a shared id is named | owner, t497u–t499u; designer, not reviewed |
