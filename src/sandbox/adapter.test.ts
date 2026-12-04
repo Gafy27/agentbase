@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { Config, imageName, shellAdapter, TAG, type Driver } from "./adapter.ts";
+import { Config, imageName, ProviderTimeoutError, shellAdapter, TAG, type Driver } from "./adapter.ts";
 import { parseRecipe } from "./provision.ts";
 
 const run = promisify(execFile);
@@ -69,4 +69,9 @@ test("config defaults come from the schema, and the image is the spec's own or t
 
 test("a provider with no build step has no ensureImage", () => {
   assert.equal(sandbox.ensureImage, undefined);
+});
+
+test("a provider call that does not answer in time fails, so a worker is never held by it", async () => {
+  const hung = shellAdapter({ ...local, resume: () => new Promise<void>(() => {}) }, recipe, Config.parse({ AGENTBASE_PROVIDER_CALL_SECONDS: "1" }));
+  await assert.rejects(hung.resume("x"), ProviderTimeoutError);
 });

@@ -1,13 +1,16 @@
 // What a turn needs from a sandbox provider (P3.1 D2) and from a harness (P3.2). The worker knows only these two
 // shapes, so a provider or harness is added by writing one adapter. Neither exists yet; tests use fakes.ts.
 
-import type { Harness, Provider, SandboxSpec } from "../agent-spec/index.ts";
+import type { Harness, Provider, SandboxRecord } from "../agent-spec/index.ts";
 import type { HarnessSpec } from "../harness/spec.ts";
 import type { BuildLock, BuildState } from "../sandbox/provision.ts";
 import type { EventKind } from "../storage/entities.ts";
 
 /** The provider no longer has the sandbox. The session cannot continue (D5). */
 export class SandboxGoneError extends Error {}
+
+/** A device's daemon did not answer a command in time. The turn fails and the session stays usable (P16.1 D5). */
+export class DeviceOfflineError extends Error {}
 
 export interface SandboxAdapter {
   /** The name of the base image sandboxes start from (P3.1 D1). The machine row records it. */
@@ -16,9 +19,9 @@ export interface SandboxAdapter {
    * Builds the base image on this connection's account when `spec` uses it and it is missing, or waits for another worker's
    * build (P6.1). Absent for a provider with no build step. Throws ImageBuildError.
    */
-  readonly ensureImage?: (spec: Pick<SandboxSpec, "image">, lock: BuildLock, progress: (state: BuildState) => Promise<void> | void) => Promise<void>;
+  readonly ensureImage?: (spec: Pick<SandboxRecord, "image">, lock: BuildLock, progress: (state: BuildState) => Promise<void> | void) => Promise<void>;
   /** Creates a sandbox carrying `tag` (the machine row id) as a provider tag (P3.1 L1). Returns the provider's id. */
-  create(spec: Pick<SandboxSpec, "cpu" | "memory_gib" | "image">, tag: string): Promise<string>;
+  create(spec: Pick<SandboxRecord, "cpu" | "memory_gib" | "image">, tag: string): Promise<string>;
   /** Every sandbox the service created at this provider, with its tag. */
   list(): Promise<{ id: string; tag: string }[]>;
   /** Starts `command` detached, output redirected to a log file named by `key`. */

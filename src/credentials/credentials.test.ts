@@ -4,19 +4,17 @@ import { CredentialRef, NoCredentialError, loadCredential, payerFor, scrub, type
 
 const api = (provider: "anthropic" | "openai") => CredentialRef.parse({ kind: "api_key", provider, path: `org/${provider}` });
 
-test("the sender's subscription pays when it is live and the operator allows it, even when the org has a key (P9.1 D3)", () => {
-  assert.equal(payerFor({ subscription: true, allowed: true, api_key: true }), "subscription");
+test("the sender's live subscription pays, even when the org has a key (P9.1 D3)", () => {
+  assert.equal(payerFor({ subscription: true, api_key: true }), "subscription");
+  assert.equal(payerFor({ subscription: true, api_key: false }), "subscription");
 });
 
-test("without a usable subscription, the org's key pays (P9.1 D3)", () => {
-  assert.equal(payerFor({ subscription: false, allowed: true, api_key: true }), "api_key");
-  assert.equal(payerFor({ subscription: true, allowed: false, api_key: true }), "api_key", "a subscription the operator has not enabled is skipped");
-  assert.equal(payerFor({ subscription: false, allowed: false, api_key: true }), "api_key", "a turn with no person still has the org's key");
+test("without a subscription, the org's key pays (P9.1 D3)", () => {
+  assert.equal(payerFor({ subscription: false, api_key: true }), "api_key");
 });
 
 test("with neither, nothing pays and the turn fails before a sandbox exists (P9.1 D3)", () => {
-  assert.equal(payerFor({ subscription: false, allowed: true, api_key: false }), null);
-  assert.equal(payerFor({ subscription: true, allowed: false, api_key: false }), null);
+  assert.equal(payerFor({ subscription: false, api_key: false }), null);
 });
 
 test("a credential reference must name a kind, a provider and a path (D1, D2)", () => {

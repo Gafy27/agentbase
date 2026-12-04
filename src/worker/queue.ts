@@ -1,22 +1,17 @@
 // The message queue (P2.1 D1): claim, renew and end a turn. All of it is SQL on the messages row.
 
 import { z } from "zod";
-import { ConnectionName, PROVIDERS, SandboxId, type SandboxSpec } from "../agent-spec/index.ts";
+import { Connectors, HARNESSES, PROVIDERS } from "../agent-spec/index.ts";
 import { HarnessSpec } from "../harness/spec.ts";
 import { MachineState } from "../storage/entities.ts";
 import { many, type Db } from "../storage/store.ts";
 
-// The part of a stored agent version a turn reads. Checked against the spec's own SandboxSpec.
-const Spec = HarnessSpec.extend({
-  sandbox: z.object({
-    provider: z.enum(PROVIDERS),
-    cpu: z.number().nullable(),
-    memory_gib: z.number().nullable(),
-    timeout_minutes: z.number().int(),
-    image: z.string().nullable(),
-    connection: ConnectionName.nullable().default(null), // a version without one keeps its canonical form (canonical.ts)
-    id: SandboxId.nullable().default(null),
-  }) satisfies z.ZodType<SandboxSpec>,
+// The part of an automation's stored version a turn reads (P14.1 D7). Its model and sandbox are the session's, and its sandbox block
+// is refused at apply, so none is read here. Absent instructions, permissions or connectors take their defaults (session/defaults.ts).
+const Profile = z.object({
+  instructions: HarnessSpec.shape.instructions.optional(),
+  permissions: HarnessSpec.shape.permissions.optional(),
+  connectors: Connectors.optional(), // P12.1 D13, P14.1 D5: a list narrows the connectors a turn wires in
 });
 
 /** A machine row as a turn reads it (P2.1 D4, P5.1 D1): its instance and the size it was created with. */
@@ -32,18 +27,26 @@ export const MachineRow = z.object({
   org_id: z.uuid(),
 });
 
-/** A claimed message with what the runner needs: its session, agent spec and machine. */
+/** A claimed message with what the runner needs: its session, its model and sandbox, and its automation if it has one. */
 export const Turn = z.object({
   id: z.uuid(),
   text: z.string(),
   process_id: z.string().nullable(),
   log_path: z.string().nullable(),
+  /** Claims so far, this one included. */
+  attempts: z.number().int().positive(),
   session_id: z.uuid(),
   org_id: z.uuid(),
   harness_session_id: z.string().nullable(),
   user_id: z.uuid().nullable(),
   machine_id: z.uuid().nullable(),
-  spec: Spec,
+  /** P5.1 D1: the session is on a named sandbox, which other sessions may share. Org connections only (P14.1 D5). */
+  shared: z.boolean(),
+  provider: z.enum(PROVIDERS).nullable(),
+  connection: z.string().nullable(),
+  model: z.string(),
+  harness: z.enum(HARNESSES),
+  profile: Profile.nullable(),
 });
 export type Turn = z.infer<typeof Turn>;
 export type MachineRow = z.infer<typeof MachineRow>;
@@ -55,16 +58,17 @@ export type MachineRow = z.infer<typeof MachineRow>;
 export async function claimTurn(db: Db, worker: string, leaseMs: number): Promise<Turn | null> {
   const [turn] = await many(db, Turn,
     `WITH c AS (
-       UPDATE messages SET state = 'running', lease_owner = $1, lease_expires_at = now() + $2::int * interval '1 millisecond'
+       UPDATE messages SET state = 'running', attempts = attempts + 1, lease_owner = $1, lease_expires_at = now() + $2::int * interval '1 millisecond'
        WHERE id = (
          SELECT id FROM messages
          WHERE state = 'pending' OR (state = 'running' AND lease_expires_at < now())
          ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
        RETURNING *)
-     SELECT c.id, c.text, c.process_id, c.log_path, s.id AS session_id, s.org_id, s.harness_session_id, s.user_id,
-            mc.id AS machine_id, v.canonical AS spec
+     SELECT c.id, c.text, c.process_id, c.log_path, c.attempts, s.id AS session_id, s.org_id, s.harness_session_id, s.user_id,
+            s.machine_id, mc.name IS NOT NULL AS shared, s.provider, s.connection, mo.id AS model, mo.harness, v.canonical AS profile
      FROM c JOIN sessions s ON s.id = c.session_id
-            JOIN agent_versions v ON v.id = s.agent_version_id
+            JOIN models mo ON mo.id = s.model
+            LEFT JOIN agent_versions v ON v.id = s.agent_version_id
             LEFT JOIN machines mc ON mc.id = s.machine_id`,
     [worker, leaseMs]);
   return turn ?? null;

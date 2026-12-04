@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { parseAgentSpec, type SpecIssue } from "./schema.ts";
+import { parseAgentSpec, parseSandboxRecord, type SpecIssue } from "./schema.ts";
 
 const EXAMPLE = readFileSync(new URL("./examples/support-triage.agent.yaml", import.meta.url), "utf8");
 
@@ -23,28 +23,37 @@ function expectIssue(issues: SpecIssue[], path: string, pattern: RegExp): void {
   );
 }
 
-function sandboxBlock(lines: string): string {
-  return withEdit("sandbox:\n  provider: e2b\n  cpu: 2\n  memory_gib: 4\n", `sandbox:\n${lines}\n`);
+/** A sandbox record's fields, as the API receives them (P5.1 D1). */
+function recordIssues(fields: Record<string, unknown>): SpecIssue[] {
+  const result = parseSandboxRecord(fields);
+  assert.equal(result.ok, false, "expected the record to be rejected");
+  return result.ok ? [] : result.issues;
 }
 
-test("the example spec parses and gets its defaults filled in", () => {
+function recordOf(fields: Record<string, unknown>) {
+  const result = parseSandboxRecord(fields);
+  assert.equal(result.ok, true, JSON.stringify(result.ok ? null : result.issues));
+  return result.ok ? result.sandbox : null!;
+}
+
+test("the example automation parses; it names no sandbox and gets its defaults filled in", () => {
   const result = parseAgentSpec(EXAMPLE);
   assert.equal(result.ok, true, JSON.stringify(result.ok ? null : result.issues));
   if (!result.ok) return;
   const spec = result.spec;
   assert.equal(spec.agent.name, "support-triage");
   assert.deepEqual(spec.run, { harness: "claude-code", model: { id: "claude-sonnet-5-5" } });
-  assert.deepEqual(spec.sandbox, { provider: "e2b", cpu: 2, memory_gib: 4, timeout_minutes: 10, image: null, connection: null, id: null });
+  assert.equal("sandbox" in spec, false);
   assert.equal(spec.mcp_servers[0]!.url, "https://mcp.linear.app/mcp");
   assert.deepEqual(spec.mcp_servers[0]!.headers, { Authorization: "Bearer ${LINEAR_TOKEN}" });
   assert.deepEqual(spec.secrets, [
     { name: "LINEAR_TOKEN", description: "Linear API key for the triage bot", used_by: ["mcp_servers/linear"] },
   ]);
-  assert.deepEqual(spec.permissions.allow, [
+  assert.deepEqual(spec.permissions?.allow, [
     { tool: "read", match: null },
     { tool: "grep", match: null },
   ]);
-  assert.equal(spec.permissions.deny.length, 2);
+  assert.equal(spec.permissions?.deny.length, 2);
   assert.deepEqual(spec.env, { TRIAGE_QUEUE: "support" });
 });
 
@@ -53,65 +62,80 @@ test("an unknown top-level field is rejected by name", () => {
 });
 
 test("every error is reported in one pass", () => {
-  const text = `uap: 1\n${withEdit("harness: claude-code", "harness: cursor").replace("provider: e2b", "provider: modal")}`;
+  const text = `uap: 1\n${withEdit("harness: claude-code", "harness: cursor")}`;
   const issues = issuesOf(text);
   expectIssue(issues, "uap", /unknown field/);
   expectIssue(issues, "run.harness", /must be one of claude-code, codex/);
-  expectIssue(issues, "sandbox.provider", /must be one of e2b, daytona, instabox, freestyle/);
-  assert.ok(issues.length >= 3, JSON.stringify(issues));
+  assert.ok(issues.length >= 2, JSON.stringify(issues));
 });
 
 test("codex is accepted as a harness", () => {
   assert.equal(parseAgentSpec(withEdit("harness: claude-code", "harness: codex")).ok, true);
 });
 
-test("E2B sizes must be one of the prebuilt pairs, set together", () => {
-  expectIssue(issuesOf(sandboxBlock("    provider: e2b\n    cpu: 3\n    memory_gib: 4")), "sandbox", /3 vCPU with 4 GiB is not an allowed size/);
-  expectIssue(issuesOf(sandboxBlock("    provider: e2b\n    cpu: 2")), "sandbox", /must be set together/);
-  assert.equal(parseAgentSpec(sandboxBlock("    provider: e2b\n    cpu: 4\n    memory_gib: 8")).ok, true);
+test("an automation names no sandbox: a sandbox block is refused (P14.1 D7)", () => {
+  const text = `${EXAMPLE}\nsandbox:\n  provider: e2b\n`;
+  expectIssue(issuesOf(text), "sandbox", /unknown field/);
 });
 
-test("E2B without a size uses the base image size (null in the spec)", () => {
-  const result = parseAgentSpec(sandboxBlock("    provider: e2b"));
-  assert.equal(result.ok && result.spec.sandbox.cpu, null);
-  assert.equal(result.ok && result.spec.sandbox.memory_gib, null);
+test("the model decides the harness: a harness needs a model, and a model may go alone", () => {
+  expectIssue(issuesOf(withEdit("  model:\n    id: claude-sonnet-5-5\n", "")), "run.model", /is required with run.harness/);
+  const alone = parseAgentSpec(withEdit("  harness: claude-code\n", ""));
+  assert.deepEqual(alone.ok && alone.spec.run, { model: { id: "claude-sonnet-5-5" } });
+});
+
+test("instructions and run may be left out; the defaults apply (P14.1 D2)", () => {
+  const bare = parseAgentSpec(EXAMPLE.replace(/instructions:\n[\s\S]*?\n\nmcp_servers:/, "mcp_servers:").replace(/run:\n[\s\S]*?\n\n/, ""));
+  assert.ok(bare.ok, JSON.stringify(bare.ok ? null : bare.issues));
+  assert.deepEqual(bare.ok && [bare.spec.instructions, bare.spec.run], [[], undefined]);
+});
+
+test("GitHub access accepts only read or write (user rules)", () => {
+  expectIssue(issuesOf(`${EXAMPLE}\nconnectors:\n  github:\n    repositories: "*"\n    access: admin\n`), "connectors.github.access", /read|write/);
+});
+
+test("E2B sizes must be one of the prebuilt pairs, set together", () => {
+  expectIssue(recordIssues({ provider: "e2b", cpu: 3, memory_gib: 4 }), "sandbox", /3 vCPU with 4 GiB is not an allowed size/);
+  expectIssue(recordIssues({ provider: "e2b", cpu: 2 }), "sandbox", /must be set together/);
+  assert.equal(recordOf({ provider: "e2b", cpu: 4, memory_gib: 8 }).cpu, 4);
+});
+
+test("E2B without a size uses the base image size (null in the record)", () => {
+  const sandbox = recordOf({ provider: "e2b" });
+  assert.deepEqual([sandbox.cpu, sandbox.memory_gib], [null, null]);
 });
 
 test("Daytona ranges are enforced and default to 1 vCPU and 1 GiB", () => {
-  expectIssue(issuesOf(sandboxBlock("    provider: daytona\n    cpu: 5\n    memory_gib: 2")), "sandbox.cpu", /between 1 and 4/);
-  expectIssue(issuesOf(sandboxBlock("    provider: daytona\n    cpu: 2\n    memory_gib: 9")), "sandbox.memory_gib", /between 1 and 8/);
-  const result = parseAgentSpec(sandboxBlock("    provider: daytona"));
-  assert.ok(result.ok);
-  assert.deepEqual([result.ok && result.spec.sandbox.cpu, result.ok && result.spec.sandbox.memory_gib], [1, 1]);
+  expectIssue(recordIssues({ provider: "daytona", cpu: 5, memory_gib: 2 }), "sandbox.cpu", /between 1 and 4/);
+  expectIssue(recordIssues({ provider: "daytona", cpu: 2, memory_gib: 9 }), "sandbox.memory_gib", /between 1 and 8/);
+  const sandbox = recordOf({ provider: "daytona" });
+  assert.deepEqual([sandbox.cpu, sandbox.memory_gib], [1, 1]);
 });
 
 test("Freestyle ranges are enforced; unset means the snapshot's size", () => {
-  expectIssue(issuesOf(sandboxBlock("    provider: freestyle\n    cpu: 33\n    memory_gib: 2")), "sandbox.cpu", /between 1 and 32/);
-  expectIssue(issuesOf(sandboxBlock("    provider: freestyle\n    cpu: 2\n    memory_gib: 65")), "sandbox.memory_gib", /between 1 and 64/);
-  const result = parseAgentSpec(sandboxBlock("    provider: freestyle\n    cpu: 3\n    memory_gib: 6"));
-  assert.deepEqual(result.ok && [result.spec.sandbox.cpu, result.spec.sandbox.memory_gib], [3, 6]);
-  const unset = parseAgentSpec(sandboxBlock("    provider: freestyle"));
-  assert.deepEqual(unset.ok && [unset.spec.sandbox.cpu, unset.spec.sandbox.memory_gib], [null, null]);
+  expectIssue(recordIssues({ provider: "freestyle", cpu: 33, memory_gib: 2 }), "sandbox.cpu", /between 1 and 32/);
+  expectIssue(recordIssues({ provider: "freestyle", cpu: 2, memory_gib: 65 }), "sandbox.memory_gib", /between 1 and 64/);
+  const sized = recordOf({ provider: "freestyle", cpu: 3, memory_gib: 6 });
+  assert.deepEqual([sized.cpu, sized.memory_gib], [3, 6]);
+  const unset = recordOf({ provider: "freestyle" });
+  assert.deepEqual([unset.cpu, unset.memory_gib], [null, null]);
 });
 
 test("InstaBox defaults to 4 vCPU and 8 GiB, and its timeout must be 5 to 30 minutes", () => {
-  const result = parseAgentSpec(sandboxBlock("    provider: instabox"));
-  assert.ok(result.ok);
-  assert.deepEqual(result.ok && [result.spec.sandbox.cpu, result.spec.sandbox.memory_gib], [4, 8]);
-  expectIssue(issuesOf(sandboxBlock("    provider: instabox\n    timeout_minutes: 4")), "sandbox.timeout_minutes", /between 5 and 30/);
-  assert.equal(parseAgentSpec(sandboxBlock("    provider: instabox\n    timeout_minutes: 30")).ok, true);
+  const sandbox = recordOf({ provider: "instabox" });
+  assert.deepEqual([sandbox.cpu, sandbox.memory_gib], [4, 8]);
+  expectIssue(recordIssues({ provider: "instabox", timeout_minutes: 4 }), "sandbox.timeout_minutes", /between 5 and 30/);
+  assert.equal(recordOf({ provider: "instabox", timeout_minutes: 30 }).timeout_minutes, 30);
 });
 
 test("the idle timeout defaults to 10 minutes and must be a whole number", () => {
-  const defaulted = parseAgentSpec(sandboxBlock("    provider: daytona"));
-  assert.ok(defaulted.ok && defaulted.spec.sandbox.timeout_minutes === 10);
-  expectIssue(issuesOf(sandboxBlock("    provider: daytona\n    timeout_minutes: 2.5")), "sandbox.timeout_minutes", /whole number/);
+  assert.equal(recordOf({ provider: "daytona" }).timeout_minutes, 10);
+  expectIssue(recordIssues({ provider: "daytona", timeout_minutes: 2.5 }), "sandbox.timeout_minutes", /whole number/);
 });
 
 test("provider is required, and an image is accepted with one", () => {
-  expectIssue(issuesOf(sandboxBlock("    cpu: 2\n    memory_gib: 4")), "sandbox.provider", /is required/);
-  const withImage = parseAgentSpec(sandboxBlock("    provider: e2b\n    image: agentbase-base:v3"));
-  assert.ok(withImage.ok && withImage.spec.sandbox.image === "agentbase-base:v3");
+  expectIssue(recordIssues({ cpu: 2, memory_gib: 4 }), "sandbox.provider", /is required/);
+  assert.equal(recordOf({ provider: "e2b", image: "agentbase-base:v3" }).image, "agentbase-base:v3");
 });
 
 test("a real-looking credential is rejected, and the value is not echoed", () => {
@@ -165,11 +189,9 @@ test("a duplicate permission rule is rejected", () => {
   expectIssue(issuesOf(withEdit("    - tool: grep", "    - tool: read")), "permissions.allow[1]", /duplicate rule/);
 });
 
-test("instructions need at least one block with text", () => {
+test("an instruction block must have text", () => {
   const blankText = EXAMPLE.replace(/text: \|\n[\s\S]*?\n\nmcp_servers:/, 'text: "   "\n\nmcp_servers:');
   expectIssue(issuesOf(blankText), "instructions[0].content.text", /must not be blank|must not be empty/);
-  const noBlocks = EXAMPLE.replace(/instructions:\n[\s\S]*?\n\nmcp_servers:/, "instructions: []\n\nmcp_servers:");
-  expectIssue(issuesOf(noBlocks), "instructions", /at least one block/);
 });
 
 test("an empty file and a non-mapping file are rejected", () => {
@@ -177,9 +199,9 @@ test("an empty file and a non-mapping file are rejected", () => {
   expectIssue(issuesOf("- just\n- a list\n"), "(root)", /must be a mapping/);
 });
 
-test("required sections are reported when missing", () => {
-  const withoutRun = withEdit("run:\n  harness: claude-code\n  model:\n    id: claude-sonnet-5-5\n\n", "");
-  expectIssue(issuesOf(withoutRun), "run", /is required/);
+test("the agent section is the one required section", () => {
+  const withoutAgent = withEdit("agent:\n  name: support-triage\n  description: Triages inbound support tickets in Linear.\n", "");
+  expectIssue(issuesOf(withoutAgent), "agent", /is required/);
 });
 
 test("a non-string value where text is expected is rejected", () => {
@@ -188,4 +210,9 @@ test("a non-string value where text is expected is rejected", () => {
 
 test("agent names must be slugs", () => {
   expectIssue(issuesOf(withEdit("name: support-triage", "name: Support Triage")), "agent.name", /lowercase letters/);
+});
+
+test("a device sandbox has the computer's own size and image, so a size or image is refused (P16.1 D1)", () => {
+  assert.deepEqual(recordOf({ provider: "device" }), { provider: "device", cpu: null, memory_gib: null, timeout_minutes: 10, image: null, connection: null });
+  assert.equal(recordIssues({ provider: "device", cpu: 2, memory_gib: 4, image: "img" }).length, 3);
 });

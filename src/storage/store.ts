@@ -6,11 +6,11 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { canonicalJson } from "../agent-spec/canonical.ts";
 import { DuplicateVersionError, type AgentStore, type VersionRecord } from "../agent-spec/apply.ts";
-import { PROVIDERS, type SandboxRecord } from "../agent-spec/schema.ts";
+import { HARNESSES, PROVIDERS, type Provider, type SandboxRecord } from "../agent-spec/schema.ts";
 import { ModelProvider, ProxiedProvider } from "../credentials/credentials.ts";
 import {
-  AgentSummary, ApiKey, AuditView, DEFAULT_KEY_DAYS, Email, Event, EventInput, InviteView, KeyDays, KeyView, MemberView, Message, MessageText,
-  ModelKeyView, newPlaceholder, newSecret, Org, ProviderConnection, Role, Sandbox, Session, timestamp,
+  AgentSummary, ApiKey, AuditView, ConnectionAccess, ConnectorName, DEFAULT_KEY_DAYS, Email, Event, EventInput, InviteView, KeyDays, KeyView, MemberView,
+  Message, MessageText, ModelKeyView, ModelView, newPlaceholder, newSecret, Org, ProviderConnection, Role, Sandbox, Session, SessionListing, timestamp, ToolConnectionView,
 } from "./entities.ts";
 
 export interface Db {
@@ -139,42 +139,51 @@ export async function payers(db: Db, org: string, userId: string | null, provide
     [org, userId, provider]);
 }
 
-// --- The model proxy's placeholders and usage rows (P10.1 D3, D8, D10) ---
+// --- Placeholders (P10.1 D3, D8; P12.1 D3, D8) and what a placeholder's turn may use ---
 
-/** Returns the placeholder for one running message. This is the only time it exists in the clear: the database keeps its hash. */
-export async function mintPlaceholder(db: Db, messageId: string, userId: string | null, provider: ProxiedProvider): Promise<string> {
+/**
+ * Returns the placeholder for one running message on one connector. This is the only time it exists in the clear: the database
+ * keeps its hash. A tool's placeholder names its connection and the scope its token is minted with (D6); the model's names neither.
+ */
+export async function mintPlaceholder(db: Db, messageId: string, userId: string | null, connector: string,
+  connection: string | null = null, scope: unknown = null): Promise<string> {
   const placeholder = newPlaceholder();
-  await db.query("INSERT INTO model_tokens (token_hash, message_id, user_id, provider) VALUES ($1, $2, $3, $4)", [hashSecret(placeholder), messageId, userId, provider]);
+  await db.query("INSERT INTO model_tokens (token_hash, message_id, user_id, connector, connection_id, scope) VALUES ($1, $2, $3, $4, $5, $6::jsonb)",
+    [hashSecret(placeholder), messageId, userId, connector, connection, scope && JSON.stringify(scope)]);
   return placeholder;
 }
 
-/** What a placeholder's turn could be paid with: the sender's live subscription and the org's key, each sealed (P9.1 D3). */
-export const ModelCaller = z.object({
-  message_id: z.uuid(), org_id: z.uuid(), user_id: z.uuid().nullable(), provider: ProxiedProvider,
+/**
+ * What a placeholder's turn may use: the model's credentials (the sender's subscription and the org's key, P9.1 D3), or a tool
+ * connection and the scope its token is minted with. Every field is read on every request (L2, L6), so a finished turn, a stop,
+ * a removed member, or a removed connection takes effect on the next request.
+ */
+export const Caller = z.object({
+  message_id: z.uuid(), org_id: z.uuid(), user_id: z.uuid().nullable(), connector: ConnectorName,
+  connection_id: z.uuid().nullable(), connection_sealed: Sealed.nullable(), details: z.unknown(), scope: z.unknown(),
   subscription: Sealed.nullable(), api_key: Sealed.nullable(),
 });
-export type ModelCaller = z.infer<typeof ModelCaller>;
+export type Caller = z.infer<typeof Caller>;
 
-/**
- * The credentials a placeholder's turn could use, while its message and its session are running (L2, L6): the rows are read on
- * every request, so a finished turn, a stop, a removed member, or a replaced or expired key takes effect on the next one.
- * Null for an unknown placeholder or one whose turn is over.
- */
-export async function modelCaller(db: Db, placeholder: string): Promise<ModelCaller | null> {
-  const [row] = await many(db, ModelCaller,
-    `SELECT t.message_id, s.org_id, t.user_id, t.provider, sub.sealed AS subscription, mk.sealed AS api_key
+/** Null for an unknown placeholder, or one whose turn is over. A connection that is broken or whose member was removed reads as null too. */
+export async function placeholderCaller(db: Db, placeholder: string): Promise<Caller | null> {
+  const [row] = await many(db, Caller,
+    `SELECT t.message_id, s.org_id, t.user_id, t.connector, t.connection_id, c.sealed AS connection_sealed, c.details, t.scope,
+            sub.sealed AS subscription, mk.sealed AS api_key
      FROM model_tokens t
        JOIN messages m ON m.id = t.message_id AND m.state = 'running'
        JOIN sessions s ON s.id = m.session_id AND s.status = 'running'
-       LEFT JOIN subscriptions sub ON sub.user_id = t.user_id AND sub.provider = t.provider AND sub.expires_at > now()
+       LEFT JOIN connections c ON c.id = t.connection_id AND c.broken IS NULL
+         AND (c.user_id IS NULL OR (c.user_id = t.user_id AND EXISTS (SELECT 1 FROM memberships ms WHERE ms.user_id = c.user_id AND ms.org_id = s.org_id AND ms.status = 'active')))
+       LEFT JOIN subscriptions sub ON sub.user_id = t.user_id AND sub.provider = t.connector AND sub.expires_at > now()
          AND EXISTS (SELECT 1 FROM memberships ms WHERE ms.user_id = t.user_id AND ms.org_id = s.org_id AND ms.status = 'active')
-       LEFT JOIN model_keys mk ON mk.org_id = s.org_id AND mk.provider = t.provider
+       LEFT JOIN model_keys mk ON mk.org_id = s.org_id AND mk.provider = t.connector
      WHERE t.token_hash = $1`, [hashSecret(placeholder)]);
   return row ?? null;
 }
 
 export const ModelUsage = z.object({
-  message_id: z.uuid(), provider: ProxiedProvider, route: z.string(), status: z.number().int(),
+  message_id: z.uuid(), provider: ConnectorName, route: z.string(), status: z.number().int(),
   ttfb_ms: z.number().int().nullable(), total_ms: z.number().int(), bytes_in: z.number().int(), bytes_out: z.number().int(),
 });
 export type ModelUsage = z.infer<typeof ModelUsage>;
@@ -184,6 +193,70 @@ export async function recordModelUsage(db: Db, u: ModelUsage): Promise<void> {
     "INSERT INTO model_usage (message_id, provider, route, status, ttfb_ms, total_ms, bytes_in, bytes_out) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     [u.message_id, u.provider, u.route, u.status, u.ttfb_ms, u.total_ms, u.bytes_in, u.bytes_out]);
 }
+
+// --- Tool connections (P12.1 D4, D5, D9, D11). A connection is one person's (user_id set) or the org's (user_id null). The caller
+// seals a key before it gets here; no token is ever stored.
+
+export const ConnectorUsage = z.object({
+  message_id: z.uuid(), connector: ConnectorName, operation: z.string(), resource: z.string().nullable(), status: z.number().int(),
+  ttfb_ms: z.number().int().nullable(), total_ms: z.number().int(), bytes_in: z.number().int(), bytes_out: z.number().int(),
+});
+export type ConnectorUsage = z.infer<typeof ConnectorUsage>;
+
+export async function recordConnectorUsage(db: Db, u: ConnectorUsage): Promise<void> {
+  await db.query(
+    "INSERT INTO connector_usage (message_id, connector, operation, resource, status, ttfb_ms, total_ms, bytes_in, bytes_out) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    [u.message_id, u.connector, u.operation, u.resource, u.status, u.ttfb_ms, u.total_ms, u.bytes_in, u.bytes_out]);
+}
+
+
+const CONNECTION_VIEW = `SELECT id, connector, CASE WHEN user_id IS NULL THEN 'org' ELSE 'personal' END AS scope, account, access,
+  coalesce(jsonb_array_length(details -> 'repositories'), 0)::int AS repository_count, details ->> 'host' AS host, broken, created_at FROM connections`;
+
+/** The person's own connections and the org's. Another person's personal connection is never listed (D4). */
+export const listToolConnections = (db: Db, org: string, user: string | null) =>
+  many(db, ToolConnectionView, `${CONNECTION_VIEW} WHERE org_id = $1 AND (user_id IS NULL OR user_id = $2::uuid) ORDER BY connector, scope, account`, [org, user]);
+
+/** Who owns a connection (null for the org) and its connector. A connection the org does not have is not found. */
+export const toolConnectionOwner = (db: Db, org: string, id: string) =>
+  one(db, z.object({ user_id: z.uuid().nullable(), connector: ConnectorName }), "SELECT user_id, connector FROM connections WHERE id = $1 AND org_id = $2", [id, org]);
+
+/** Adds a connection, or replaces the one with the same owner, connector and account. Returns its id. */
+export async function saveToolConnection(db: Db, org: string, owner: string | null, c: {
+  connector: string; account: string; sealed?: Buffer; details?: unknown; access?: ConnectionAccess;
+}): Promise<string> {
+  const values = [org, owner, c.connector, c.account, c.sealed ?? null, c.details === undefined ? null : JSON.stringify(c.details), c.access ?? "read"];
+  const [updated] = await many(db, z.object({ id: z.uuid() }),
+    `UPDATE connections SET sealed = $5, details = $6::jsonb, access = $7, broken = NULL
+     WHERE org_id = $1 AND user_id IS NOT DISTINCT FROM $2::uuid AND connector = $3 AND account = $4 RETURNING id`, values);
+  if (updated) return updated.id;
+  const [added] = await many(db, z.object({ id: z.uuid() }),
+    "INSERT INTO connections (org_id, user_id, connector, account, sealed, details, access) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7) RETURNING id", values);
+  return added!.id;
+}
+
+/** Removes a connection. A running turn's placeholder loses it, so its next request is refused (D11). */
+export async function removeToolConnection(db: Db, org: string, id: string): Promise<void> {
+  await db.query("UPDATE model_tokens SET connection_id = NULL WHERE connection_id = $1", [id]);
+  await one(db, z.object({ id: z.uuid() }), "DELETE FROM connections WHERE id = $1 AND org_id = $2 RETURNING id", [id, org]);
+}
+
+export const breakToolConnection = (db: Db, id: string, reason: string) =>
+  db.query("UPDATE connections SET broken = $2 WHERE id = $1", [id, reason]);
+
+/** A connection a turn may use (D4, D5, D9, L6): one connector's, not broken, and a person's only for that person in a sandbox that is not shared. */
+export const ToolConnection = z.object({
+  id: z.uuid(), user_id: z.uuid().nullable(), account: z.string(), sealed: Sealed.nullable(), details: z.unknown(), access: ConnectionAccess,
+});
+export type ToolConnection = z.infer<typeof ToolConnection>;
+
+/** The sender's own personal connection first, then the org's (D4). A removed member's personal connection is not listed. */
+export const usableToolConnections = (db: Db, org: string, user: string | null, connector: string, shared: boolean) =>
+  many(db, ToolConnection, `SELECT c.id, c.user_id, c.account, c.sealed, c.details, c.access FROM connections c
+    WHERE c.org_id = $1 AND c.connector = $2 AND c.broken IS NULL
+      AND (c.user_id IS NULL OR (NOT $4::boolean AND c.user_id = $3::uuid AND EXISTS (
+        SELECT 1 FROM memberships ms WHERE ms.user_id = c.user_id AND ms.org_id = c.org_id AND ms.status = 'active')))
+    ORDER BY c.user_id IS NULL, c.account`, [org, connector, user, shared]);
 
 // --- Sandbox provider connections (P8.1). The key is sealed by the caller; this file never sees it in clear. ---
 
@@ -223,7 +296,10 @@ export async function removeConnection(db: Db, org: string, provider: string, na
        AND NOT EXISTS (SELECT 1 FROM machines m WHERE m.org_id = c.org_id AND m.provider = c.provider AND m.connection = c.name
                        AND m.state IS DISTINCT FROM 'destroyed')
      RETURNING c.name`, [org, provider, name]);
-  if (gone) return;
+  if (gone) {
+    if (provider === "device") await db.query("DELETE FROM devices WHERE org_id = $1 AND name = $2", [org, name]); // P16.1 D2: its commands go with it
+    return;
+  }
   const [live] = await many(db, z.object({ n: z.number().int() }),
     `SELECT count(*)::int AS n FROM machines WHERE org_id = $1 AND provider = $2 AND connection = $3 AND state IS DISTINCT FROM 'destroyed'`,
     [org, provider, name]);
@@ -448,9 +524,9 @@ export function pgAgentStore(db: Db): AgentStore {
       return row.n;
     },
 
-    async findSandbox(org, id) {
-      const [row] = await many(db, Sandbox, `${SANDBOX_SELECT} AND m.name = $2`, [org, id]);
-      return row ?? null;
+    async modelHarness(id) {
+      const [row] = await many(db, z.object({ harness: z.enum(HARNESSES) }), "SELECT harness FROM models WHERE id = $1 AND enabled", [id]);
+      return row?.harness ?? null;
     },
 
     async insertVersion(r) {
@@ -517,6 +593,28 @@ export function listAgents(db: Db, org: string): Promise<AgentSummary[]> {
      FROM agent_versions v JOIN agents a ON a.id = v.agent_id WHERE a.org_id = $1 ORDER BY a.name, v.number DESC`, [org]);
 }
 
+/**
+ * P13.1 D5: the org's sessions the caller may see, newest activity first. Everyone sees their own and the org's sessions with no
+ * person; an owner or admin (`all`) sees every one. The title is the first message, and only the person who started the session
+ * gets it (P9.1 D5), so a teammate's prompts never reach this list.
+ */
+export function listSessions(db: Db, o: { org: string; user: string | null; all: boolean; mine: boolean; limit: number }): Promise<SessionListing[]> {
+  return many(db, SessionListing,
+    `SELECT s.id, a.name AS agent, s.status, s.created_at,
+       GREATEST(s.created_at, (SELECT max(e.created_at) FROM events e WHERE e.session_id = s.id)) AS last_activity,
+       COALESCE(s.user_id = $3::uuid, false) AS mine,
+       CASE WHEN s.user_id = $3::uuid THEN
+         (SELECT split_part(m.text, chr(10), 1) FROM messages m WHERE m.session_id = s.id AND m.author = 'user' ORDER BY m.created_at LIMIT 1)
+       END AS title
+     FROM sessions s LEFT JOIN agent_versions v ON v.id = s.agent_version_id LEFT JOIN agents a ON a.id = v.agent_id
+     WHERE s.org_id = $1
+       AND ($2::boolean OR s.user_id IS NULL OR s.user_id = $3::uuid)
+       AND (NOT $4::boolean OR s.user_id = $3::uuid)
+     ORDER BY last_activity DESC
+     LIMIT $5::int`,
+    [o.org, o.all, o.user, o.mine, o.limit]);
+}
+
 /** P1.3 D5, L2: a session that is not running or idle stays as it is. Stopping twice is not an error. */
 export async function stopSession(db: Db, org: string, id: string): Promise<Session> {
   const [stopped] = await many(db, Session,
@@ -532,30 +630,68 @@ async function announceMessage(db: Db, org: string, sessionId: string, message: 
   await appendEvent(db, org, sessionId, { kind: "session_status", payload: { status: "running" } });
 }
 
+/** A session's start, resolved by the caller: its automation's version, its model and where it runs (P14.1 D1, D3, D11). */
+export interface NewSession {
+  text: string; key?: string; user: string | null;
+  version: string | null; model: string; placement: Placement;
+}
+
+/** Where a session runs, as resolved when it was made: a named sandbox's machine, or a provider and its connection (P14.1 D3). */
+export interface Placement { machine_id: string | null; provider: Provider | null; connection: string | null }
+
 /**
- * Starts a running session on an agent's latest version (`agent`) or on one exact version (`version_id`), with its first
- * message. One statement, so a session never exists without its message. A repeated idempotency key returns the first session.
+ * Starts a running session with its first message. The session and the message are one statement, so a session never exists without
+ * its message. A repeated idempotency key returns the first session.
  */
-export async function createSession(
-  db: Db, org: string, target: { agent: string } | { version_id: string }, text: string, key?: string, user: string | null = null,
-): Promise<Session> {
+export async function createSession(db: Db, org: string, s: NewSession): Promise<Session> {
   const [created] = await many(db, Session.extend({ message_id: z.uuid() }),
-    `WITH v AS (
-       SELECT v.id FROM agent_versions v JOIN agents a ON a.id = v.agent_id
-       WHERE a.org_id = $1 AND (a.name = $2::text OR v.version_id = $3::text) ORDER BY v.number DESC LIMIT 1),
-     s AS (
-       INSERT INTO sessions (org_id, agent_version_id, status, idempotency_key, user_id)
-       SELECT $1, id, 'running', $4, $6::uuid FROM v ON CONFLICT (org_id, idempotency_key) DO NOTHING RETURNING *),
-     m AS (INSERT INTO messages (session_id, author, text, user_id) SELECT id, 'user', $5, $6::uuid FROM s RETURNING id)
+    `WITH s AS (
+       INSERT INTO sessions (org_id, agent_version_id, model, machine_id, provider, connection, status, idempotency_key, user_id)
+       VALUES ($1, $2::uuid, $3, $4::uuid, $5, $6, 'running', $7, $8::uuid) ON CONFLICT (org_id, idempotency_key) DO NOTHING RETURNING *),
+     m AS (INSERT INTO messages (session_id, author, text, user_id) SELECT id, 'user', $9, $8::uuid FROM s RETURNING id)
      SELECT s.*, m.id AS message_id FROM s, m`,
-    [org, "agent" in target ? target.agent : null, "version_id" in target ? target.version_id : null, key ?? null, MessageText.parse(text), user]);
-  if (!created) {
-    const [first] = await many(db, Session, "SELECT * FROM sessions WHERE org_id = $1 AND idempotency_key = $2", [org, key ?? null]);
-    if (first) return first;
-    throw new NotFoundError("agent not found");
+    [org, s.version, s.model, s.placement.machine_id, s.placement.provider, s.placement.connection, s.key ?? null, s.user, MessageText.parse(s.text)]);
+  if (created) {
+    await announceMessage(db, org, created.id, { id: created.message_id, text: s.text });
+    return created;
   }
-  await announceMessage(db, org, created.id, { id: created.message_id, text });
-  return created;
+  return one(db, Session, "SELECT * FROM sessions WHERE org_id = $1 AND idempotency_key = $2", [org, s.key ?? null]);
+}
+
+/** P14.1 D7: the latest version of an automation by name, with the model it names. */
+export async function automationVersion(db: Db, org: string, name: string): Promise<{ id: string; model: string | null }> {
+  const [row] = await many(db, z.object({ id: z.uuid(), model: z.string().nullable() }),
+    `SELECT v.id, v.canonical #>> '{run,model,id}' AS model FROM agent_versions v JOIN agents a ON a.id = v.agent_id
+     WHERE a.org_id = $1 AND a.name = $2 ORDER BY v.number DESC LIMIT 1`, [org, name]);
+  if (!row) throw new NotFoundError(`no automation named ${name}: agentbase automation list`);
+  return row;
+}
+
+/** P14.1 D11: the enabled models, the default first. */
+export const listModels = (db: Db) => many(db, ModelView,
+  `SELECT id, harness, label, is_default AS "default" FROM models WHERE enabled ORDER BY is_default DESC, id`, []);
+
+/** P14.1 D11: sets a session's model. The stored harness session id is cleared when the harness changes, so the new one starts fresh. */
+export async function setSessionModel(db: Db, org: string, id: string, model: string, clearHarnessSession: boolean): Promise<Session> {
+  return one(db, Session,
+    `UPDATE sessions SET model = $3, harness_session_id = CASE WHEN $4::boolean THEN NULL ELSE harness_session_id END
+     WHERE id = $2 AND org_id = $1 RETURNING *`, [org, id, model, clearHarnessSession]);
+}
+
+/** P14.1 D3: the org's default sandbox provider, or null. */
+export const defaultProvider = async (db: Db, org: string): Promise<Provider | null> =>
+  (await one(db, z.object({ provider: z.enum(PROVIDERS).nullable() }), "SELECT default_provider AS provider FROM orgs WHERE id = $1", [org])).provider;
+
+/** P14.1 D3: sets or clears (null) the org's default provider. A provider with no connection cannot be the default. */
+export async function setDefaultProvider(db: Db, org: string, actor: string, provider: Provider | null): Promise<void> {
+  if (provider !== null) {
+    const [{ n }] = await many(db, z.object({ n: z.number().int() }),
+      "SELECT count(*)::int AS n FROM sandbox_connections WHERE org_id = $1 AND provider = $2", [org, provider]);
+    if (!n) throw new ConflictError(`no ${provider} connection: run agentbase provider add ${provider}`);
+  }
+  const from = await defaultProvider(db, org);
+  await db.query("UPDATE orgs SET default_provider = $2 WHERE id = $1", [org, provider]);
+  await audit(db, org, actor, "org.default_provider", provider, { from });
 }
 
 /** P1.3 D4: only an idle session takes a message. A repeated idempotency key returns the first message. `user` is the sender (L2). */

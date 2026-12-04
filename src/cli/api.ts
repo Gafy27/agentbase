@@ -6,7 +6,7 @@ import { PROVIDERS } from "../agent-spec/schema.ts";
 import { MachineState, Message, Role, Session } from "../storage/entities.ts";
 import { CliError, settings } from "./config.ts";
 
-export const SessionRef = Session.pick({ id: true, status: true });
+export const SessionRef = Session.pick({ id: true, status: true, model: true });
 /** What the server returns after a subscription is connected. The token itself is never returned. */
 export const Subscription = z.object({ provider: z.string(), expires_at: z.string() });
 export const MessageRef = Message.pick({ id: true });

@@ -142,6 +142,7 @@ test("apply rejects tool rules on a codex agent (D4, B-11) and accepts them on c
   assert.deepEqual(harnessIssues(spec), []);
   assert.equal(harnessIssues({ ...spec, run: { ...spec.run, harness: "codex" } }).length, 1);
   const store = new MemoryAgentStore();
+  store.models.set("claude-sonnet-5-5", "claude-code");
   const result = await applyAgentSpec(store, "org", EXAMPLE.replace("claude-code", "codex"));
   assert.ok(!result.ok && result.errors[0]!.path === "permissions");
   assert.ok((await applyAgentSpec(store, "org", EXAMPLE)).ok);

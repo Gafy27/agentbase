@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Event } from "../storage/entities.ts";
-import { RESULT_LINES, renderer } from "./render.ts";
+import { renderer } from "./render.ts";
 
 const event = (kind: Event["kind"], payload: Record<string, unknown>): Event =>
   ({ session_id: "s", seq: 1, message_id: null, kind, payload, raw: null, created_at: "" });
 
 /** The text the renderer writes for these events, in order. `sent` is the user's own lines awaiting their echo. */
 function show(events: Event[], options: { full?: boolean; color?: boolean; width?: number; sent?: string[] } = {}) {
-  const render = renderer({ full: false, color: false, width: 80, sent: [], ...options });
+  const render = renderer({ full: false, expand: "ctrl+o", color: false, width: 80, sent: [], ...options });
   return events.map(render).join("");
 }
 
@@ -24,14 +24,22 @@ test("text streams under one bullet, and a call starts on its own line with its 
     event("turn_completed", {}),
     event("message", { text: "Done." }),
   ]);
-  assert.equal(out, "● I'll run it.\n● Bash(npm test)\n  ⎿  ok\n● Done.\n");
+  assert.equal(out, "● I'll run it.\n● Bash(npm test)\n  ⎿  1 line (ctrl+o to expand)\n● Done.\n");
 });
 
-test("a result shows its first lines and `… +N lines`; --full shows all of them (D3)", () => {
-  const lines = result(RESULT_LINES + 3);
+test("a result is one line saying how to expand it; full shows every line (D3)", () => {
+  const lines = result(8);
   const tool = [event("tool_call", { id: "t1", name: "Bash", input: { command: "ls" } }), event("tool_result", { id: "t1", output: lines.join("\n"), is_error: false })];
-  assert.equal(show(tool), `● Bash(ls)\n${block([...lines.slice(0, RESULT_LINES), "… +3 lines"])}`);
+  assert.equal(show(tool), "● Bash(ls)\n  ⎿  8 lines (ctrl+o to expand)\n");
   assert.equal(show(tool, { full: true }), `● Bash(ls)\n${block(lines)}`);
+});
+
+test("a collapsed error shows its first line; an empty result says so", () => {
+  const out = show([
+    event("tool_result", { id: "t1", output: "boom\nat x", is_error: true }),
+    event("tool_result", { id: "t2", output: "", is_error: false }),
+  ]);
+  assert.equal(out, "  ⎿  boom (ctrl+o to expand)\n  ⎿  (no output)\n");
 });
 
 test("color follows the option: errors are red, results dim, the bullet green (D4)", () => {
@@ -48,7 +56,7 @@ test("a result whose call is not the last one printed names the call (D2)", () =
     event("tool_call", { id: "b", name: "Grep", input: { pattern: "x" } }),
     event("tool_result", { id: "b", output: "none", is_error: false }),
     event("tool_result", { id: "a", output: "export {}", is_error: false }),
-  ]);
+  ], { full: true });
   assert.equal(out, "● Read(a.ts)\n● Grep(x)\n  ⎿  none\n  ⎿  Read: export {}\n");
 });
 

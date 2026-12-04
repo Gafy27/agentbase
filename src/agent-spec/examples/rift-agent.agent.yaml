@@ -8,9 +8,6 @@ run:
   model:
     id: claude-haiku-5-5
 
-sandbox:
-  id: rift-shared
-
 instructions:
   - name: core
     content:

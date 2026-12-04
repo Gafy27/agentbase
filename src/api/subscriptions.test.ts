@@ -4,9 +4,9 @@ import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { PGlite } from "@electric-sql/pglite";
 import { applyAgentSpec } from "../agent-spec/index.ts";
-import { open } from "../credentials/vault.ts";
+import { open, seal } from "../credentials/vault.ts";
 import { newSecret } from "../storage/entities.ts";
-import { createKey, createOrg, hashSecret, migrate, pgAgentStore } from "../storage/store.ts";
+import { createKey, createOrg, hashSecret, migrate, pgAgentStore, putConnection } from "../storage/store.ts";
 import { readFileSync } from "node:fs";
 import { createServer } from "./server.ts";
 
@@ -18,6 +18,7 @@ async function setup() {
   const db = new PGlite();
   await migrate(db);
   const org = await createOrg(db, "acme");
+  await putConnection(db, org.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key")); // a session needs a sandbox connection (P14.1 D3)
   const applied = await applyAgentSpec(pgAgentStore(db), org.id, EXAMPLE);
   assert.ok(applied.ok);
   const { id: userId } = (await db.query("INSERT INTO users (email, password_hash) VALUES ('owner@acme.test', 'x') RETURNING id")).rows[0] as { id: string };

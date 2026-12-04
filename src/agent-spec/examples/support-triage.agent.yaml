@@ -8,11 +8,6 @@ run:
   model:
     id: claude-sonnet-5-5
 
-sandbox:
-  provider: e2b
-  cpu: 2
-  memory_gib: 4
-
 instructions:
   - name: core
     content:

@@ -4,8 +4,6 @@
 
 import { type Event, MessagePayload, ToolCallPayload, ToolResultPayload, TurnCompletedPayload, TurnFailedPayload } from "../storage/entities.ts";
 
-/** D3: a result shows this many lines, then `… +N lines`. `--full` shows them all. */
-export const RESULT_LINES = 5;
 /** Used when the terminal does not report its width, as in a pipe. */
 export const DEFAULT_WIDTH = 80;
 
@@ -21,7 +19,10 @@ export const styled = (on: boolean) => (style: keyof typeof STYLE, text: string)
   on ? `\x1b[${STYLE[style][0]}m${text}\x1b[${STYLE[style][1]}m` : text;
 
 export interface RenderOptions {
+  /** Every line of each tool result. Off, a result is one line that says how to expand it (`expand`), as in Claude Code. */
   full: boolean;
+  /** How the person expands results: a key in the terminal view, a command on a plain line. */
+  expand: string;
   color: boolean;
   width: number;
   /** Lines the user typed that the server has not echoed yet. An echo of one is not printed a second time. */
@@ -30,7 +31,9 @@ export interface RenderOptions {
 
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text);
 
-export function renderer({ full, color, width, sent }: RenderOptions) {
+/** `options` is read at each event, so a change to `full`, `width` or `sent` takes effect on the next one. */
+export function renderer(options: RenderOptions) {
+  const { color } = options;
   const style = styled(color);
   let midLine = false; // the last text written did not end a line
   let inText = false; // an assistant text block is open, so its bullet is already printed
@@ -46,7 +49,7 @@ export function renderer({ full, color, width, sent }: RenderOptions) {
   /** `Name(summary)`: the first string argument on one line, cut to fit the width (D2). */
   const call = (name: string, input: Record<string, unknown>) => {
     const first = Object.values(input).find((v): v is string => typeof v === "string") ?? JSON.stringify(input);
-    return `${name}(${cut(first.replace(/\s+/g, " "), width - name.length - 4)})`;
+    return `${name}(${cut(first.replace(/\s+/g, " "), options.width - name.length - 4)})`;
   };
   /** A payload that does not parse prints its kind, dimmed, and the chat goes on (D7). */
   const kindOnly = (e: Event) => write(`${fresh()}${style("dim", e.kind)}\n`);
@@ -64,9 +67,9 @@ export function renderer({ full, color, width, sent }: RenderOptions) {
           return write((inBlock ? "" : `${fresh()}${style("bullet", "●")} `) + m.delta);
         }
         if ("author" in m) {
-          const mine = sent.indexOf(m.text);
+          const mine = options.sent.indexOf(m.text);
           if (mine >= 0) {
-            sent.splice(mine, 1);
+            options.sent.splice(mine, 1);
             return "";
           }
           return write(`${fresh()}> ${m.text}\n`);
@@ -86,8 +89,13 @@ export function renderer({ full, color, width, sent }: RenderOptions) {
         if (!parsed.success) return kindOnly(e);
         const { id, output, is_error } = parsed.data;
         const lines = output.split("\n");
-        const shown = full ? lines : lines.slice(0, RESULT_LINES);
-        const rows = lines.length > shown.length ? [...shown, `… +${lines.length - shown.length} lines`] : shown;
+        /** Collapsed: the line count, or an error's first line, and how to expand it. Nothing is hidden when there is nothing more. */
+        const summary = () => {
+          if (output === "") return "(no output)";
+          if (is_error && lines.length === 1) return output;
+          return `${is_error ? lines[0] : `${lines.length} line${lines.length === 1 ? "" : "s"}`} (${options.expand} to expand)`;
+        };
+        const rows = options.full ? lines : [summary()];
         const name = id === lastCall ? undefined : names.get(id); // a result out of order says which call it is for
         const label = name ? `${name}: ` : "";
         const tone = is_error ? "red" : "dim";

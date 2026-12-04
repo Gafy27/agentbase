@@ -1,5 +1,6 @@
 # Agent running in a Freestyle VM from the agentbase-v2 snapshot. Safe to commit: no secret values.
-# Apply the sandbox first: npm run cli -- sandbox apply src/agent-spec/examples/freestyle-sandbox.yaml
+# An automation names no sandbox (P14.1 D7). Run it on the record: agentbase chat freestyle-agent --sandbox freestyle-shared
+# after applying src/agent-spec/examples/freestyle-sandbox.yaml with sandbox apply.
 agent:
   name: freestyle-agent
   description: General-purpose coding agent running on Freestyle.
@@ -8,9 +9,6 @@ run:
   harness: claude-code
   model:
     id: claude-haiku-5-5
-
-sandbox:
-  id: freestyle-shared
 
 instructions:
   - name: core

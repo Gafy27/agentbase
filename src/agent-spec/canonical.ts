@@ -7,7 +7,8 @@
 // UAP's digest, so UAP's canonical rules (B-1) do not apply here.
 
 import { createHash } from "node:crypto";
-import type { AgentSpec, Rule } from "./schema.ts";
+import type { AgentSpec, Connectors, Rule } from "./schema.ts";
+import { registry } from "../gateway/registry.ts";
 
 /** Deterministic JSON: object keys sorted at every depth, no insignificant whitespace. */
 export function canonicalJson(value: unknown): string {
@@ -31,25 +32,30 @@ export function canonicalJson(value: unknown): string {
   throw new Error(`canonical form cannot hold ${typeof value}`);
 }
 
-/** Returns the spec with unordered lists sorted, ready for canonicalJson. */
+/**
+ * Returns the spec with unordered lists sorted, ready for canonicalJson. An automation has no sandbox (P14.1 D7); an absent run or
+ * permissions block is left out, so the defaults apply to it and not to a copy of them.
+ */
 export function toCanonicalObject(spec: AgentSpec): Record<string, unknown> {
-  // P5.1: an agent without a named sandbox keeps the canonical form, and so the version id, it had before the id existed.
-  // P8.1: the same for a connection it does not name.
-  const { id, connection, ...sandbox } = spec.sandbox;
-  const sized = connection === null ? sandbox : { ...sandbox, connection };
   return {
     agent: spec.agent,
-    run: spec.run,
-    sandbox: id === null ? sized : { ...sized, id },
+    ...(spec.run ? { run: spec.run } : {}),
     instructions: spec.instructions,
     mcp_servers: [...spec.mcp_servers].sort((a, b) => compare(a.name, b.name)),
-    permissions: {
-      allow: sortRules(spec.permissions.allow),
-      deny: sortRules(spec.permissions.deny),
-    },
+    ...(spec.permissions ? { permissions: { allow: sortRules(spec.permissions.allow), deny: sortRules(spec.permissions.deny) } } : {}),
     secrets: [...spec.secrets].sort((a, b) => compare(a.name, b.name)),
     env: spec.env,
+    // P12.1 D13: an automation without the field keeps the canonical form it had before the field existed.
+    ...(spec.connectors ? { connectors: canonicalConnectors(spec.connectors) } : {}),
   };
+}
+
+/** Each connector's options put in their canonical form (a repository list has no meaningful order, so a connector sorts it). */
+function canonicalConnectors(c: Connectors): Connectors {
+  return Object.fromEntries(Object.entries(c).map(([name, value]) => {
+    const def = registry.find((d) => d.name === name);
+    return [name, def?.hooks({}).options?.(value) ?? value];
+  })) as Connectors;
 }
 
 export interface CanonicalSpec {

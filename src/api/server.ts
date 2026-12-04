@@ -1,31 +1,47 @@
 // Session API (P1.3), with the org, member, invite, key and audit routes of P9.1. Requests are parsed with zod, responses are
 // zod-parsed rows, and every call acts as the person its token or key names, in the org it names (P9.1 L1).
 
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createServer as httpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { json } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { applyAgentSpec } from "../agent-spec/apply.ts";
-import { ConnectionName, DEFAULT_CONNECTION, parseSandboxRecord, PROVIDERS, SandboxId } from "../agent-spec/index.ts";
+import { ConnectionName, DEFAULT_CONNECTION, KeyedProvider, parseSandboxRecord, PROVIDERS, SandboxId } from "../agent-spec/index.ts";
+import type { GoogleConfig } from "../auth/google.ts";
 import { authRoutes } from "../auth/routes.ts";
 import { AuthError } from "../auth/auth.ts";
 import { ModelProvider, scrub } from "../credentials/credentials.ts";
 import { seal } from "../credentials/vault.ts";
 import { checkKey } from "../sandbox/index.ts";
-import { ClaudeToken, DEFAULT_KEY_DAYS, Email, KeyDays, KeyView, MemberView, Message, Org, ProviderConnection, Role, Session, InviteView, AuditView, ModelKeyView } from "../storage/entities.ts";
+import { DEVICE_ROUTES, type DeviceRoute } from "./device.ts";
+import { addDevice, deviceByToken } from "../storage/devices.ts";
+import { envOf } from "../gateway/config.ts";
+import { ConnectorRefused, UserHostStored, type Definition, type Device, type Env, type Option } from "../gateway/definition.ts";
+import { guard, systemResolver, type Resolver } from "../gateway/ssrf.ts";
+import { registry } from "../gateway/registry.ts";
+import { ClaudeToken, ConnectionAccess, ConnectorName, DEFAULT_KEY_DAYS, Email, KeyDays, KeyView, MemberView, Message, ModelView, Org, ProviderConnection, Role, Session, SessionsQuery, InviteView, AuditView, ModelKeyView, newSecret } from "../storage/entities.ts";
+import { changeModel, startSession } from "../session/start.ts";
+import { SandboxRequest } from "../session/resolve.ts";
 import {
-  addMember, audit, changeRole, connectSubscription, ConflictError, createInvite, createKey, createOrgFor, createSandbox, createSession, deleteSandbox,
-  ForbiddenError, getSandbox, getSession, InviteDays, listAgents, listAudit, listConnections, listEvents, listInvites, listKeys, listMembers,
-  listModelKeys, listOrgs, listSandboxes, NotFoundError, pgAgentStore, principal, putConnection, putModelKey, redeemInvite, removeConnection,
-  removeMember, removeModelKey, revokeInvite, revokeKey, sendMessage, stopSession, switchOrg, type Db, type Who,
+  addMember, audit, changeRole, connectionKey, connectSubscription, ConflictError, createInvite, createKey, createOrgFor, createSandbox, deleteSandbox,
+  defaultProvider, ForbiddenError, getSandbox, getSession, InviteDays, listAgents, listAudit, listConnections, listEvents, listInvites, listKeys, listMembers,
+  listModelKeys, listModels, listOrgs, listSandboxes, listSessions, listToolConnections, NotFoundError, pgAgentStore, principal, putConnection, putModelKey,
+  redeemInvite, removeConnection, removeMember, removeModelKey, removeToolConnection, revokeInvite, revokeKey, saveToolConnection, sendMessage,
+  setDefaultProvider, stopSession, switchOrg, toolConnectionOwner, type Db, type Who,
 } from "../storage/store.ts";
 
 // --- Request and response shapes ---
 
 const Apply = z.strictObject({ yaml: z.string().min(1) });
 const Send = z.strictObject({ message: z.string(), idempotency_key: z.string().min(1).max(255).optional() });
-const Create = z.union([Send.extend({ agent: z.string().min(1) }), Send.extend({ version_id: z.string().min(1) })]);
-const SessionView = Session.pick({ id: true, agent_version_id: true, status: true, created_at: true });
+// P14.1 D9: an automation, a sandbox and a model are all optional; each default is resolved when the session is made.
+const Create = Send.extend({ agent: z.string().min(1).optional(), sandbox: SandboxRequest.optional(), model: z.string().min(1).optional() });
+const SessionModel = z.strictObject({ model: z.string().min(1) });
+const DefaultProvider = z.strictObject({ provider: z.enum(PROVIDERS).nullable() });
+const SessionView = Session.pick({ id: true, agent_version_id: true, model: true, status: true, created_at: true });
 const MessageView = Message.pick({ id: true, session_id: true, text: true, state: true });
 const LastEventId = z.string().regex(/^\d+$/).transform(Number).default(0);
 const Id = z.uuid();
@@ -35,7 +51,11 @@ const SUBSCRIPTION_MS = 365 * 24 * 60 * 60 * 1000;
 // P5.1 D7: the record's fields are checked by parseSandboxRecord, so the body only needs its id here.
 const SandboxCreate = z.looseObject({ id: SandboxId });
 // P8.1 D2: the key arrives once, in this body, and is never returned. Its shape is checked by the provider (D4).
-const ProviderAdd = z.strictObject({ provider: z.enum(PROVIDERS), name: ConnectionName.default(DEFAULT_CONNECTION), key: z.string().min(1) });
+// P16.1 D2: a device takes no key; its token is made by the server and returned once.
+const ProviderAdd = z.union([
+  z.strictObject({ provider: z.literal("device"), name: ConnectionName.default(DEFAULT_CONNECTION) }),
+  z.strictObject({ provider: KeyedProvider, name: ConnectionName.default(DEFAULT_CONNECTION), key: z.string().min(1) }),
+]);
 // P9.1 D3: the org's own model key, sent once and sealed. It is not checked against the provider.
 const ModelKeyAdd = z.strictObject({ provider: ModelProvider, key: z.string().min(1) });
 const OrgCreate = z.strictObject({ name: z.string().trim().min(1).max(100) });
@@ -46,15 +66,32 @@ const InviteCreate = z.strictObject({
 const MemberAdd = z.strictObject({ email: Email, role: Role.default("member"), expires_in_days: InviteDays.default(7) });
 const Redeem = z.strictObject({ code: z.string().min(1) });
 const KeyCreate = z.strictObject({ expires_in_days: KeyDays.default(DEFAULT_KEY_DAYS) });
+// P12.1 D5, D9, D12, P15.2 D10: a connector's key arrives once, sealed and never returned. A device connector starts a flow the person
+// authorizes; the choice of what it covers is posted to the same flow, and the answer is saved as a connection.
+const Scope = z.enum(["personal", "org"]);
+const ToolAdd = z.looseObject({ connector: ConnectorName, scope: Scope.default("personal") });
+const ToolKeyAdd = z.strictObject({ key: z.string().min(1) });
+const ConnectorSlug = z.string().regex(/^[a-z][a-z0-9-]{0,30}$/);
+/** What a flow's choice names: one option of the poll's list, some of its items, and an access the device allows. */
+const FlowChoice = z.strictObject({ group: z.number().int(), items: z.array(z.number().int()).min(1), access: ConnectionAccess });
 const Me = z.object({ org: z.uuid(), user: z.uuid().nullable(), role: Role.nullable(), via: z.enum(["token", "key"]) });
+/** A device flow in progress. The person's user token lives only inside a poll; the state keeps only what the choice needs. */
+interface Flow { org: string; user: string; owner: string | null; connector: string; device: Device; state: unknown; access: string[]; expires: number }
+
 /** Ids in the path, by collection. A sandbox's is its name; a provider's is the provider itself; a model key's is its provider. */
-const IdOf: Record<string, z.ZodType<string>> = { sandboxes: SandboxId, providers: z.enum(PROVIDERS), "model-keys": ModelProvider };
+const IdOf: Record<string, z.ZodType<string>> = { sandboxes: SandboxId, providers: z.enum(PROVIDERS), "model-keys": ModelProvider, connect: ConnectorSlug };
 
 // --- Routes ---
 
 /** `secret` seals stored keys and tokens. `who` is the caller: its person, its role and whether a token or a key was used. */
 type Probe = typeof checkKey;
-interface Ctx { db: Db; who: Who; secret: Buffer; probe: Probe; id: string; url: URL; req: IncomingMessage; res: ServerResponse; pollMs: number }
+interface Ctx {
+  db: Db; who: Who; secret: Buffer; probe: Probe; id: string; url: URL; req: IncomingMessage; res: ServerResponse; pollMs: number;
+  env: Env; flows: Map<string, Flow>; sendHttp: typeof fetch; flow: string; resolve: Resolver;
+}
+
+/** P15.1 D4: an address the guard refuses when a connection is added. The message names the class, never the address. */
+class AddressRefusedError extends Error {}
 
 /** P8.1 D4: the provider refused the key. The message is the provider's, with the key removed from it. */
 class KeyRefusedError extends Error {}
@@ -109,6 +146,82 @@ async function stream({ db, who, id, req, res, pollMs }: Ctx): Promise<void> {
   res.end();
 }
 
+/** D4, L8: a personal connection is its owner's; an org connection is changed by an owner or an admin. Returns the owner, or null for the org. */
+function ownerFor(c: Ctx, scope: z.infer<typeof Scope>): string | null {
+  const user = personOf(c);
+  if (scope === "org") needManager(c);
+  return scope === "org" ? null : user;
+}
+
+/** A device connector is served only when this service has its App (D7): otherwise its flow is not offered. */
+function deviceOf(c: Ctx, name: string): Device {
+  const def = registry.find((d) => d.name === name && d.connect === "device");
+  const device = def?.hooks(envOf(def, c.env)).device;
+  if (!device) throw new ConflictError(`${name} is not enabled on this service`);
+  return device;
+}
+
+/** A device flow the caller started. Another person's, another org's, another connector's, or an expired one is not found. */
+function flowOf(c: Ctx, connector: string, id: string): Flow {
+  const flow = c.flows.get(id);
+  if (!flow || flow.org !== c.who.org || flow.user !== c.who.user || flow.connector !== connector || flow.expires < Date.now()) {
+    c.flows.delete(id);
+    throw new NotFoundError(`no ${connector} connection is in progress with that id: run agentbase connect ${connector} again`);
+  }
+  return flow;
+}
+
+/** Starts a device flow for a connector: the person is shown a code, and the flow waits in memory until it is chosen or expires. */
+async function startFlow(c: Ctx, connector: string): Promise<Reply> {
+  const device = deviceOf(c, connector);
+  const { scope } = await body(c, z.strictObject({ scope: Scope.default("personal") }));
+  const user = personOf(c);
+  const owner = ownerFor(c, scope);
+  const started = await device.start(c.sendHttp);
+  const id = randomUUID();
+  c.flows.set(id, { org: c.who.org, user, owner, connector, device, state: started.state, access: [], expires: Date.now() + started.lifetime_ms });
+  return [201, { id, ...started.public }];
+}
+
+/** One poll asks the service once. `pending` until the person has authorized; then the options they may choose from are listed. */
+async function pollFlow(c: Ctx, flow: Flow): Promise<{ status: "pending" } | { status: "ready"; note: string | null; access: string[]; options: Option[] }> {
+  const answer = await flow.device.poll(flow.state, c.sendHttp);
+  if (!answer.ready) return { status: "pending" };
+  flow.state = answer.state;
+  flow.access = answer.access;
+  return { status: "ready", note: answer.note, access: answer.access, options: answer.options };
+}
+
+/** The person's choice saves the connection with what the connector says it covers. The flow is spent once it is saved. */
+async function finishFlow(c: Ctx, id: string, flow: Flow, choice: z.infer<typeof FlowChoice>): Promise<Reply> {
+  if (!flow.access.includes(choice.access)) throw new ConflictError(`access is one of ${flow.access.join(", ")}`);
+  const saved = await flow.device.finish(flow.state, choice);
+  const connection = await saveToolConnection(c.db, c.who.org, flow.owner, {
+    connector: flow.connector, account: saved.account, details: saved.details, access: ConnectionAccess.parse(saved.access),
+  });
+  c.flows.delete(id);
+  const scope = flow.owner ? "personal" : "org";
+  await audit(c.db, c.who.org, c.who.user, "connection.add", flow.connector, { scope, account: saved.account, access: saved.access, id: connection });
+  return [201, { id: connection, connector: flow.connector, scope, account: saved.account, access: saved.access }];
+}
+
+/** P15.1 D1, D4, D8: an upstream connection is checked by the guard at add time, sealed as one blob, and audited with its name, scope and host. */
+async function addUpstream(c: Ctx, def: Definition, owner: string | null, scope: z.infer<typeof Scope>, fields: Record<string, unknown>): Promise<Reply> {
+  const made = def.hooks(envOf(def, c.env)).store!(def.input!.parse(fields));
+  const stored = UserHostStored.parse(made.stored);
+  const verdict = await guard.pin(new URL(stored.url).hostname, c.resolve);
+  if (!verdict.ok) {
+    const why = { name: "it names a host that is refused", address: "it resolves to a private, loopback, link-local or metadata address", unresolved: "it does not resolve" }[verdict.reason];
+    throw new AddressRefusedError(`the address is not allowed: ${why}`);
+  }
+  const host = String(made.details.host);
+  const id = await saveToolConnection(c.db, c.who.org, owner, {
+    connector: def.name, account: made.account, sealed: seal(c.secret, JSON.stringify(stored)), details: made.details,
+  });
+  await audit(c.db, c.who.org, c.who.user, "connection.add", def.name, { scope, account: made.account, host });
+  return [201, { id, connector: def.name, scope, account: made.account, host }];
+}
+
 const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   "GET /me": async (c) => [200, Me.parse(c.who)],
 
@@ -119,13 +232,26 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   "GET /agents": async (c) => [200, await listAgents(c.db, c.who.org)],
 
   "POST /sessions": async (c) => {
-    const { message, idempotency_key, ...target } = await body(c, Create);
-    return [201, SessionView.parse(await createSession(c.db, c.who.org, target, message, idempotency_key, c.who.user))];
+    const { message, idempotency_key, ...rest } = await body(c, Create);
+    return [201, SessionView.parse(await startSession(c.db, c.who.org, { text: message, key: idempotency_key, user: c.who.user, ...rest }))];
+  },
+  "GET /models": async (c) => [200, z.array(ModelView).parse(await listModels(c.db))],
+  // P13.1 D5: the sessions the caller may see. `mine=true` narrows it to the caller's own, for `chat -c`.
+  "GET /sessions": async (c) => {
+    const { limit, mine } = SessionsQuery.parse(Object.fromEntries(c.url.searchParams));
+    return [200, await listSessions(c.db, { org: c.who.org, user: c.who.user, all: manager(c.who), mine, limit })];
   },
   "GET /sessions/:id": async (c) => {
     const session = await getSession(c.db, c.who.org, c.id);
     if (!seesSession(session, c.who)) throw new NotFoundError("not found");
     return [200, SessionView.parse(session)];
+  },
+  // P14.1 D11: any member may change a session's model, and the next message runs on it.
+  "PATCH /sessions/:id": async (c) => {
+    const user = c.who.user;
+    if (user === null || c.who.role === null) throw new ForbiddenError("only a member of the org may change a session's model");
+    const { model } = await body(c, SessionModel);
+    return [200, SessionView.parse(await changeModel(c.db, c.who.org, c.id, model, user))];
   },
   "POST /sessions/:id/messages": async (c) => {
     const session = await getSession(c.db, c.who.org, c.id);
@@ -162,11 +288,31 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [201, { provider, expires_at: expiresAt.toISOString() }]; // the token is never sent back
   },
 
+  // P14.1 D3: the org's default provider, set by an owner or admin.
+  "GET /default-provider": async (c) => [200, { provider: await defaultProvider(c.db, c.who.org) }],
+  "PUT /default-provider": async (c) => {
+    const user = personOf(c);
+    needManager(c);
+    const { provider } = await body(c, DefaultProvider);
+    await setDefaultProvider(c.db, c.who.org, user, provider);
+    return [204, undefined];
+  },
+
   "GET /providers": async (c) => [200, await listConnections(c.db, c.who.org)],
   "POST /providers": async (c) => {
     const user = personOf(c);
     needManager(c);
-    const { provider, name, key } = await body(c, ProviderAdd);
+    const add = await body(c, ProviderAdd);
+    if (add.provider === "device") {
+      const { name } = add;
+      if (await connectionKey(c.db, c.who.org, "device", name)) throw new ConflictError(`a device named ${name} exists: remove it to get a new token`);
+      const token = newSecret();
+      const id = await addDevice(c.db, c.who.org, name, token);
+      const saved = await putConnection(c.db, c.who.org, "device", name, seal(c.secret, id));
+      await audit(c.db, c.who.org, user, "provider.add", "device", { name });
+      return [201, { ...ProviderConnection.parse(saved), token }];
+    }
+    const { provider, name, key } = add;
     try {
       await c.probe(provider, key);
     } catch (err) {
@@ -183,6 +329,51 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     await removeConnection(c.db, c.who.org, c.id, name);
     await audit(c.db, c.who.org, user, "provider.remove", c.id, { name });
     return [204, undefined];
+  },
+
+  "GET /connections": async (c) => [200, await listToolConnections(c.db, c.who.org, c.who.user)],
+  "GET /connectors": async () => [200, registry.filter((d) => d.connect !== "none").map((d) => ({ name: d.name, connect: d.connect, fields: d.fields }))],
+  // P12.1 D5, P15.1 D8: a secret connector takes its key once; an upstream connector takes its name, address and header, and the address
+  // is checked by the guard before anything is sealed.
+  "POST /connections": async (c) => {
+    const { connector, scope, ...fields } = await body(c, ToolAdd);
+    const def = registry.find((d) => d.name === connector && (d.connect === "secret" || d.connect === "upstream"));
+    if (!def) throw new NotFoundError(`no connector named ${connector} takes a key or an address`);
+    const owner = ownerFor(c, scope);
+    if (def.connect === "upstream") return addUpstream(c, def, owner, scope, fields);
+    const { key } = ToolKeyAdd.parse(fields);
+    const id = await saveToolConnection(c.db, c.who.org, owner, { connector, account: "", sealed: seal(c.secret, key) });
+    await audit(c.db, c.who.org, c.who.user, "connection.add", connector, { scope, id });
+    return [201, { id, connector, scope }];
+  },
+  "DELETE /connections/:id": async (c) => {
+    const user = personOf(c);
+    const owner = await toolConnectionOwner(c.db, c.who.org, c.id);
+    if (owner.user_id === null) needManager(c);
+    else if (owner.user_id !== user) throw new NotFoundError("not found");
+    await removeToolConnection(c.db, c.who.org, c.id);
+    await audit(c.db, c.who.org, user, "connection.remove", owner.connector, { scope: owner.user_id === null ? "org" : "personal" });
+    return [204, undefined];
+  },
+
+  // A device flow: start shows the code; a poll asks the service once and says whether the person may choose yet; the choice posted to
+  // the same flow saves the connection (P15.2 D10).
+  "POST /connect/:id": async (c) => startFlow(c, c.id),
+  "POST /connect/:id/:flow": async (c) => {
+    const raw = await json(c.req).catch(() => undefined);
+    const flow = flowOf(c, c.id, c.flow);
+    if (raw === undefined) return [200, await pollFlow(c, flow)];
+    return finishFlow(c, c.flow, flow, FlowChoice.parse(raw));
+  },
+  // The GitHub-named paths of P12.1, kept for one release, since an installed CLI may still call them (P15.2 Q-A).
+  "POST /github-connects": async (c) => startFlow(c, "github"),
+  "POST /github-connects/:id": async (c) => {
+    const answer = await pollFlow(c, flowOf(c, "github", c.id));
+    return [200, answer.status === "pending" ? answer : { status: "ready", install_url: answer.note ?? "", installations: answer.options.map((o) => ({ id: o.id, account: o.name, repositories: o.items.map((r) => ({ id: r.id, full_name: r.name })) })) }];
+  },
+  "POST /github-connects/:id/install": async (c) => {
+    const { installation, repositories, access } = await body(c, z.strictObject({ installation: z.number().int(), repositories: z.array(z.number().int()).min(1), access: ConnectionAccess.default("read") }));
+    return finishFlow(c, c.id, flowOf(c, "github", c.id), { group: installation, items: repositories, access });
   },
 
   "GET /model-keys": async (c) => [200, z.array(ModelKeyView).parse(await listModelKeys(c.db, c.who.org))],
@@ -284,6 +475,8 @@ function statusOf(err: unknown): number {
   if (err instanceof NotFoundError) return 404;
   if (err instanceof ConflictError) return 409;
   if (err instanceof KeyRefusedError) return 422;
+  if (err instanceof AddressRefusedError) return 400;
+  if (err instanceof ConnectorRefused) return err.status;
   return 500;
 }
 
@@ -292,28 +485,63 @@ export const ServerConfig = z.object({
   pollMs: z.number().int().positive().default(150),
   /** P7.1 D6, B-47: the header that carries the client's address when a tunnel sits in front. Set it only where nothing else can reach the port. */
   clientIpHeader: z.string().toLowerCase().optional(),
+  /** The address the browser and the CLI use, named in the installer (P13.1 D10). Without it, the installer names the request's host. */
+  publicUrl: z.url().transform((url) => url.replace(/\/+$/, "")).optional(),
+  /** P16.1 D3: how long a device's poll is held open for a command before it returns 204. */
+  deviceHoldMs: z.number().int().positive().default(25_000),
+  /** The directory with install.sh and agentbase.tgz, which the image builds (P13.1 D10). Without it, the installer is not served. */
+  cliDir: z.string().optional(),
 });
 
-export function createServer(db: Db, { secret, probe = checkKey, ...options }: { secret: Buffer; probe?: Probe } & z.input<typeof ServerConfig>): Server {
-  const { pollMs, clientIpHeader } = ServerConfig.parse(options);
+/** The installer and the CLI package are public: `curl <address>/install.sh | sh` runs before anyone has a token (P13.1 D10). */
+const INSTALL_FILES: Record<string, string> = { "/install.sh": "install.sh", "/cli/agentbase.tgz": "agentbase.tgz" };
+const INSTALL_MARKER = "__AGENTBASE_URL__";
+
+async function serveInstall(req: IncomingMessage, res: ServerResponse, name: string, cliDir: string | undefined, publicUrl: string | undefined) {
+  const file = cliDir ? await readFile(join(cliDir, name)).catch(() => undefined) : undefined;
+  if (!file) return void send(res, 404, { error: "not found" });
+  if (name.endsWith(".tgz")) return void res.writeHead(200, { "content-type": "application/gzip" }).end(file);
+  // The script names the address it was fetched from, so the command it installs points there.
+  const base = publicUrl ?? `http://${new URL(`http://${req.headers.host ?? ""}`).host}`;
+  res.writeHead(200, { "content-type": "text/x-shellscript" }).end(file.toString("utf8").replaceAll(INSTALL_MARKER, base));
+}
+
+export function createServer(db: Db, { secret, probe = checkKey, google, env = {}, fetch: sendHttp = fetch, resolve = systemResolver, ...options }:
+  { secret: Buffer; probe?: Probe; google?: GoogleConfig; env?: Env; fetch?: typeof fetch; resolve?: Resolver } & z.input<typeof ServerConfig>): Server {
+  const { pollMs, clientIpHeader, publicUrl, cliDir, deviceHoldMs } = ServerConfig.parse(options);
+  const flows = new Map<string, Flow>();
   return httpServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       if (req.method === "GET" && url.pathname === "/health") return void send(res, 200, { ok: true }); // P7.1 B-46: the container's liveness check
+      const installFile = req.method === "GET" ? INSTALL_FILES[url.pathname] : undefined;
+      if (installFile) return void (await serveInstall(req, res, installFile, cliDir, publicUrl));
       // Login and the CLI handoff come before the bearer check: they are how a bearer token is obtained (P1.4).
       const open = authRoutes[`${req.method} ${url.pathname}`];
-      if (open) return void (await open({ db, req, res, url, ip: String((clientIpHeader && req.headers[clientIpHeader]) || req.socket.remoteAddress || "") }));
+      if (open) return void (await open({ db, req, res, url, secret, google, fetch: sendHttp, ip: String((clientIpHeader && req.headers[clientIpHeader]) || req.socket.remoteAddress || "") }));
 
-      const who = await principal(db, req.headers.authorization?.replace(/^Bearer /, "") ?? "");
+      const bearer = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
+      // P16.1 D3: a device's daemon authenticates with its own token, on its two routes only.
+      const deviceRoute: DeviceRoute | undefined = req.method === "POST" ? DEVICE_ROUTES[url.pathname] : undefined;
+      if (deviceRoute) {
+        const device = await deviceByToken(db, bearer);
+        if (!device) return void send(res, 401, { error: "unauthorized" });
+        return void send(res, ...(await deviceRoute({ db, device, req, holdMs: deviceHoldMs, pollMs })));
+      }
+      const who = await principal(db, bearer);
       if (!who) return void send(res, 401, { error: "unauthorized" });
 
       const [, collection, id, action] = url.pathname.split("/");
-      const route = routes[`${req.method} /${[collection, id && ":id", action].filter(Boolean).join("/")}`];
+      // A device flow's path has two ids: its connector, then the flow (P15.2 D10).
+      const flow = collection === "connect" ? action : undefined;
+      const key = flow ? "connect/:id/:flow" : [collection, id && ":id", action].filter(Boolean).join("/");
+      const route = routes[`${req.method} /${key}`];
       if (!route) return void send(res, 404, { error: "not found" });
 
       const reply = await route({
-        db, who, secret, probe, url, req, res, pollMs,
+        db, who, secret, probe, url, req, res, pollMs, env, flows, sendHttp,
         id: id ? (IdOf[collection ?? ""] ?? Id).parse(id) : "",
+        flow: flow ? Id.parse(flow) : "", resolve,
       });
       if (reply) send(res, ...reply);
     } catch (err) {

@@ -4,7 +4,8 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { SubscriptionUsers } from "../credentials/credentials.ts";
+import { processEnv } from "../gateway/config.ts";
+import { registry } from "../gateway/registry.ts";
 import { VaultKey } from "../credentials/vault.ts";
 import type { Db } from "../storage/store.ts";
 import { reconcile, sweepIdle } from "./maintenance.ts";
@@ -14,23 +15,24 @@ import { runTurn } from "./turn.ts";
 
 const ms = (fallback: number) => z.number().int().positive().default(fallback);
 
-export const WorkerConfig = z.object({
+export const WorkerConfig = processEnv("worker", {
   pollMs: ms(250),
   leaseMs: ms(30_000),
   sweepMs: ms(60_000),
   reconcileMs: ms(300_000),
   /** Opens the sandbox provider keys the turns use (src/credentials/vault.ts). */
   AGENTBASE_SECRET_KEY: VaultKey,
-  /** P10.1 D1: the address sandboxes send model requests to. */
-  AGENTBASE_MODEL_PROXY_URL: z.url(),
-  AGENTBASE_SUBSCRIPTION_USERS: SubscriptionUsers,
-}).refine((c) => c.leaseMs >= 3 * c.pollMs, "the lease must outlast a few polls, or a healthy turn loses it");
+  /** Claims of one turn before an unexpected error fails it, rather than another worker trying again. */
+  AGENTBASE_TURN_ATTEMPTS: z.coerce.number().int().positive().default(3),
+}, registry, (c, ctx) => {
+  if (Number(c.leaseMs) < 3 * Number(c.pollMs)) ctx.addIssue({ code: "custom", message: "the lease must outlast a few polls, or a healthy turn loses it", path: ["leaseMs"] });
+});
 
 /** Starts the loops and returns a function that stops them, after the turn in progress. */
-export function startWorker(db: Db, adapters: Adapters, input: z.input<typeof WorkerConfig>): () => Promise<void> {
+export function startWorker(db: Db, adapters: Adapters, input: unknown): () => Promise<void> {
   const cfg = WorkerConfig.parse(input);
-  const turnCfg = { worker: randomUUID(), leaseMs: cfg.leaseMs, pollMs: cfg.pollMs, secret: cfg.AGENTBASE_SECRET_KEY,
-    modelProxyUrl: cfg.AGENTBASE_MODEL_PROXY_URL, subscriptionUsers: cfg.AGENTBASE_SUBSCRIPTION_USERS };
+  const turnCfg = { worker: randomUUID(), leaseMs: cfg.leaseMs, pollMs: cfg.pollMs, attempts: cfg.AGENTBASE_TURN_ATTEMPTS, secret: cfg.AGENTBASE_SECRET_KEY,
+    modelProxyUrl: String(cfg.AGENTBASE_MODEL_PROXY_URL), tools: { env: cfg } };
   const stop = new AbortController();
 
   const every = async (wait: number, job: () => Promise<unknown>) => {
@@ -41,7 +43,10 @@ export function startWorker(db: Db, adapters: Adapters, input: z.input<typeof Wo
   };
   const loops = [
     every(cfg.pollMs, async () => {
-      for (let turn; !stop.signal.aborted && (turn = await claimTurn(db, turnCfg.worker, cfg.leaseMs));) await runTurn(db, adapters, turnCfg, turn);
+      for (let turn; !stop.signal.aborted && (turn = await claimTurn(db, turnCfg.worker, cfg.leaseMs));) {
+        console.log(`turn ${turn.id} of session ${turn.session_id}: attempt ${turn.attempts}`);
+        await runTurn(db, adapters, turnCfg, turn);
+      }
     }),
     every(cfg.sweepMs, () => sweepIdle(db, adapters, turnCfg.secret)),
     every(cfg.reconcileMs, () => reconcile(db, adapters, turnCfg.secret)),

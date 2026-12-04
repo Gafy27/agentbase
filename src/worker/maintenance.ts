@@ -4,7 +4,8 @@ import { z } from "zod";
 import { PROVIDERS, type Provider } from "../agent-spec/index.ts";
 import { MachineState } from "../storage/entities.ts";
 import { allConnections, appendEvent, many, type Db } from "../storage/store.ts";
-import { resolveConnection, sandboxFor } from "./connections.ts";
+import { resolveConnection } from "../session/resolve.ts";
+import { sandboxFor } from "./connections.ts";
 import type { Adapters } from "./ports.ts";
 
 const Machine = z.object({

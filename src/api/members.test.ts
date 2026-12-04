@@ -9,7 +9,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { AuthError, signup } from "../auth/auth.ts";
 import { seal } from "../credentials/vault.ts";
 import { newSecret } from "../storage/entities.ts";
-import { connectSubscription, createInvite, createKey, createOrg, hashSecret, migrate, payers } from "../storage/store.ts";
+import { connectSubscription, createInvite, createKey, createOrg, hashSecret, migrate, payers, putConnection } from "../storage/store.ts";
 import { createServer } from "./server.ts";
 
 const EXAMPLE = readFileSync(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
@@ -19,6 +19,7 @@ async function setup() {
   const db = new PGlite();
   await migrate(db);
   const [acme, other] = [await createOrg(db, "acme"), await createOrg(db, "other")];
+  await putConnection(db, acme.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key")); // a session needs a sandbox connection (P14.1 D3)
   const secret = randomBytes(32);
   const server = createServer(db, { pollMs: 10, secret }).listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;

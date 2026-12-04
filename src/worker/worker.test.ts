@@ -6,11 +6,12 @@ import { PGlite } from "@electric-sql/pglite";
 import { applyAgentSpec } from "../agent-spec/index.ts";
 import { seal } from "../credentials/vault.ts";
 import { ImageBuildError } from "../sandbox/provision.ts";
-import { connectSubscription, createOrg, createSandbox, createSession, deleteSandbox, getSession, listEvents, migrate, pgAgentStore, putConnection, sendMessage, stopSession } from "../storage/store.ts";
+import { startSession } from "../session/start.ts";
+import { connectSubscription, createOrg, createSandbox, deleteSandbox, getSession, listEvents, migrate, pgAgentStore, putConnection, saveToolConnection, sendMessage, stopSession } from "../storage/store.ts";
 import { buildLock } from "./connections.ts";
 import { FakeSandbox, fakeHarness, line } from "./fakes.ts";
 import { reconcile, sweepIdle } from "./maintenance.ts";
-import type { Adapters } from "./ports.ts";
+import { DeviceOfflineError, type Adapters } from "./ports.ts";
 import { claimTurn } from "./queue.ts";
 import { runTurn } from "./turn.ts";
 import { WorkerConfig, startWorker } from "./worker.ts";
@@ -20,8 +21,9 @@ const KEY = randomBytes(32);
 const TOKEN = "sk-ant-oat01-test-token";
 const USER = randomUUID();
 const PROXY = "https://models.test";
-const cfg = (worker: string, subscriptionUsers = [USER]) => ({ worker, leaseMs: 30_000, pollMs: 1, secret: KEY, modelProxyUrl: PROXY, subscriptionUsers });
-const WORKER = { AGENTBASE_SECRET_KEY: KEY.toString("base64"), AGENTBASE_MODEL_PROXY_URL: PROXY, AGENTBASE_SUBSCRIPTION_USERS: USER, pollMs: 5, leaseMs: 1000, sweepMs: 5, reconcileMs: 5 };
+const NO_TOOLS = { env: {} };
+const cfg = (worker: string) => ({ worker, leaseMs: 30_000, pollMs: 1, attempts: 3, secret: KEY, modelProxyUrl: PROXY, tools: NO_TOOLS });
+const WORKER = { AGENTBASE_SECRET_KEY: KEY.toString("base64"), AGENTBASE_MODEL_PROXY_URL: PROXY, pollMs: 5, leaseMs: 1000, sweepMs: 5, reconcileMs: 5 };
 const ok = [line("message", { text: "hi" }, "h-1"), line("tool_call", { name: "héllo" }), line("turn_completed")];
 
 async function setup() {
@@ -41,7 +43,7 @@ async function setup() {
     sandbox: () => sandbox,
     harnesses: { "claude-code": fakeHarness, codex: fakeHarness },
   };
-  const start = (text = "hello", user: string | null = USER) => createSession(db, org.id, { agent: applied.agent }, text, undefined, user);
+  const start = (text = "hello", user: string | null = USER, sandbox?: { id: string }) => startSession(db, org.id, { agent: applied.agent, text, user, sandbox });
   const claim = async (worker: string) => {
     const turn = await claimTurn(db, worker, 30_000);
     assert.ok(turn, "a message should be claimable");
@@ -53,15 +55,16 @@ async function setup() {
   return { db, org, sandbox, adapters, start, claim, expireLease, events, rows };
 }
 
-test("a turn with no provider connection fails before any sandbox is created, and says how to add one (P8.1 D5)", async () => {
+test("a session with no sandbox provider is refused when it is made, and says how to add one (P8.1 D5, P14.1 D3)", async () => {
   const t = await setup();
   await t.db.query("DELETE FROM sandbox_connections");
-  const session = await t.start();
-  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  await assert.rejects(t.start(), /provider add <provider>/);
+  assert.deepEqual(await t.rows("SELECT count(*)::int AS n FROM sessions"), [{ n: 0 }]);
   assert.equal(t.sandbox.boxes.size, 0);
-  const failed = (await listEvents(t.db, t.org.id, session.id)).find((e) => e.kind === "turn_failed");
-  assert.match(String(failed?.payload.reason), /provider add e2b/);
 });
+
+/** P14.1 D5: a turn posts what it connected and what it skipped. With no GitHub or Firecrawl enabled here, both are skipped. */
+const NOTICE = { status: "running", reason: "connections: firecrawl: skipped, not enabled on this service; github: skipped, not enabled on this service; mcp: skipped, not enabled on this service" };
 
 test("a turn stores each log line once, ends idle and starts the idle clock (G1, D1-D3)", async () => {
   const t = await setup();
@@ -69,12 +72,12 @@ test("a turn stores each log line once, ends idle and starts the idle clock (G1,
   t.sandbox.scripts.push(ok);
   await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
 
-  assert.deepEqual((await t.events(session.id)).map(([, k]) => k), ["message", "session_status", "message", "tool_call", "turn_completed", "session_status"]);
-  assert.deepEqual((await t.events(session.id)).map(([s]) => s), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual((await t.events(session.id)).map(([, k]) => k), ["message", "session_status", "session_status", "message", "tool_call", "turn_completed", "session_status"]);
+  assert.deepEqual((await t.events(session.id)).map(([s]) => s), [1, 2, 3, 4, 5, 6, 7]);
   const stored = await listEvents(t.db, t.org.id, session.id);
   // log_end counts bytes, not characters: "é" is two.
   const ends = ok.map((_, i) => Buffer.byteLength(ok.slice(0, i + 1).join("\n") + "\n"));
-  assert.deepEqual(stored.slice(2, 5).map((e) => e.raw), ok);
+  assert.deepEqual(stored.slice(3, 6).map((e) => e.raw), ok);
   assert.deepEqual(await t.rows("SELECT log_end FROM events WHERE log_end IS NOT NULL ORDER BY seq"), ends.map((log_end) => ({ log_end })));
 
   const after = await getSession(t.db, t.org.id, session.id);
@@ -92,7 +95,7 @@ test("a log line that is not an event stores nothing, but its bytes still count 
   await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
 
   const stored = await listEvents(t.db, t.org.id, session.id);
-  assert.deepEqual(stored.map((e) => e.kind), ["message", "session_status", "message", "turn_completed", "session_status"]);
+  assert.deepEqual(stored.map((e) => e.kind), ["message", "session_status", "session_status", "message", "turn_completed", "session_status"]);
   const [, end] = await t.rows("SELECT log_end FROM events WHERE log_end IS NOT NULL ORDER BY seq").then((r) => r.map((x) => x.log_end));
   assert.equal(end, Buffer.byteLength([line("message", { text: "hi" }, "h-1"), noise, line("turn_completed")].join("\n") + "\n"));
 });
@@ -104,7 +107,7 @@ test("a worker that dies mid-turn: another takes the message after the lease exp
   t.sandbox.onRead = (n) => { if (n === 3) throw new Error("worker died"); };
   await assert.rejects(runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1")), /worker died/);
   const partial = await t.events(session.id);
-  assert.equal(partial.length, 4); // two lines stored before the crash
+  assert.equal(partial.length, 5); // the notice and two lines stored before the crash
 
   // The lease is still live, so nobody else may take the turn.
   assert.equal(await claimTurn(t.db, "w2", 30_000), null);
@@ -113,7 +116,7 @@ test("a worker that dies mid-turn: another takes the message after the lease exp
   t.sandbox.onRead = () => {};
   await runTurn(t.db, t.adapters, cfg("w2"), await t.claim("w2"));
   assert.deepEqual((await t.events(session.id)).map(([, k]) => k),
-    ["message", "session_status", "message", "tool_call", "turn_completed", "session_status"]);
+    ["message", "session_status", "session_status", "message", "tool_call", "turn_completed", "session_status"]);
   assert.equal(t.sandbox.commands.length, 1, "the harness started once");
   assert.equal(t.sandbox.boxes.size, 1);
   assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
@@ -150,7 +153,7 @@ test("the first sandbox on a connection waits for the base image, tells the sess
   assert.ok(claimed);
   assert.equal(t.sandbox.boxes.size, 1);
   const notices = (await listEvents(t.db, t.org.id, session.id)).filter((e) => e.kind === "session_status" && e.payload.reason);
-  assert.deepEqual(notices.map((e) => e.payload), [{ status: "running", reason: "building the base image, a few minutes" }]);
+  assert.deepEqual(notices.map((e) => e.payload), [{ status: "running", reason: "building the base image, a few minutes" }, NOTICE]);
   assert.deepEqual(await t.rows("SELECT * FROM image_builds"), [], "the claim is released");
   assert.equal((await t.rows("SELECT state FROM messages"))[0]!.state, "done");
 });
@@ -252,6 +255,52 @@ test("a session whose sandbox is gone fails instead of waiting (D5)", async () =
   assert.deepEqual((await t.rows("SELECT state FROM messages ORDER BY created_at")).map((r) => r.state), ["done", "failed"]);
 });
 
+test("an unexpected error is retried, and after the last attempt fails only the turn, with its reason", async () => {
+  const t = await setup();
+  const session = await t.start();
+  t.sandbox.create = async () => { throw new Error("quota used"); };
+  const capped = (worker: string) => ({ ...cfg(worker), attempts: 2 });
+  await assert.rejects(runTurn(t.db, t.adapters, capped("w1"), await t.claim("w1")), /quota used/);
+  assert.deepEqual(await t.rows("SELECT state FROM messages"), [{ state: "running" }], "the first attempt leaves it to another worker");
+  await t.expireLease();
+  await runTurn(t.db, t.adapters, capped("w2"), await t.claim("w2"));
+  assert.deepEqual(await t.rows("SELECT state, attempts FROM messages"), [{ state: "failed", attempts: 2 }]);
+  assert.deepEqual(await t.rows("SELECT payload->>'reason' AS reason FROM events WHERE kind = 'turn_failed'"), [{ reason: "gave up after 2 attempts: quota used" }]);
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
+});
+
+test("a key the harness prints is masked in the stored event, and the turn goes on", async () => {
+  const t = await setup();
+  const session = await t.start();
+  const leaked = `abm_${"x".repeat(43)}`;
+  t.sandbox.scripts.push([line("message", { text: `env: ${leaked}` }), line("turn_completed")]);
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  const stored = await listEvents(t.db, t.org.id, session.id);
+  assert.ok(!JSON.stringify(stored).includes(leaked));
+  assert.ok(stored.some((e) => e.kind === "message" && e.payload.text === "env: [redacted]"));
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
+});
+
+test("a turn of a session stopped while it waited ends without touching the provider", async () => {
+  const t = await setup();
+  const session = await t.start();
+  await stopSession(t.db, t.org.id, session.id);
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  assert.equal(t.sandbox.boxes.size, 0);
+  assert.deepEqual(await t.rows("SELECT state FROM messages"), [{ state: "failed" }]);
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "stopped");
+});
+
+test("a device that does not answer fails the message, leaves the session usable, and names the device (P16.1 D5)", async () => {
+  const t = await setup();
+  const session = await t.start();
+  t.sandbox.create = async () => { throw new DeviceOfflineError("device laptop is offline"); };
+  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
+  assert.deepEqual((await t.rows("SELECT state FROM messages")).map((r) => r.state), ["failed"]);
+  assert.deepEqual((await t.rows("SELECT payload->>'reason' AS reason FROM events WHERE kind = 'turn_failed'")), [{ reason: "device laptop is offline" }]);
+});
+
 test("the reconciler destroys orphans and finished sessions' sandboxes, and fails sessions whose sandbox vanished (L1)", async () => {
   const t = await setup();
   const kept = await t.start();
@@ -289,7 +338,6 @@ test("the lease must outlast a few polls", () => {
   const env = { AGENTBASE_SECRET_KEY: KEY.toString("base64"), AGENTBASE_MODEL_PROXY_URL: PROXY };
   assert.throws(() => WorkerConfig.parse({ ...env, pollMs: 1000, leaseMs: 1000 }));
   assert.deepEqual(WorkerConfig.parse(env).pollMs, 250);
-  assert.deepEqual(WorkerConfig.parse(env).AGENTBASE_SUBSCRIPTION_USERS, [], "nobody is listed by default (P10.1 D11)");
   assert.throws(() => WorkerConfig.parse({}), "the worker refuses to start without the key");
   assert.throws(() => WorkerConfig.parse({ AGENTBASE_SECRET_KEY: env.AGENTBASE_SECRET_KEY }), "or without the proxy's address");
 });
@@ -322,7 +370,7 @@ test("a session's turn runs under the started worker with a placeholder in the c
   for (let i = 0; i < 200 && (await getSession(t.db, t.org.id, session.id)).status !== "idle"; i++) await new Promise((r) => setTimeout(r, 10));
   await stop();
 
-  assert.deepEqual(await t.events(session.id), [[1, "message"], [2, "session_status"], [3, "message"], [4, "tool_call"], [5, "turn_completed"], [6, "session_status"]]);
+  assert.deepEqual(await t.events(session.id), [[1, "message"], [2, "session_status"], [3, "session_status"], [4, "message"], [5, "tool_call"], [6, "turn_completed"], [7, "session_status"]]);
   // The fake harness is not the Claude Code adapter, so the command is the fake's plus the proxy environment.
   assert.match(t.sandbox.commands.join(), new RegExp(`^ANTHROPIC_BASE_URL='${PROXY}' CLAUDE_CODE_OAUTH_TOKEN='abm_[\\w-]{43}' CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1' run claude-sonnet-5-5 new hello$`));
   assert.ok(!t.sandbox.commands.join().includes(TOKEN));
@@ -330,34 +378,22 @@ test("a session's turn runs under the started worker with a placeholder in the c
   assert.deepEqual(await t.rows("SELECT message_id FROM model_tokens"), [], "the placeholder is deleted when the turn ends (D8)");
 });
 
-test("a person the operator has not listed fails before any sandbox is created (P10.1 D11, L7)", async () => {
+test("a session on a Codex model fails with its reason before any sandbox is created (P10.1 D6, P14.1 D11)", async () => {
   const t = await setup();
-  const session = await t.start();
-  await runTurn(t.db, t.adapters, cfg("w1", []), await t.claim("w1"));
-  const failed = (await listEvents(t.db, t.org.id, session.id)).find((e) => e.kind === "turn_failed");
-  assert.match(String(failed?.payload.reason), /not enabled/);
-  assert.equal(t.sandbox.boxes.size, 0);
-});
-
-test("a Codex turn fails with its reason before any sandbox is created (P10.1 D6)", async () => {
-  const t = await setup();
-  await t.db.query("UPDATE agent_versions SET canonical = jsonb_set(canonical, '{run,harness}', '\"codex\"')");
-  const session = await t.start();
+  const session = await startSession(t.db, t.org.id, { text: "hello", user: USER, model: "gpt-5-codex" });
   await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
   const failed = (await listEvents(t.db, t.org.id, session.id)).find((e) => e.kind === "turn_failed");
   assert.match(String(failed?.payload.reason), /OpenAI API key/);
   assert.equal(t.sandbox.boxes.size, 0);
 });
 
-const NAMED = EXAMPLE.replace(/^sandbox:\n(  .*\n)+/m, "sandbox:\n  id: shared-dev\n");
 const RECORD = { provider: "e2b", cpu: 2, memory_gib: 4, image: null, timeout_minutes: 10, connection: null } as const;
 
 test("sessions on one named sandbox share one machine, and it pauses only when none of them is active (P5.1 D1-D6)", async () => {
   const t = await setup();
   await createSandbox(t.db, t.org.id, "shared-dev", RECORD);
-  assert.ok((await applyAgentSpec(pgAgentStore(t.db), t.org.id, NAMED)).ok);
-  const a = await t.start("first");
-  const b = await t.start("second");
+  const a = await t.start("first", USER, { id: "shared-dev" });
+  const b = await t.start("second", USER, { id: "shared-dev" });
   assert.equal(t.sandbox.boxes.size, 0, "a record starts no machine until a session needs one (D3)");
 
   t.sandbox.scripts.push(ok, ok);
@@ -383,12 +419,52 @@ test("sessions on one named sandbox share one machine, and it pauses only when n
 test("a session whose named sandbox was deleted fails before it starts a machine (P5.1 D7)", async () => {
   const t = await setup();
   await createSandbox(t.db, t.org.id, "shared-dev", RECORD);
-  assert.ok((await applyAgentSpec(pgAgentStore(t.db), t.org.id, NAMED)).ok);
   await deleteSandbox(t.db, t.org.id, "shared-dev");
 
-  const session = await t.start("hello");
-  await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
+  await assert.rejects(t.start("hello", USER, { id: "shared-dev" }), /no sandbox named shared-dev/, "the record is gone when the session is made (P14.1 D3)");
   assert.equal(t.sandbox.boxes.size, 0);
-  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "failed");
-  assert.ok((await t.events(session.id)).some(([, kind]) => kind === "turn_failed"));
+});
+
+const FIRECRAWL = "https://agentbase-firecrawl.test";
+
+test("a turn that lists Firecrawl runs with a placeholder and the gateway address, never the key (P12.1 D4, D9, L1)", async () => {
+  const t = await setup();
+  await t.db.query(`UPDATE agent_versions SET canonical = jsonb_set(canonical, '{connectors}', '{"firecrawl":{}}')`);
+  await saveToolConnection(t.db, t.org.id, USER, { connector: "firecrawl", account: "", sealed: seal(KEY, "fc-real-key") });
+  const session = await t.start("hello");
+  t.sandbox.scripts.push(ok);
+  const stop = startWorker(t.db, t.adapters, { ...WORKER, AGENTBASE_FIRECRAWL_URL: FIRECRAWL });
+  for (let i = 0; i < 200 && (await getSession(t.db, t.org.id, session.id)).status !== "idle"; i++) await new Promise((r) => setTimeout(r, 10));
+  await stop();
+  assert.match(t.sandbox.commands.join(), new RegExp(`FIRECRAWL_API_KEY='abm_[\\w-]{43}' FIRECRAWL_API_URL='${FIRECRAWL}'`));
+  assert.ok(!t.sandbox.commands.join().includes("fc-real-key"));
+  assert.deepEqual(await t.rows("SELECT connector FROM model_tokens"), [], "the placeholders are deleted when the turn ends");
+  assert.equal((await t.rows("SELECT action, detail->>'connections' AS connections FROM audit_log WHERE action = 'turn.connections'")).length, 1);
+});
+
+test("a turn that lists Firecrawl without a connection skips it, names it, and still runs (P12.1 D5, P14.1 D5)", async () => {
+  const t = await setup();
+  await t.db.query(`UPDATE agent_versions SET canonical = jsonb_set(canonical, '{connectors}', '{"firecrawl":{}}')`);
+  const session = await t.start("hello");
+  t.sandbox.scripts.push(ok);
+  await runTurn(t.db, t.adapters, { ...cfg("w1"), tools: { env: { AGENTBASE_FIRECRAWL_URL: FIRECRAWL } } }, await t.claim("w1"));
+  assert.equal(t.sandbox.boxes.size, 1, "the turn runs without the skipped connector");
+  assert.equal(t.sandbox.commands.join().includes("FIRECRAWL_API_KEY"), false);
+  assert.ok((await listEvents(t.db, t.org.id, session.id)).some((e) => e.payload.reason === "connections: firecrawl: skipped, no connection"));
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
+});
+
+test("a turn with an MCP server runs with its gateway address and placeholder, and the server's address and header stay out of the sandbox (P15.1 G1, G2, L1)", async () => {
+  const t = await setup();
+  await t.db.query(`UPDATE agent_versions SET canonical = jsonb_set(canonical, '{connectors}', '{"mcp":{}}')`);
+  const server = { url: "https://mcp.example.test/mcp", header: { name: "X-Api-Key", value: "sk-live-SECRET-42" } };
+  await saveToolConnection(t.db, t.org.id, null, { connector: "mcp", account: "docs", sealed: seal(KEY, JSON.stringify(server)), details: { host: "mcp.example.test" } });
+  const session = await t.start("hello");
+  t.sandbox.scripts.push(ok);
+  await runTurn(t.db, t.adapters, { ...cfg("w1"), tools: { env: { AGENTBASE_MCP_URL: "https://agentbase-mcp.test" } } }, await t.claim("w1"));
+  const commands = t.sandbox.commands.join("\n");
+  assert.ok(!commands.includes("mcp.example.test") && !commands.includes("sk-live"), "the upstream address and the header value never reach the sandbox");
+  assert.equal(t.sandbox.boxes.size, 1, "the turn runs with the server wired in");
+  assert.ok((await listEvents(t.db, t.org.id, session.id)).some((e) => e.payload.reason === "connections: mcp: connected, 1 server"));
+  assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
 });

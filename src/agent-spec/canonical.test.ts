@@ -20,7 +20,7 @@ function idOf(text: string): string {
 
 /** A small valid spec whose only variable part is the instructions block list. */
 function withInstructions(blocks: string): string {
-  return `agent:\n  name: order-check\nrun:\n  harness: codex\n  model:\n    id: gpt-5-codex\nsandbox:\n  provider: daytona\ninstructions:\n${blocks}`;
+  return `agent:\n  name: order-check\nrun:\n  harness: codex\n  model:\n    id: gpt-5-codex\ninstructions:\n${blocks}`;
 }
 
 test("the version id is the lower-case SHA-256 hex of the canonical text", () => {
@@ -43,7 +43,7 @@ test("the canonical text begins with sorted top-level keys and filled defaults",
     text.startsWith('{"agent":{"description":"Triages inbound support tickets in Linear.","name":"support-triage"},"env":{"TRIAGE_QUEUE":"support"},"instructions":'),
     text,
   );
-  assert.ok(text.includes('"timeout_minutes":10'), "the default timeout is written into the canonical form");
+  assert.ok(!text.includes('"sandbox"'), "an automation has no sandbox in its canonical form (P14.1 D7)");
 });
 
 test("key order, comments and indentation do not change the id", () => {
@@ -87,6 +87,6 @@ test("line endings and surrounding whitespace in instruction text do not change 
 
 test("the example's version id is pinned", () => {
   // Pinned on purpose: a change to the canonical form or to a default changes every stored id,
-  // which would break L2. Update this only with a new pass of P1.1.
-  assert.equal(idOf(EXAMPLE), "55ab38813866a895c9f537b19d03024431a0c725841a9697a8a47b9e1ecf6638");
+  // which would break L2. P14.1 D7 moved the id once, when the sandbox block left the automation.
+  assert.equal(idOf(EXAMPLE), "9fed34cb4099586f7fcc13c676289ad2412ede0669f1ec16c0923396dbad827d");
 });

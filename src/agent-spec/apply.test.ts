@@ -7,13 +7,20 @@ import { MemoryAgentStore } from "./memory-store.ts";
 const EXAMPLE = readFileSync(new URL("./examples/support-triage.agent.yaml", import.meta.url), "utf8");
 const CHANGED = EXAMPLE.replace("Never close a ticket.", "Never close or reopen a ticket.");
 
+/** A store with the one model the examples name, enabled (P14.1 D11). */
+const newStore = () => {
+  const store = new MemoryAgentStore();
+  store.models.set("claude-sonnet-5-5", "claude-code");
+  return store;
+};
+
 function fixedClock(): () => Date {
   const at = new Date("2026-12-02T09:00:00Z");
   return () => at;
 }
 
 test("the first apply creates version 1 and stores both forms", async () => {
-  const store = new MemoryAgentStore();
+  const store = newStore();
   const result = await applyAgentSpec(store, "org-a", EXAMPLE, fixedClock());
   assert.ok(result.ok);
   assert.equal(result.ok && result.created, true);
@@ -25,7 +32,7 @@ test("the first apply creates version 1 and stores both forms", async () => {
 });
 
 test("applying the same file twice returns the same version and creates nothing (G2)", async () => {
-  const store = new MemoryAgentStore();
+  const store = newStore();
   const first = await applyAgentSpec(store, "org-a", EXAMPLE);
   const second = await applyAgentSpec(store, "org-a", EXAMPLE);
   assert.ok(first.ok && second.ok);
@@ -36,9 +43,10 @@ test("applying the same file twice returns the same version and creates nothing 
 });
 
 test("the same content with different formatting resolves to the same version", async () => {
-  const store = new MemoryAgentStore();
+  const store = newStore();
   const first = await applyAgentSpec(store, "org-a", EXAMPLE);
-  const reformatted = `# retyped by hand\n${EXAMPLE.replace("sandbox:\n  provider: e2b\n  cpu: 2\n  memory_gib: 4", "sandbox:\n  memory_gib: 4\n  cpu: 2\n  provider: e2b\n  timeout_minutes: 10")}`;
+  const reordered = EXAMPLE.replace("agent:\n  name: support-triage\n  description: Triages inbound support tickets in Linear.\n", "agent:\n  description: Triages inbound support tickets in Linear.\n  name: support-triage\n");
+  const reformatted = `# retyped by hand\n${reordered}`;
   const second = await applyAgentSpec(store, "org-a", reformatted);
   assert.ok(first.ok && second.ok);
   assert.equal(second.ok && second.created, false);
@@ -46,7 +54,7 @@ test("the same content with different formatting resolves to the same version", 
 });
 
 test("a changed file under the same name creates the next version (D5)", async () => {
-  const store = new MemoryAgentStore();
+  const store = newStore();
   const v1 = await applyAgentSpec(store, "org-a", EXAMPLE);
   const v2 = await applyAgentSpec(store, "org-a", CHANGED);
   assert.ok(v1.ok && v2.ok);
@@ -57,7 +65,7 @@ test("a changed file under the same name creates the next version (D5)", async (
 });
 
 test("re-applying an older content returns that older version, not a new one", async () => {
-  const store = new MemoryAgentStore();
+  const store = newStore();
   const v1 = await applyAgentSpec(store, "org-a", EXAMPLE);
   await applyAgentSpec(store, "org-a", CHANGED);
   const back = await applyAgentSpec(store, "org-a", EXAMPLE);
@@ -69,7 +77,7 @@ test("re-applying an older content returns that older version, not a new one", a
 });
 
 test("an invalid file is rejected with every issue and stores nothing", async () => {
-  const store = new MemoryAgentStore();
+  const store = newStore();
   const result = await applyAgentSpec(store, "org-a", `${EXAMPLE.replace("harness: claude-code", "harness: cursor")}\nextra: 1\n`);
   assert.equal(result.ok, false);
   assert.ok(!result.ok && result.errors.length >= 2, JSON.stringify(result));
@@ -77,7 +85,7 @@ test("an invalid file is rejected with every issue and stores nothing", async ()
 });
 
 test("the next version number follows the highest existing one", async () => {
-  const store = new MemoryAgentStore();
+  const store = newStore();
   await applyAgentSpec(store, "org-a", EXAMPLE);
   await applyAgentSpec(store, "org-a", CHANGED);
   const third = await applyAgentSpec(store, "org-a", EXAMPLE.replace("Never close a ticket.", "Escalate doubtful tickets."));
@@ -86,7 +94,7 @@ test("the next version number follows the highest existing one", async () => {
 });
 
 test("orgs are isolated: the same spec gets version 1 in each", async () => {
-  const store = new MemoryAgentStore();
+  const store = newStore();
   const a = await applyAgentSpec(store, "org-a", EXAMPLE);
   const b = await applyAgentSpec(store, "org-b", EXAMPLE);
   assert.ok(a.ok && b.ok);
@@ -98,10 +106,10 @@ test("orgs are isolated: the same spec gets version 1 in each", async () => {
 
 test("a concurrent apply of the same content returns the existing version", async () => {
   // Another request inserts the same version between our lookup and our insert.
-  const inner = new MemoryAgentStore();
+  const inner = newStore();
   const racing: AgentStore = {
     findVersion: (org, agent, id) => inner.findVersion(org, agent, id),
-    findSandbox: async () => null,
+    modelHarness: async () => "claude-code" as const,
     latestNumber: (org, agent) => inner.latestNumber(org, agent),
     async insertVersion(record: VersionRecord) {
       await inner.insertVersion(record);
@@ -123,12 +131,12 @@ test("a concurrent apply of the same content returns the existing version", asyn
 });
 
 test("a concurrent apply of other content takes the next free number", async () => {
-  const inner = new MemoryAgentStore();
+  const inner = newStore();
   await applyAgentSpec(inner, "org-a", CHANGED); // version 1 is someone else's content
   let numberCalls = 0;
   const racing: AgentStore = {
     findVersion: (org, agent, id) => inner.findVersion(org, agent, id),
-    findSandbox: async () => null,
+    modelHarness: async () => "claude-code" as const,
     async latestNumber(org, agent) {
       numberCalls += 1;
       return numberCalls === 1 ? 0 : inner.latestNumber(org, agent); // stale on the first read
@@ -144,7 +152,7 @@ test("a concurrent apply of other content takes the next free number", async () 
 test("apply gives up after repeated conflicts instead of looping forever", async () => {
   const always: AgentStore = {
     findVersion: async () => null,
-    findSandbox: async () => null,
+    modelHarness: async () => "claude-code" as const,
     latestNumber: async () => 0,
     insertVersion: async () => {
       throw new DuplicateVersionError("always");
@@ -153,25 +161,15 @@ test("apply gives up after repeated conflicts instead of looping forever", async
   await assert.rejects(applyAgentSpec(always, "org-a", EXAMPLE), DuplicateVersionError);
 });
 
-const NAMED = EXAMPLE.replace(/^sandbox:\n(  .*\n)+/m, "sandbox:\n  id: shared-dev\n");
+test("an automation names no sandbox, and its model must be enabled with the harness it names (P14.1 D7, D11)", async () => {
+  const store = newStore();
+  const withSandbox = await applyAgentSpec(store, "org-a", `${EXAMPLE}\nsandbox:\n  provider: e2b\n`);
+  assert.deepEqual(withSandbox.ok ? [] : withSandbox.errors.map((e) => e.path), ["sandbox"]);
 
-test("an agent names a sandbox record: the record decides the shape, and a clash or a missing record is refused (P5.1 D2)", async () => {
-  const store = new MemoryAgentStore();
-  store.sandboxes.push({ org: "org-a", id: "shared-dev", provider: "e2b", cpu: 2, memory_gib: 4, image: null, timeout_minutes: 10, connection: null });
+  const disabled = await applyAgentSpec(store, "org-a", EXAMPLE.replace("claude-sonnet-5-5", "claude-opus-5-5"));
+  assert.deepEqual(disabled.ok ? [] : disabled.errors.map((e) => e.path), ["run.model.id"]);
 
-  const applied = await applyAgentSpec(store, "org-a", NAMED);
-  assert.ok(applied.ok);
-  assert.match(store.rows[0]!.canonical, /"sandbox":\{"cpu":2,"id":"shared-dev","image":null,"memory_gib":4,"provider":"e2b","timeout_minutes":10\}/);
-
-  const matching = NAMED.replace("sandbox:\n  id: shared-dev\n", "sandbox:\n  id: shared-dev\n  cpu: 2\n");
-  assert.ok((await applyAgentSpec(store, "org-a", matching)).ok, "a repeated field that matches the record is fine");
-
-  const clash = await applyAgentSpec(store, "org-a", NAMED.replace("sandbox:\n  id: shared-dev\n", "sandbox:\n  id: shared-dev\n  cpu: 4\n"));
-  assert.deepEqual(clash.ok ? [] : clash.errors.map((e) => e.path), ["sandbox.cpu"]);
-
-  const missing = await applyAgentSpec(store, "org-a", NAMED.replace("shared-dev", "other"));
-  assert.deepEqual(missing.ok ? [] : missing.errors.map((e) => e.path), ["sandbox.id"]);
-
-  const otherOrg = await applyAgentSpec(store, "org-b", NAMED);
-  assert.equal(otherOrg.ok, false, "a record of one organization is not visible to another");
+  const otherHarness = await applyAgentSpec(store, "org-a", EXAMPLE.replace("harness: claude-code", "harness: codex"));
+  assert.ok(!otherHarness.ok && otherHarness.errors.some((e) => e.path === "run.harness"));
+  assert.equal(store.rows.length, 0, "a refused automation stores nothing");
 });

@@ -10,12 +10,16 @@
 import { parseDocument } from "yaml";
 import { z } from "zod";
 import { findCredentialKinds } from "./secret-scan.ts";
+import { registry } from "../gateway/registry.ts";
 
 export const HARNESSES = ["claude-code", "codex"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
-export const PROVIDERS = ["e2b", "daytona", "instabox", "freestyle"] as const;
+export const PROVIDERS = ["e2b", "daytona", "instabox", "freestyle", "device"] as const;
 export type Provider = (typeof PROVIDERS)[number];
+/** The providers whose connection holds a provider API key (P8.1). A device connection holds the device's id instead (P16.1 D2). */
+export const KeyedProvider = z.enum(PROVIDERS).exclude(["device"]);
+export type KeyedProvider = z.infer<typeof KeyedProvider>;
 
 export interface SpecIssue {
   path: string;
@@ -45,21 +49,17 @@ export interface Secret {
   used_by: string[];
 }
 
-export interface SandboxSpec {
+/** A sandbox record's size (P5.1 D1, P8.1 D7). Sessions name one, or get the org's default; an automation never sets it (P14.1 D7). */
+export interface SandboxRecord {
   provider: Provider;
   /** E2B: null means the base image's own size. */
   cpu: number | null;
   memory_gib: number | null;
   timeout_minutes: number;
   image: string | null;
-  /** P5.1: the named sandbox record this agent runs on, or null for a fresh machine per session. */
-  id: string | null;
   /** P8.1 D7: the provider connection (its stored key) to run on, or null for the provider's only connection. */
   connection: string | null;
 }
-
-/** The size of a sandbox record: a sandbox block without its id (P5.1 D1). */
-export type SandboxRecord = Omit<SandboxSpec, "id">;
 
 /** P5.1 D1: the id a user chooses for a named sandbox. It never reaches a provider or a shell. */
 export const SandboxId = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, "must be 1 to 63 lowercase letters, digits or dashes, starting with a letter");
@@ -71,15 +71,32 @@ export const ConnectionName = z.string().regex(CONNECTION_RE, CONNECTION_HINT);
 /** The name `provider add` uses when none is given (P8.1 D2). */
 export const DEFAULT_CONNECTION = "default";
 
+/** P12.1 D13, P15.2 D9: the tool connectors the agent may use, keyed by registry name. Absent means none. Each entry is checked by its
+ * connector's own options schema, and a name no connector has is refused with the names there are. */
+const TOOLS = registry.filter((def) => def.options);
+const Known = z.object(Object.fromEntries(TOOLS.map((def) => [def.name, def.options!.optional()])));
+export const Connectors = z.record(z.string(), z.unknown())
+  .superRefine((value, ctx) => {
+    for (const name of Object.keys(value)) {
+      if (!TOOLS.some((def) => def.name === name)) {
+        ctx.addIssue({ code: "custom", path: [name], message: `unknown connector ${name}: one of ${TOOLS.map((def) => def.name).join(", ")}` });
+      }
+    }
+  })
+  .pipe(Known);
+export type Connectors = z.output<typeof Known>;
+
+/** An automation (P14.1 D7): a saved profile a session may apply. Every field but `agent` is optional. */
 export interface AgentSpec {
   agent: { name: string; description: string };
-  run: { harness: Harness; model: { id: string } };
-  sandbox: SandboxSpec;
+  /** The model and harness a session that applies it starts on. The model decides the harness (D11). */
+  run?: { harness?: Harness; model?: { id: string } };
   instructions: Instruction[];
   mcp_servers: McpServer[];
-  permissions: { allow: Rule[]; deny: Rule[] };
+  permissions?: { allow: Rule[]; deny: Rule[] };
   secrets: Secret[];
   env: Record<string, string>;
+  connectors?: Connectors;
 }
 
 export type ParseResult = { ok: true; spec: AgentSpec } | { ok: false; issues: SpecIssue[] };
@@ -94,6 +111,8 @@ interface SandboxRules {
   memoryRange?: readonly [number, number];
   defaults: { cpu: number | null; memory_gib: number | null };
   timeout: { min: number; max: number | null };
+  /** The computer's own size and no image: a spec that sets cpu, memory_gib or image is refused (P16.1 D1). */
+  fixed?: true;
 }
 
 const SANDBOX_RULES: Record<Provider, SandboxRules> = {
@@ -130,9 +149,18 @@ const SANDBOX_RULES: Record<Provider, SandboxRules> = {
     defaults: { cpu: null, memory_gib: null },
     timeout: { min: 1, max: null },
   },
+  // A device is a computer the person already has (P16.1): its size and software are its own.
+  device: { fixed: true, defaults: { cpu: null, memory_gib: null }, timeout: { min: 1, max: null } },
 };
 
 export const DEFAULT_TIMEOUT_MINUTES = 10;
+
+/** A sandbox's size when its record or session names none: the provider's defaults (P5.1 D7). */
+export const defaultSize = (provider: Provider) => ({
+  cpu: SANDBOX_RULES[provider].defaults.cpu,
+  memory_gib: SANDBOX_RULES[provider].defaults.memory_gib,
+  timeout_minutes: DEFAULT_TIMEOUT_MINUTES,
+});
 
 // ---- patterns -----------------------------------------------------------------------
 
@@ -151,14 +179,12 @@ const HEADER_PATH_RE = /^mcp_servers\[\d+\]\.headers\.[^.]+$/;
 
 type Obj = Record<string, unknown>;
 
-const TOP_LEVEL = ["agent", "run", "sandbox", "instructions", "mcp_servers", "permissions", "secrets", "env"];
-const REQUIRED_TOP_LEVEL = ["agent", "run", "sandbox", "instructions"];
+// P14.1 D7: an automation has no sandbox block; the session names its sandbox. Only `agent` is required.
+const TOP_LEVEL = ["agent", "run", "instructions", "mcp_servers", "permissions", "secrets", "env", "connectors"];
+const REQUIRED_TOP_LEVEL = ["agent"];
 
-/**
- * Parses and validates one agent spec. Returns the spec with defaults filled, or every issue found. `record` is the named
- * sandbox the file's sandbox.id refers to, looked up by the caller (see sandboxIdOf); without it such a file is refused.
- */
-export function parseAgentSpec(text: string, record?: SandboxRecord): ParseResult {
+/** Parses and validates one automation (agent spec). Returns the spec with defaults filled, or every issue found. */
+export function parseAgentSpec(text: string): ParseResult {
   const issues = new Issues();
 
   const doc = parseDocument(text, { uniqueKeys: true });
@@ -200,17 +226,17 @@ export function parseAgentSpec(text: string, record?: SandboxRecord): ParseResul
 
   const agent = readAgent(issues, obj.agent);
   const run = readRun(issues, obj.run);
-  const sandbox = readSandbox(issues, obj.sandbox, record);
   const instructions = readInstructions(issues, obj.instructions);
   const servers = readMcpServers(issues, obj.mcp_servers);
   const permissions = readPermissions(issues, obj.permissions);
   const secrets = readSecrets(issues, obj.secrets);
   const env = readEnv(issues, obj.env);
+  const connectors = readConnectors(issues, obj.connectors);
 
   checkSecretReferences(issues, root, servers, secrets);
   checkEnvDoesNotShadowSecret(issues, env, secrets);
 
-  if (issues.list.length > 0 || !agent || !run || !sandbox || !instructions || !servers || !permissions || !secrets || !env) {
+  if (issues.list.length > 0 || !agent || !instructions || !servers || !secrets || !env) {
     return { ok: false, issues: issues.list };
   }
 
@@ -218,13 +244,13 @@ export function parseAgentSpec(text: string, record?: SandboxRecord): ParseResul
     ok: true,
     spec: {
       agent,
-      run,
-      sandbox,
+      ...(run ? { run } : {}),
       instructions,
       mcp_servers: servers,
-      permissions,
+      ...(permissions ? { permissions } : {}),
       secrets,
       env,
+      ...(connectors ? { connectors } : {}),
     },
   };
 }
@@ -240,107 +266,79 @@ function readAgent(issues: Issues, value: unknown): AgentSpec["agent"] | undefin
 }
 
 function readRun(issues: Issues, value: unknown): AgentSpec["run"] | undefined {
+  if (value === undefined || value === null) return undefined;
   const obj = readObject(issues, value, "run", ["harness", "model"]);
   if (!obj) return undefined;
-  const harness = readOneOf(issues, obj, "harness", "run", HARNESSES, true);
-  if (obj.model === undefined) issues.add("run.model", "is required");
+  const harness = readOneOf(issues, obj, "harness", "run", HARNESSES, false);
   const modelObj = readObject(issues, obj.model, "run.model", ["id"]);
   const modelId = modelObj ? readText(issues, modelObj, "id", "run.model", { required: true, pattern: MODEL_ID_RE, patternHint: "must be a model id such as claude-sonnet-5-5" }) : undefined;
-  if (harness === undefined || modelId === undefined) return undefined;
-  return { harness, model: { id: modelId } };
+  // P14.1 D11: the model decides the harness, so a harness needs a model to go with it.
+  if (harness !== undefined && obj.model === undefined) issues.add("run.model", "is required with run.harness: the model decides the harness");
+  if (obj.model !== undefined && modelId === undefined) return undefined; // the model's own issue is already listed
+  return { ...(harness === undefined ? {} : { harness }), ...(modelId === undefined ? {} : { model: { id: modelId } }) };
 }
 
-/** The sandbox block's fields that a named sandbox record sets (P5.1 D2). */
+/** A sandbox record's block (P5.1 D1). An automation never has one: a session names its sandbox (P14.1 D7). */
 const RECORD_KEYS = ["provider", "cpu", "memory_gib", "timeout_minutes", "image", "connection"] as const;
-const NamedBlock = z.object({ sandbox: z.object({ id: z.string() }) });
 
-/** The sandbox id an agent file names, read before its record is looked up. Undefined when the file names none. */
-export function sandboxIdOf(text: string): string | undefined {
-  try {
-    const doc = parseDocument(text, { uniqueKeys: true });
-    return doc.errors.length > 0 ? undefined : NamedBlock.safeParse(doc.toJS({ maxAliasCount: 0 })).data?.sandbox.id;
-  } catch {
-    return undefined; // parseAgentSpec reports the same text's error
-  }
-}
-
-/** A named sandbox's block: the record decides the shape, and a repeated field must equal the record (P5.1 D2). */
-function readNamedSandbox(issues: Issues, obj: Obj, record: SandboxRecord | undefined): SandboxSpec | undefined {
-  const named = SandboxId.safeParse(obj.id);
-  if (!named.success) {
-    issues.add("sandbox.id", named.error.issues[0]!.message);
-    return undefined;
-  }
-  if (!record) {
-    issues.add("sandbox.id", `no sandbox named ${named.data} in this organization; run sandbox apply first`);
-    return undefined;
-  }
-  const clashes = RECORD_KEYS.filter((key) => isSet(obj[key]) && obj[key] !== record[key]);
-  for (const key of clashes) issues.add(`sandbox.${key}`, `the sandbox record sets ${key} to ${record[key]}; remove this field or match the record`);
-  if (clashes.length > 0) return undefined;
-  // Only the size fields: a store's row may carry more (its org, its state), and none of that belongs in the version.
-  const { provider, cpu, memory_gib, timeout_minutes, image, connection } = record;
-  return { provider, cpu, memory_gib, timeout_minutes, image, connection, id: named.data };
-}
-
-/** A sandbox record's size, checked by the same rules as an agent's sandbox block (P5.1 D1, D7). */
+/** A sandbox record's size, checked by the same rules as a sandbox block (P5.1 D1, D7). */
 export function parseSandboxRecord(value: unknown): { ok: true; sandbox: SandboxRecord } | { ok: false; issues: SpecIssue[] } {
   const issues = new Issues();
   const sandbox = readSandbox(issues, value);
   if (!sandbox || issues.list.length > 0) return { ok: false, issues: issues.list };
-  const { id: _none, ...record } = sandbox;
-  return { ok: true, sandbox: record };
+  return { ok: true, sandbox };
 }
 
-function readSandbox(issues: Issues, value: unknown, record?: SandboxRecord): SandboxSpec | undefined {
-  const obj = readObject(issues, value, "sandbox", ["id", ...RECORD_KEYS]);
+function readSandbox(issues: Issues, value: unknown): SandboxRecord | undefined {
+  const obj = readObject(issues, value, "sandbox", RECORD_KEYS);
   if (!obj) return undefined;
-  if (isSet(obj.id)) return readNamedSandbox(issues, obj, record);
   const provider = readOneOf(issues, obj, "provider", "sandbox", PROVIDERS, true);
   if (provider === undefined) return undefined;
   const rules = SANDBOX_RULES[provider];
   const path = "sandbox";
 
-  const cpuSet = isSet(obj.cpu);
-  const memSet = isSet(obj.memory_gib);
-  const cpuIn = rules.pairs ? [1, 64] : rules.cpuRange!;
-  const memIn = rules.pairs ? [1, 128] : rules.memoryRange!;
-  const cpuValue = cpuSet ? readInteger(issues, obj, "cpu", path, cpuIn[0], cpuIn[1]) : undefined;
-  const memValue = memSet ? readInteger(issues, obj, "memory_gib", path, memIn[0], memIn[1]) : undefined;
-
-  let cpu: number | null;
-  let memory: number | null;
+  let cpu: number | null = null;
+  let memory: number | null = null;
   let sizesOk = true;
-  if (rules.pairs) {
-    const allowed = rules.pairs.map(([c, m]) => `${c} vCPU with ${m} GiB`).join("; ");
-    if (!cpuSet && !memSet) {
-      cpu = rules.defaults.cpu;
-      memory = rules.defaults.memory_gib;
-    } else if (cpuSet !== memSet) {
-      issues.add(path, `${provider}: cpu and memory_gib must be set together; allowed sizes are ${allowed}`);
-      sizesOk = false;
-      cpu = null;
-      memory = null;
-    } else if (cpuValue !== undefined && memValue !== undefined) {
-      if (rules.pairs.some(([c, m]) => c === cpuValue && m === memValue)) {
-        cpu = cpuValue;
-        memory = memValue;
-      } else {
-        issues.add(path, `${provider}: ${cpuValue} vCPU with ${memValue} GiB is not an allowed size; allowed sizes are ${allowed}`);
+  if (rules.fixed) {
+    for (const key of ["cpu", "memory_gib", "image"] as const) {
+      if (isSet(obj[key])) {
+        issues.add(child(path, key), `${provider}: a ${provider} sandbox has its computer's own size and image; remove ${key}`);
         sizesOk = false;
-        cpu = null;
-        memory = null;
       }
-    } else {
-      sizesOk = false; // a field-level issue was already reported
-      cpu = null;
-      memory = null;
     }
   } else {
-    cpu = cpuValue ?? rules.defaults.cpu;
-    memory = memValue ?? rules.defaults.memory_gib;
-    if (cpuSet && cpuValue === undefined) sizesOk = false;
-    if (memSet && memValue === undefined) sizesOk = false;
+    const cpuSet = isSet(obj.cpu);
+    const memSet = isSet(obj.memory_gib);
+    const cpuIn = rules.pairs ? [1, 64] : rules.cpuRange!;
+    const memIn = rules.pairs ? [1, 128] : rules.memoryRange!;
+    const cpuValue = cpuSet ? readInteger(issues, obj, "cpu", path, cpuIn[0], cpuIn[1]) : undefined;
+    const memValue = memSet ? readInteger(issues, obj, "memory_gib", path, memIn[0], memIn[1]) : undefined;
+    if (rules.pairs) {
+      const allowed = rules.pairs.map(([c, m]) => `${c} vCPU with ${m} GiB`).join("; ");
+      if (!cpuSet && !memSet) {
+        cpu = rules.defaults.cpu;
+        memory = rules.defaults.memory_gib;
+      } else if (cpuSet !== memSet) {
+        issues.add(path, `${provider}: cpu and memory_gib must be set together; allowed sizes are ${allowed}`);
+        sizesOk = false;
+      } else if (cpuValue !== undefined && memValue !== undefined) {
+        if (rules.pairs.some(([c, m]) => c === cpuValue && m === memValue)) {
+          cpu = cpuValue;
+          memory = memValue;
+        } else {
+          issues.add(path, `${provider}: ${cpuValue} vCPU with ${memValue} GiB is not an allowed size; allowed sizes are ${allowed}`);
+          sizesOk = false;
+        }
+      } else {
+        sizesOk = false; // a field-level issue was already reported
+      }
+    } else {
+      cpu = cpuValue ?? rules.defaults.cpu;
+      memory = memValue ?? rules.defaults.memory_gib;
+      if (cpuSet && cpuValue === undefined) sizesOk = false;
+      if (memSet && memValue === undefined) sizesOk = false;
+    }
   }
 
   const timeoutSet = isSet(obj.timeout_minutes);
@@ -358,18 +356,14 @@ function readSandbox(issues: Issues, value: unknown, record?: SandboxRecord): Sa
     timeout_minutes: timeoutValue,
     image: image ?? null,
     connection: connection ?? null,
-    id: null,
   };
 }
 
+/** P14.1 D2: an automation with no instructions has none; the default is empty. */
 function readInstructions(issues: Issues, value: unknown): Instruction[] | undefined {
-  if (value === undefined) return undefined; // reported as required by the caller
+  if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) {
-    issues.add("instructions", "must be a non-empty list of blocks");
-    return undefined;
-  }
-  if (value.length === 0) {
-    issues.add("instructions", "must have at least one block");
+    issues.add("instructions", "must be a list of blocks");
     return undefined;
   }
   const seen = new Set<string>();
@@ -428,8 +422,9 @@ function readMcpServers(issues: Issues, value: unknown): McpServer[] | undefined
   return ok ? out.sort((a, b) => a.name.localeCompare(b.name)) : undefined;
 }
 
+/** P14.1 D2: absent means the session's defaults apply (src/session/defaults.ts), so it stays absent here. */
 function readPermissions(issues: Issues, value: unknown): { allow: Rule[]; deny: Rule[] } | undefined {
-  if (value === undefined || value === null) return { allow: [], deny: [] };
+  if (value === undefined || value === null) return undefined;
   const obj = readObject(issues, value, "permissions", ["allow", "deny"]);
   if (!obj) return undefined;
   const allow = readRules(issues, obj.allow, "permissions.allow");
@@ -519,6 +514,14 @@ function readUsedBy(issues: Issues, value: unknown, path: string): string[] | un
     out.push(item);
   });
   return ok ? out : undefined;
+}
+
+function readConnectors(issues: Issues, value: unknown): Connectors | undefined {
+  if (value === undefined || value === null) return undefined;
+  const parsed = Connectors.safeParse(value);
+  if (parsed.success) return parsed.data;
+  for (const issue of parsed.error.issues) issues.add(["connectors", ...issue.path.map(String)].join("."), issue.message);
+  return undefined;
 }
 
 function readEnv(issues: Issues, value: unknown): Record<string, string> | undefined {

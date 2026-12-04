@@ -3,14 +3,19 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import type { EventInput } from "../storage/entities.ts";
+import { maskKeys, type EventInput } from "../storage/entities.ts";
 import { appendEvent, appendEvents, audit, many, mintPlaceholder, one, payers, type Db } from "../storage/store.ts";
-import type { Harness } from "../agent-spec/index.ts";
+import { defaultSize, type Harness } from "../agent-spec/index.ts";
+import { DEFAULT_CONNECTORS, DEFAULT_INSTRUCTIONS, DEFAULT_PERMISSIONS } from "../session/defaults.ts";
+import type { ToolServer } from "../gateway/definition.ts";
+import { NoConnectionError, resolveConnection } from "../session/resolve.ts";
 import { quote } from "../sandbox/adapter.ts";
 import { BuildState, ImageBuildError } from "../sandbox/provision.ts";
 import { payerFor, type ProxiedProvider } from "../credentials/credentials.ts";
-import { buildLock, NoConnectionError, resolveConnection, sandboxFor } from "./connections.ts";
-import { SandboxGoneError, type Adapters, type SandboxAdapter } from "./ports.ts";
+import type { HarnessSpec } from "../harness/spec.ts";
+import { buildLock, sandboxFor } from "./connections.ts";
+import { planTools, toolEnv, toolServers, withServers, type ToolSettings } from "./gateway.ts";
+import { DeviceOfflineError, SandboxGoneError, type Adapters, type SandboxAdapter } from "./ports.ts";
 import { endTurn, MachineRow, renewLease, type Turn } from "./queue.ts";
 
 /** Another worker holds the lease now. This one stops without touching anything. */
@@ -18,10 +23,12 @@ class LeaseLostError extends Error {}
 
 export interface TurnConfig {
   worker: string; leaseMs: number; pollMs: number; secret: Buffer;
+  /** Claims of one turn before an unexpected error fails it (AGENTBASE_TURN_ATTEMPTS). */
+  attempts: number;
   /** P10.1 D1: where sandboxes reach the model proxy. */
   modelProxyUrl: string;
-  /** P10.1 D11: the people whose subscription may be routed through it. */
-  subscriptionUsers: string[];
+  /** P12.1: where the tool connectors are reached, and the App's identity for commit authorship. */
+  tools: ToolSettings;
 }
 
 /**
@@ -45,25 +52,21 @@ const IMAGE_NOTICE: Record<BuildState, string> = {
 const MACHINE = "id, provider, provider_sandbox_id, state, cpu, memory_gib, image, connection, org_id";
 
 /**
- * D2, D3, P5.1 D1: the machine a turn runs on. A named sandbox is found by its id, and its instance is created later, by its
- * first session. An ephemeral one is written with its session in one statement, so no machine row exists without its session.
+ * D2, D3, P5.1 D1, P14.1 D1: the machine a turn runs on. A session on a named sandbox has that record's machine. Any other session
+ * gets its own, made from the provider and connection the session stored, at the provider's default size. The machine row is written
+ * with its session in one statement, so no machine row exists without its session.
  */
 async function machineFor(db: Db, turn: Turn): Promise<MachineRow> {
   if (turn.machine_id) return one(db, MachineRow, `SELECT ${MACHINE} FROM machines WHERE id = $1`, [turn.machine_id]);
-  const { provider, cpu, memory_gib, image, timeout_minutes, connection, id: named } = turn.spec.sandbox;
-  if (named) {
-    const [row] = await many(db, MachineRow, `SELECT ${MACHINE} FROM machines WHERE org_id = $1 AND name = $2 AND state IS DISTINCT FROM 'destroyed'`, [turn.org_id, named]);
-    if (!row) throw new SandboxGoneError(`sandbox ${named} is gone: its record was deleted`);
-    await db.query("UPDATE sessions SET machine_id = $2 WHERE id = $1", [turn.session_id, row.id]);
-    return row;
-  }
+  if (!turn.provider) throw new NoConnectionError("this session has no sandbox: start it again"); // a session always stores one (P14.1 D3)
+  const { cpu, memory_gib, timeout_minutes } = defaultSize(turn.provider);
   return one(db, MachineRow,
     `WITH m AS (
-       INSERT INTO machines (org_id, session_id, provider, state, cpu, memory_gib, image, timeout_minutes, connection)
-       SELECT org_id, id, $2, 'creating', $3, $4, $5, $6, $7 FROM sessions WHERE id = $1 RETURNING *),
+       INSERT INTO machines (org_id, session_id, provider, state, cpu, memory_gib, timeout_minutes, connection)
+       SELECT org_id, id, $2, 'creating', $3, $4, $5, $6 FROM sessions WHERE id = $1 RETURNING *),
      s AS (UPDATE sessions SET machine_id = (SELECT id FROM m) WHERE id = $1)
      SELECT ${MACHINE} FROM m`,
-    [turn.session_id, provider, cpu, memory_gib, image, timeout_minutes, connection]);
+    [turn.session_id, turn.provider, cpu, memory_gib, timeout_minutes, turn.connection]);
 }
 
 /**
@@ -101,9 +104,19 @@ async function ensureMachine(db: Db, adapters: Adapters, cfg: TurnConfig, turn: 
   return { sandbox, sandboxId: row.provider_sandbox_id };
 }
 
+/** P14.1 D2, D7: what the harness runs: the automation's instructions and permissions where it sets them, the defaults where it does not. */
+function harnessSpec(turn: Turn): HarnessSpec {
+  return {
+    run: { harness: turn.harness, model: { id: turn.model } },
+    instructions: turn.profile?.instructions ?? DEFAULT_INSTRUCTIONS,
+    mcp_servers: [],
+    permissions: turn.profile?.permissions ?? DEFAULT_PERMISSIONS,
+  };
+}
+
 export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn: Turn): Promise<void> {
-  const { run } = turn.spec;
-  const harness = adapters.harnesses[run.harness];
+  const spec = harnessSpec(turn);
+  const harness = adapters.harnesses[turn.harness];
   const emit = (e: EventInput) => appendEvent(db, turn.org_id, turn.session_id, { message_id: turn.id, ...e });
   const end = async (message: "done" | "failed", session: "idle" | "failed") => {
     if (await endTurn(db, turn, cfg.worker, { message, session })) {
@@ -118,24 +131,27 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
   };
 
   try {
+    // A turn of a session stopped while it waited is ended before any provider call, so it never holds a worker.
+    // A harness it already started is ended with the session's sandbox (P5.1: a shared one keeps running until it exits).
+    if (!(await stillRunning())) return await end("failed", "failed");
     // P3.3 D4: no credential means the session fails before any sandbox is created.
-    const proxied = PROXIED[run.harness];
+    const proxied = PROXIED[turn.harness];
     const userId = turn.user_id;
     const refusal = async (reason: string) => {
       await emit({ kind: "turn_failed", payload: { reason } });
       await end("failed", "failed");
     };
-    if (!proxied) return await refusal(`${run.harness} has no model credential yet: it needs an OpenAI API key (P10.1 D6)`);
-    // P9.1 D3: the sender's subscription pays when the operator allows it, else the org's key, else the turn fails here.
-    const allowed = userId !== null && cfg.subscriptionUsers.includes(userId);
-    const have = await payers(db, turn.org_id, userId, proxied.provider);
-    const payer = payerFor({ ...have, allowed });
+    if (!proxied) return await refusal(`${turn.harness} has no model credential yet: it needs an OpenAI API key (P10.1 D6)`);
+    // P9.1 D3: the sender's subscription pays when they have one, else the org's key, else the turn fails here.
+    const payer = payerFor(await payers(db, turn.org_id, userId, proxied.provider));
     if (!payer) {
-      return await refusal(have.subscription && !allowed
-        ? "subscription routing is not enabled for you (P10.1 D11)"
-        : `no subscription or org key: run agentbase login claude, or ask an owner or admin to add the org's ${proxied.provider} key`);
+      return await refusal(`no subscription or org key: run agentbase login claude, or ask an owner or admin to add the org's ${proxied.provider} key`);
     }
     await audit(db, turn.org_id, userId, "turn.paid_by", turn.id, { payer });
+    // P12.1 D4, D5, P14.1 D5: the connections are chosen before any sandbox exists. One that is missing is skipped and named.
+    // A turn with no automation connectors takes the GitHub connection's own access (write when the connection is write).
+    const { planned: tools, notices } = await planTools(db, cfg.tools, turn.profile?.connectors ?? DEFAULT_CONNECTORS, turn.org_id, userId,
+      turn.shared, turn.profile?.connectors === undefined);
 
     const { sandbox, sandboxId } = await ensureMachine(db, adapters, cfg, turn,
       (reason) => emit({ kind: "session_status", payload: { status: "running", reason } }));
@@ -143,10 +159,25 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
     // D2, D3: the message row says whether the harness already started. A reattach reads the same log.
     let { process_id: pid, log_path: logPath } = turn;
     if (!pid || !logPath) {
+      // P14.1 D5: the notice is posted once, when the harness starts, not again when a crashed turn is picked up.
+      if (notices.length > 0) await emit({ kind: "session_status", payload: { status: "running", reason: `connections: ${notices.join("; ")}` } });
       // P10.1 D3: the sandbox gets a placeholder for this message and the proxy's address, never the credential.
-      const env = Object.entries(proxied.env(cfg.modelProxyUrl, await mintPlaceholder(db, turn.id, userId, proxied.provider)))
-        .map(([name, value]) => `${name}=${quote(value)}`).join(" ");
-      ({ pid, logPath } = await sandbox.start(sandboxId, `${env} ${harness.command(turn.spec, turn.text, turn.harness_session_id)}`, turn.id));
+      // P10.1 D3, P12.1 D3: each connector gets its own placeholder for this message. The environment never holds a credential.
+      const vars: Record<string, string> = { ...proxied.env(cfg.modelProxyUrl, await mintPlaceholder(db, turn.id, userId, proxied.provider)) };
+      const servers: ToolServer[] = [];
+      for (const tool of tools) {
+        const placeholder = await mintPlaceholder(db, turn.id, userId, tool.name, tool.connection.id, tool.scope);
+        Object.assign(vars, toolEnv(tool, placeholder));
+        servers.push(...toolServers(tool, placeholder));
+      }
+      const run = withServers(spec, servers);
+      if (tools.length) {
+        await audit(db, turn.org_id, userId, "turn.connections", turn.id, {
+          connections: tools.map((t) => ({ connector: t.name, connection: t.connection.id, scope: t.connection.user_id ? "personal" : "org" })),
+        });
+      }
+      const env = Object.entries(vars).map(([name, value]) => `${name}=${quote(value)}`).join(" ");
+      ({ pid, logPath } = await sandbox.start(sandboxId, `${env} ${harness.command(run, turn.text, turn.harness_session_id)}`, turn.id));
       await db.query("UPDATE messages SET process_id = $2, log_path = $3 WHERE id = $1 AND lease_owner = $4", [turn.id, pid, logPath, cfg.worker]);
     }
 
@@ -167,7 +198,7 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
       for (let at = 0; at < usable;) {
         const newline = chunk.indexOf(10, at);
         const stop = newline < 0 ? usable : newline;
-        const line = chunk.toString("utf8", at, stop);
+        const line = maskKeys(chunk.toString("utf8", at, stop));
         at = stop + 1;
         if (!line.trim()) continue;
         const parsed = harness.parse(line);
@@ -191,8 +222,13 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
     await end(final?.kind === "turn_completed" ? "done" : "failed", "idle");
   } catch (err) {
     if (err instanceof LeaseLostError) return;
-    if (!(err instanceof SandboxGoneError || err instanceof NoConnectionError || err instanceof ImageBuildError)) throw err; // the lease runs out and another worker tries again
-    await emit({ kind: "turn_failed", payload: { reason: err.message } });
-    await end("failed", "failed");
+    // P16.1 D5: an offline device fails the message but leaves the session usable, since its files are intact on the computer.
+    const offline = err instanceof DeviceOfflineError;
+    const known = offline || err instanceof SandboxGoneError || err instanceof NoConnectionError || err instanceof ImageBuildError;
+    if (!known && turn.attempts < cfg.attempts) throw err; // the lease runs out and another worker tries again
+    const reason = err instanceof Error ? err.message : String(err);
+    // An error that kept coming back (a provider quota, a call that timed out) fails this turn only: the session stays usable.
+    await emit({ kind: "turn_failed", payload: { reason: known ? reason : `gave up after ${turn.attempts} attempts: ${reason}` } });
+    await end("failed", offline || !known ? "idle" : "failed");
   }
 }

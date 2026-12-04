@@ -83,6 +83,18 @@ async function recordFailure(db: Db, keys: string[]): Promise<void> {
 
 // --- Signup and login ---
 
+const Made = z.object({ id: z.uuid(), org: z.uuid() });
+
+/** D2, P9.1 D1: a new person with a personal org they own, named after the email. One statement, so there is never a person without a membership. */
+async function personalOrg(db: Db, email: string, passwordHash: string | null, id: string): Promise<string> {
+  const made = await one(db, Made,
+    `WITH o AS (INSERT INTO orgs (name) VALUES ($1::text) RETURNING id),
+     u AS (INSERT INTO users (id, email, password_hash) VALUES ($3::uuid, $1::text, $2::text) RETURNING id),
+     m AS (INSERT INTO memberships (org_id, user_id, role) SELECT o.id, u.id, 'owner' FROM o, u RETURNING user_id, org_id)
+     SELECT user_id AS id, org_id AS org FROM m`, [email, passwordHash, id]);
+  return made.id;
+}
+
 /**
  * D2, P9.1 D1, D6: creates the person with either their membership of the org that added them (by email or by invite code) and
  * no org of their own, or, when nobody added them, a personal org they own named after the email. Each is one statement, so
@@ -92,7 +104,6 @@ export async function signup(db: Db, form: unknown): Promise<string> {
   const { email, password, invite } = Credentials.extend({ invite: z.string().trim().optional() }).parse(form);
   const hash = await hashPassword(password);
   const id = crypto.randomUUID();
-  const Made = z.object({ id: z.uuid(), org: z.uuid() });
   try {
     const added = await many(db, Made,
       `WITH claim AS (UPDATE invites SET redeemed_at = now(), redeemed_by = $2::uuid
@@ -105,14 +116,24 @@ export async function signup(db: Db, form: unknown): Promise<string> {
     for (const m of added) await audit(db, m.org, m.id, "invite.redeem", m.id);
     if (added[0]) return added[0].id;
     if (invite) throw new AuthError("the invite is invalid, used or expired");
-    const made = await one(db, Made,
-      `WITH o AS (INSERT INTO orgs (name) VALUES ($1::text) RETURNING id),
-       u AS (INSERT INTO users (id, email, password_hash) VALUES ($3::uuid, $1::text, $2::text) RETURNING id),
-       m AS (INSERT INTO memberships (org_id, user_id, role) SELECT o.id, u.id, 'owner' FROM o, u RETURNING user_id, org_id)
-       SELECT user_id AS id, org_id AS org FROM m`, [email, hash, id]);
-    return made.id;
+    return await personalOrg(db, email, hash, id);
   } catch (err) {
     if (err instanceof AuthError) throw err;
+    if ((err as { code?: string }).code === PG_UNIQUE_VIOLATION) throw new AuthError("could not create the account");
+    throw err;
+  }
+}
+
+/**
+ * Google sign-in (P1.5): the account with this email, which Google has verified, or a new one with a personal org, as signup
+ * makes it. A Google account has no password.
+ */
+export async function googleAccount(db: Db, email: string): Promise<string> {
+  const [user] = await many(db, z.object({ id: z.uuid() }), "SELECT id FROM users WHERE email = $1", [email]);
+  if (user) return user.id;
+  try {
+    return await personalOrg(db, email, null, crypto.randomUUID());
+  } catch (err) {
     if ((err as { code?: string }).code === PG_UNIQUE_VIOLATION) throw new AuthError("could not create the account");
     throw err;
   }
@@ -122,10 +143,10 @@ export async function signup(db: Db, form: unknown): Promise<string> {
 export async function login(db: Db, form: unknown, ip: string): Promise<string> {
   const { email, password } = Credentials.parse(form);
   const keys = throttleKeys(email, ip);
-  const [user] = await many(db, z.object({ id: z.uuid(), password_hash: z.string() }),
+  const [user] = await many(db, z.object({ id: z.uuid(), password_hash: z.string().nullable() }),
     "SELECT id, password_hash FROM users WHERE email = $1", [email]);
-  if (!user) await hashPassword(password); // an unknown email spends the same time as a known one
-  if (!user || !(await verifyPassword(user.password_hash, password)) || (await isLocked(db, keys))) {
+  if (!user?.password_hash) await hashPassword(password); // an unknown email, or a Google account, spends the same time as a known one
+  if (!user?.password_hash || !(await verifyPassword(user.password_hash, password)) || (await isLocked(db, keys))) {
     await recordFailure(db, keys);
     throw new AuthError("Login failed; Invalid user ID or password.");
   }

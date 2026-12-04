@@ -1,0 +1,5 @@
+# Shared sandbox on InstaBox, booted from the base image the worker builds on first use (agentbase-<recipe hash>). Safe to commit: no secret values.
+# Uses the provider connection saved with `agentbase provider add instabox` (the only one, named default).
+# Register it with: npm run cli -- sandbox apply src/agent-spec/examples/instabox-sandbox.yaml
+id: rift-shared
+provider: instabox

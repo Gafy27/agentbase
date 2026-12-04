@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { applyAgentSpec } from "../agent-spec/apply.ts";
+import { startSession } from "../session/start.ts";
+import { seal } from "../credentials/vault.ts";
 import { versionIdOf } from "../agent-spec/canonical.ts";
 import {
-  pgAgentStore, appendEvent, appendEvents, authenticate, createKey, createOrg, createSession, listEvents, migrate, revokeKey, sendMessage, stopSession,
+  pgAgentStore, putConnection, appendEvent, appendEvents, authenticate, createKey, createOrg, listEvents, migrate, revokeKey, sendMessage, stopSession,
 } from "./store.ts";
 
 const OWNER = { user: null, role: "owner" } as const;
@@ -17,13 +19,15 @@ async function setup() {
   await migrate(db);
   const a = await createOrg(db, "acme");
   const b = await createOrg(db, "other");
+  await putConnection(db, a.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key")); // a session needs a sandbox connection (P14.1 D3)
+  await putConnection(db, b.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key"));
   return { db, a, b, store: pgAgentStore(db) };
 }
 
 async function sessionOn(t: Awaited<ReturnType<typeof setup>>) {
   const applied = await applyAgentSpec(t.store, t.a.id, EXAMPLE);
   assert.ok(applied.ok);
-  const session = await createSession(t.db, t.a.id, { agent: applied.agent }, "hello");
+  const session = await startSession(t.db, t.a.id, { agent: applied.agent, text: "hello", user: null });
   return { applied, session };
 }
 
@@ -151,7 +155,7 @@ test("another org cannot see or write a session, or pin a session to a version i
   await assert.rejects(appendEvent(t.db, t.b.id, session.id, { kind: "message", payload: {} }));
   await assert.rejects(sendMessage(t.db, t.b.id, session.id, "hi"));
   await assert.rejects(stopSession(t.db, t.b.id, session.id));
-  await assert.rejects(createSession(t.db, t.b.id, { version_id: applied.versionId }, "hi"));
+  await assert.rejects(startSession(t.db, t.b.id, { agent: applied.agent, text: "hi", user: null }));
 });
 
 test("a session stays on its version after a later apply (P1.1 G3)", async () => {

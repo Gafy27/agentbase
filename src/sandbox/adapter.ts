@@ -3,7 +3,7 @@
 // So a provider needs no process or file API of its own, and adding one means writing one Driver.
 
 import { z } from "zod";
-import type { SandboxSpec } from "../agent-spec/index.ts";
+import type { SandboxRecord } from "../agent-spec/index.ts";
 import type { SandboxAdapter } from "../worker/ports.ts";
 import { ensureImage, type ImageBuilder, type Recipe } from "./provision.ts";
 
@@ -28,19 +28,53 @@ export const Config = z.object({
   AGENTBASE_IMAGE_STEP_MINUTES: z.coerce.number().int().positive().default(10),
   /** How often a worker looks for another worker's build to finish. */
   AGENTBASE_IMAGE_POLL_SECONDS: z.coerce.number().int().positive().default(15),
+  /** The longest one provider call may take (create, resume, list, a command). One that does not answer fails the turn. */
+  AGENTBASE_PROVIDER_CALL_SECONDS: z.coerce.number().int().positive().default(120),
   /** The InstaBox template a base snapshot is built on. It must provide Node 22 and apt. */
   INSTABOX_BASE_TEMPLATE: z.string().min(1).default("universal"),
+  /** P16.1 D4: how long a device's daemon may take to answer one command before the device counts as offline. */
+  AGENTBASE_DEVICE_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(30),
+  /** P16.1 D4: how often the driver reads a queued command's reply. */
+  AGENTBASE_DEVICE_POLL_MS: z.coerce.number().int().positive().default(200),
 });
 export type Config = z.infer<typeof Config>;
 
 /** The snapshot or template a sandbox starts from: the spec's own image, else the base image named by the recipe (P6.1 D3). */
-export const imageName = (spec: Pick<SandboxSpec, "image">, base: string) => spec.image ?? base;
+export const imageName = (spec: Pick<SandboxRecord, "image">, base: string) => spec.image ?? base;
 
 const Key = z.string().regex(/^[\w-]+$/); // it becomes part of a path in a shell command
 const Pid = z.coerce.number().int().positive();
 export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
-export function shellAdapter(driver: Driver, recipe: Recipe, cfg: Config): SandboxAdapter {
+/** A provider call that did not answer in time. The SDKs set no deadline of their own, and a call left waiting holds a worker for good. */
+export class ProviderTimeoutError extends Error {}
+
+/** `fn`, failing with ProviderTimeoutError once `ms` has passed. */
+const within = <A extends unknown[], R>(ms: number, name: string, fn: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ProviderTimeoutError(`the sandbox provider did not answer ${name} in ${ms / 1000}s`)), ms);
+  });
+  try {
+    return await Promise.race([fn(...args), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxAdapter {
+  const limit = cfg.AGENTBASE_PROVIDER_CALL_SECONDS * 1000;
+  // A build has its own deadline (AGENTBASE_IMAGE_BUILD_MINUTES), so buildImage is left as it is.
+  const driver: Driver = {
+    ...raw,
+    create: within(limit, "create", raw.create),
+    suspend: within(limit, "suspend", raw.suspend),
+    resume: within(limit, "resume", raw.resume),
+    destroy: within(limit, "destroy", raw.destroy),
+    list: within(limit, "list", raw.list),
+    exec: within(limit, "a command", raw.exec),
+    ...(raw.hasImage && { hasImage: within(limit, "an image lookup", raw.hasImage) }),
+  } as Driver;
   const { exec } = driver;
   return {
     imageTag: recipe.image,

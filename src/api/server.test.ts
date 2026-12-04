@@ -4,9 +4,10 @@ import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { PGlite } from "@electric-sql/pglite";
-import { open } from "../credentials/vault.ts";
-import { newSecret } from "../storage/entities.ts";
-import { appendEvent, createKey, createOrg, hashSecret, migrate } from "../storage/store.ts";
+import { z } from "zod";
+import { open, seal } from "../credentials/vault.ts";
+import { newSecret, SessionListing } from "../storage/entities.ts";
+import { appendEvent, createKey, createOrg, hashSecret, migrate, putConnection } from "../storage/store.ts";
 import { createServer, ServerConfig } from "./server.ts";
 
 // The provider check in tests: only this key is accepted, and the refusal echoes what it was given (P8.1 D4).
@@ -19,6 +20,7 @@ async function setup() {
   const db = new PGlite();
   await migrate(db);
   const [a, b] = [await createOrg(db, "acme"), await createOrg(db, "other")];
+  await putConnection(db, a.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key")); // a session needs a sandbox connection (P14.1 D3)
   const secret = randomBytes(32);
   const server = createServer(db, { pollMs: 10, secret, probe }).listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -108,7 +110,7 @@ test("a chat: create answers running, a message is refused while running, accept
 
 test("a client that reconnects with its last id gets every later event once (G2)", async () => {
   const t = await setup();
-  const { body: { id } } = await t.acme("POST", "/sessions", { version_id: t.applied.body.versionId, message: "hi" });
+  const { body: { id } } = await t.acme("POST", "/sessions", { agent: t.applied.body.agent, message: "hi" });
 
   // Live tail: the stream is open before the later events exist.
   const live = t.stream(t.acmeKey, id, { "last-event-id": "1" });
@@ -188,9 +190,8 @@ test("a named sandbox is created, shown, and refused while a session on it is ru
   assert.equal((await t.acme("GET", "/sandboxes/nope")).status, 404);
   assert.equal((await t.other("GET", "/sandboxes/shared-dev")).status, 404, "another organization cannot read it");
 
-  // The worker points a session at its record on the first turn (P5.1 D3). This test does that step by hand.
-  const { body: { id } } = await t.acme("POST", "/sessions", { version_id: t.applied.body.versionId, message: "hi" });
-  await t.db.query("UPDATE sessions SET machine_id = (SELECT id FROM machines WHERE name = 'shared-dev') WHERE id = $1", [id]);
+  // A session names its record when it is made (P14.1 D3), and the record's machine is then shared by every session on it.
+  const { body: { id } } = await t.acme("POST", "/sessions", { agent: t.applied.body.agent, sandbox: { id: "shared-dev" }, message: "hi" });
   assert.equal((await t.acme("DELETE", "/sandboxes/shared-dev")).status, 409, "a running session holds it");
   await t.finishTurn(id);
   assert.equal((await t.acme("DELETE", "/sandboxes/shared-dev")).status, 409, "an idle session holds it too");
@@ -204,6 +205,7 @@ test("a named sandbox is created, shown, and refused while a session on it is ru
 test("a provider key is checked, sealed and never returned; a refused key is not stored (P8.1 D1, D2, D4)", async () => {
   const t = await setup();
   const owner = await t.person(t.a, "owner@acme.test", "owner");
+  await t.db.query("DELETE FROM sandbox_connections"); // setup adds one; this test adds its own
   const refused = await owner.call("POST", "/providers", { provider: "e2b", key: "e2b-bad-key" });
   assert.equal(refused.status, 422);
   assert.equal(JSON.stringify(refused.body).includes("e2b-bad-key"), false, "the refusal does not repeat the key");
@@ -245,4 +247,75 @@ test("GET /health answers without a key, for the container's liveness check (P7.
   } finally {
     server.close();
   }
+});
+
+test("the session list shows what the caller may see, gives a title only to the person who started it, and pages (P13.1 D5, P9.1 D5)", async () => {
+  const t = await setup();
+  try {
+    const ana = await t.person(t.a, "ana@acme.test", "member");
+    const owner = await t.person(t.a, "owner@acme.test", "owner");
+    const agent = t.applied.body.agent;
+    const anas = await ana.call("POST", "/sessions", { agent, message: "Ana's private prompt\nsecond line" });
+    const orgs = await t.acme("POST", "/sessions", { agent, message: "org-wide run" }); // no person: the org's
+    const owners = await owner.call("POST", "/sessions", { agent, message: "owner's prompt" });
+    const listed = (body: unknown) => z.array(SessionListing).parse(body);
+    const rowOf = (body: unknown, id: string) => {
+      const row = listed(body).find((r) => r.id === id);
+      assert.ok(row, `no row for ${id}`);
+      return row;
+    };
+
+    const asAna = await ana.call("GET", "/sessions");
+    assert.equal(asAna.status, 200);
+    assert.equal(listed(asAna.body).find((r) => r.id === owners.body.id), undefined, "a member does not see the owner's session");
+    assert.deepEqual({ ...rowOf(asAna.body, anas.body.id), created_at: 0, last_activity: 0 }, {
+      id: anas.body.id, agent, status: "running", created_at: 0, last_activity: 0, mine: true, title: "Ana's private prompt",
+    }, "the title is the first line only");
+    assert.equal(rowOf(asAna.body, orgs.body.id).title, null, "the org's session has no person, so no title");
+    assert.equal(rowOf(asAna.body, orgs.body.id).mine, false);
+
+    const asOwner = await owner.call("GET", "/sessions");
+    assert.equal(rowOf(asOwner.body, anas.body.id).title, null, "an owner sees the session but not the text");
+    assert.equal(rowOf(asOwner.body, anas.body.id).mine, false);
+    assert.equal(rowOf(asOwner.body, owners.body.id).title, "owner's prompt");
+
+    assert.deepEqual(listed((await ana.call("GET", "/sessions?mine=true")).body).map((r) => r.id), [anas.body.id]);
+    assert.equal((await ana.call("GET", "/sessions?limit=1")).body.length, 1);
+    assert.equal((await ana.call("GET", "/sessions?limit=0")).status, 400);
+    assert.equal((await ana.call("GET", "/sessions?limit=101")).status, 400);
+    assert.equal((await ana.call("GET", "/sessions?mine=maybe")).status, 400);
+    assert.equal((await t.other("GET", "/sessions")).body.length, 0, "another org sees none of these (L2)");
+  } finally {
+    t.server.close();
+    t.server.closeAllConnections();
+  }
+});
+
+test("a session needs no automation; models and the org's default provider are read and set, and any member changes a session's model (P14.1 D1, D3, D9, D11)", async () => {
+  const t = await setup();
+  const owner = await t.person(t.a, "owner@acme.test", "owner");
+  const started = await t.acme("POST", "/sessions", { message: "hi" });
+  assert.equal(started.status, 201);
+  assert.equal(started.body.agent_version_id, null);
+  assert.equal(started.body.model, "claude-sonnet-5-5");
+
+  const models = await t.acme("GET", "/models");
+  assert.equal(models.body[0].id, "claude-sonnet-5-5", "the default comes first");
+  assert.equal(models.body[0].default, true);
+  assert.deepEqual(models.body.map((m: { id: string }) => m.id).sort(), ["claude-fable-5-2", "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "gpt-5-codex"]);
+
+  // The org's default provider is an owner's or admin's act; a key is not a person (P14.1 D3, L4).
+  assert.equal((await t.acme("PUT", "/default-provider", { provider: "e2b" })).status, 403);
+  assert.equal((await owner.call("PUT", "/default-provider", { provider: "daytona" })).status, 409, "no daytona connection");
+  assert.equal((await owner.call("PUT", "/default-provider", { provider: "e2b" })).status, 204);
+  assert.deepEqual((await owner.call("GET", "/default-provider")).body, { provider: "e2b" });
+
+  // Any member changes a session's model, and the next message runs on it (L5).
+  const { id } = started.body;
+  const changed = await owner.call("PATCH", `/sessions/${id}`, { model: "claude-opus-5-5" });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.body.model, "claude-opus-5-5");
+  assert.equal((await owner.call("PATCH", `/sessions/${id}`, { model: "nope" })).status, 409);
+  assert.equal((await t.acme("PATCH", `/sessions/${id}`, { model: "claude-haiku-5-5" })).status, 403, "a key without a person cannot");
+  t.server.close();
 });

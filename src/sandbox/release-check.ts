@@ -7,7 +7,7 @@
 
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { DEFAULT_TIMEOUT_MINUTES, PROVIDERS, type SandboxSpec } from "../agent-spec/index.ts";
+import { DEFAULT_TIMEOUT_MINUTES, KeyedProvider, type SandboxRecord } from "../agent-spec/index.ts";
 import { Config, imageName, type Driver } from "./adapter.ts";
 import { driverFor } from "./index.ts";
 import { loadRecipe, Tool } from "./provision.ts";
@@ -59,7 +59,7 @@ const errorText = (err: unknown) => (err instanceof Error ? err.message : String
  * Creates one sandbox, runs every probe in it, and destroys it. A probe that fails is recorded and the rest still run.
  * A failed create throws, and a failed destroy throws after the probes ran.
  */
-export async function checkProvider(driver: Driver, spec: SandboxSpec): Promise<Finding[]> {
+export async function checkProvider(driver: Driver, spec: SandboxRecord): Promise<Finding[]> {
   const id = await driver.create(spec, CHECK_TAG);
   try {
     const findings: Finding[] = [];
@@ -80,7 +80,7 @@ export async function checkProvider(driver: Driver, spec: SandboxSpec): Promise<
 async function main(): Promise<number> {
   const cfg = Config.parse(process.env);
   const recipe = loadRecipe();
-  const keys = PROVIDERS.flatMap((p) => {
+  const keys = KeyedProvider.options.flatMap((p) => {
     const key = process.env[`${p.toUpperCase()}_API_KEY`];
     return key ? [{ provider: p, key }] : [];
   });
@@ -90,7 +90,7 @@ async function main(): Promise<number> {
   }
   let failed = 0;
   for (const { provider, key } of keys) {
-    const spec: SandboxSpec = { provider, cpu: null, memory_gib: null, timeout_minutes: DEFAULT_TIMEOUT_MINUTES, image: null, connection: null, id: null };
+    const spec: SandboxRecord = { provider, cpu: null, memory_gib: null, timeout_minutes: DEFAULT_TIMEOUT_MINUTES, image: null, connection: null };
     console.log(`${provider}: ${imageName(spec, recipe.image)}`);
     const driver = driverFor(provider, cfg, key, recipe.image);
     const findings = await (async () => {

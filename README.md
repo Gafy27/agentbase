@@ -5,7 +5,7 @@
 Describe an agent in a YAML file, apply it, and chat with it from your terminal. Every chat runs a real coding harness (Claude Code or Codex) inside its own cloud sandbox (E2B, Daytona, InstaBox or Freestyle). The control plane stays outside the sandbox: it stores agents, sessions, messages and events in Postgres, starts and pauses sandboxes, and streams everything the agent does back to you.
 
 ```
- agent.yaml ──► agentbase agent apply ──► versioned agent (SHA-256 id)
+ automation.yaml ──► agentbase automation apply ──► versioned automation (SHA-256 id)
                                                  │
  terminal ──► agentbase chat ──► session API ──► Postgres (sessions, messages, events)
                                       ▲                    │
@@ -29,11 +29,11 @@ Describe an agent in a YAML file, apply it, and chat with it from your terminal.
 | | |
 |---|---|
 | **Agent specs** | One YAML file: harness, model, sandbox, instructions, MCP servers, permission rules, secrets, env. Every problem is reported at once, with its path. |
-| **Versioned agents** | `agent apply` stores an immutable, content-hashed version per org. `agent list` shows what you have. |
+| **Versioned automations** | `automation apply` stores an immutable, content-hashed version per org. `automation list` shows what you have. A session can start without one. |
 | **Chat from a terminal** | `chat` opens a session, streams the agent's events live, and `stop` ends it. |
 | **Four sandbox providers** | E2B, Daytona, InstaBox and Freestyle, each behind the same adapter. Idle sandboxes pause after a grace period and resume on the next message. |
 | **Two harnesses** | Claude Code and Codex, run headless in a per-session folder. |
-| **Accounts without an IdP** | Email and password signup, Argon2id hashing (OWASP minimum), hashed server-side sessions, and a browser handoff that gives the CLI its token. |
+| **Accounts** | Email and password signup, or Log in with Google (verified email, no password stored), Argon2id hashing (OWASP minimum), hashed server-side sessions, and a browser handoff that gives the CLI its token. |
 | **Machine access** | Organization API keys for scripts and CI, hashed at rest. |
 | **Shared sandboxes** | Named, org-scoped sandboxes that several agents or sessions can use, with per-session folders. |
 
@@ -63,9 +63,9 @@ npm run worker             # runs turns in sandboxes
 # 5. Use the CLI
 npm run cli -- login
 npm run cli -- login claude            # connect a Claude subscription (optional)
-npm run cli -- agent apply src/agent-spec/examples/support-triage.agent.yaml
-npm run cli -- agent list
-npm run cli -- chat support-triage
+npm run cli -- automation apply src/agent-spec/examples/support-triage.agent.yaml
+npm run cli -- automation list
+npm run cli -- chat support-triage     # a session on an automation; `chat` alone starts one with none
 npm run cli -- stop <session-id>
 ```
 
@@ -130,16 +130,45 @@ More examples live in [`src/agent-spec/examples/`](src/agent-spec/examples/).
 
 ## CLI reference
 
+Install the `agentbase` command, with its dependencies, pointed at the hosted API (no setup needed):
+
+```
+curl -fsSL https://agentbase.rift.gripe/install.sh | sh     # needs node >= 22, npm and curl
+```
+
+The API serves the installer and the package (`/install.sh`, `/cli/agentbase.tgz`), built into the image from `packages/cli`.
+
 | Command | What it does |
 |---|---|
 | `login` | Browser handoff; stores a CLI token |
 | `logout` | Revokes the CLI token |
 | `login claude` | Connects a Claude subscription (sealed at rest, owner-only) |
-| `agent apply <file>` | Validates a spec and stores a new immutable version |
-| `agent list` | Lists the org's agents |
+| `automation apply <file>` | Validates an automation and stores a new immutable version (`agent apply` still works) |
+| `automation list` | Lists the org's automations |
+| `models` | Lists the models a session may use; the default is marked |
+| `default-provider [provider \| --clear]` | Shows, sets or clears the org's default sandbox provider. An owner or admin sets it |
+| `claude [automation] [--sandbox id] [--model id]` | Opens a new session straight away on the default Claude Code model, or on the automation named. Same chat as `chat` |
 | `sandbox apply` / `sandbox list` / `sandbox delete` | Manages named, shared sandboxes |
-| `chat <agent or session id>` | Opens or resumes a session and streams its events |
+| `chat [automation or session id] [--sandbox id] [--model id]` | Opens or resumes a session and streams its events. A new session takes the sandbox and model named, else the org's defaults. On a terminal the prompt sits at the bottom and each message goes up with the answer below it; `--plain` (or a pipe) keeps the line reader. In the chat, `/model` shows or sets the session's model |
+| `connect github [--org]` | Device flow: shows a code, then picks an installation and its repositories. The token is not kept |
+| `connect firecrawl [--org]` | Adds a Firecrawl API key, entered hidden and sealed |
+| `connect list` | Lists the person's connections and the org's, with broken ones marked |
+| `disconnect <github\|firecrawl> [--org] [--account login]` | Removes a connection. The GitHub App stays installed |
 | `stop <session id>` | Ends the session; the sandbox is destroyed only when nothing else needs it |
+| `daemon --token <token>` | Runs on a computer that is a device: serves its commands until stopped (see Device sandboxes) |
+
+## Device sandboxes
+
+A computer you already have can be a sandbox provider, `device` (P16.1). Add it, then run the daemon on that computer:
+
+```
+agentbase provider add device <name>      # prints the device's token once
+agentbase daemon --token <token>          # on that computer; needs AGENTBASE_URL or a login there
+```
+
+The computer needs `sh`, `git`, `node` and the harness (`claude`) on its `PATH`, and the daemon's user must be able to reach the API. It holds no model login: sessions get a placeholder and the proxy address, as on any provider. This is not isolation: the harness runs as the daemon's user with that user's files and network. Run the daemon as a dedicated OS user. Each machine lives in `~/.agentbase/machines/<id>`, which is its `HOME`. A device that does not answer within `AGENTBASE_DEVICE_TIMEOUT_SECONDS` fails the message with `device <name> is offline`, and the session stays usable.
+
+For the one-line install, the step-by-step setup, and the error table, see [docs/device-sandboxes.md](docs/device-sandboxes.md).
 
 ## Session API
 
@@ -147,15 +176,19 @@ All routes take either a user session or an organization API key.
 
 | Method | Route | Purpose |
 |---|---|---|
-| `POST` | `/agents` | Apply an agent spec |
-| `GET` | `/agents` | List agents |
-| `POST` | `/sessions` | Start a session with an agent |
+| `POST` | `/agents` | Apply an automation spec |
+| `GET` | `/agents` | List automations |
+| `POST` | `/sessions` | Start a session. `agent`, `sandbox` (`{id}` or `{provider, connection?}`) and `model` are all optional |
 | `GET` | `/sessions/:id` | Read a session and its state |
+| `PATCH` | `/sessions/:id` | Set the session's model (`{model}`); the next message uses it |
+| `GET` | `/models` | The enabled models, the default marked |
+| `GET` / `PUT` | `/default-provider` | Read or set (`{provider}`, null clears) the org's default sandbox provider |
 | `POST` | `/sessions/:id/messages` | Send a message (queues a turn) |
 | `GET` | `/sessions/:id/events` | Stream events (SSE, resumable by event id) |
 | `POST` | `/sessions/:id/stop` | Stop a session |
 | `POST` | `/subscriptions` | Store a sealed harness subscription token |
 | `POST` | `/login`, `/signup`, `/token`, `/logout` | Built-in auth and the CLI handoff |
+| `GET` | `/auth/google`, `/auth/google/callback` | Log in with Google (only when Google is configured) |
 
 Session states are `running`, `idle`, `stopped` and `failed`.
 
@@ -191,10 +224,15 @@ Design notes, decisions and open questions live in [`phases/`](phases/README.md)
 |---|---|---|
 | `DATABASE_URL` | API, worker, bootstrap | Postgres connection string |
 | `AGENTBASE_SECRET_KEY` | API, worker, proxy | Base64 of 32 random bytes; seals stored subscription tokens. Lose it and those tokens must be reconnected. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | API | Optional. Turns on Log in with Google. Needs `AGENTBASE_PUBLIC_URL` too. |
+| `AGENTBASE_PUBLIC_URL` | API | The address the browser uses, e.g. `https://agents.example.com`. Register `<this>/auth/google/callback` as an authorized redirect URI in Google Cloud. |
 | `AGENTBASE_IMAGE_BUILD_MINUTES`, `AGENTBASE_IMAGE_STEP_MINUTES`, `AGENTBASE_IMAGE_POLL_SECONDS`, `INSTABOX_BASE_TEMPLATE` | Worker | Base-image build: longest whole build before it counts as dead (30), longest single step (10), how often a waiting worker checks (15 s), and the InstaBox template the builder starts from (`universal`) |
-| `AGENTBASE_MODEL_PROXY_URL` | Worker | The proxy's public address; sandboxes send model requests there |
-| `AGENTBASE_SUBSCRIPTION_USERS` | Worker, proxy | Comma-separated user ids whose subscription may be routed through the proxy. Empty means nobody. |
+| `AGENTBASE_MODEL_PROXY_URL` | Worker, proxy | The proxy's public address; sandboxes send model requests there. The proxy routes a request by its host, so this host is the model connector (P12.1 D1) |
 | `AGENTBASE_ANTHROPIC_UPSTREAM`, `AGENTBASE_PROXY_MAX_IN_FLIGHT`, `AGENTBASE_PROXY_REQUEST_MS`, `AGENTBASE_PROXY_RETRY_AFTER_S` | Proxy | Provider address (default `https://api.anthropic.com`), requests in flight per credential (8), longest request (600000 ms), retry hint (1 s) |
+| `AGENTBASE_GITHUB_URL`, `AGENTBASE_FIRECRAWL_URL` | Worker, proxy, API (GitHub only) | Public addresses of the tool connectors (P12.1). Setting one turns that connector on; each needs its own host name, routed to the proxy |
+| `AGENTBASE_GITHUB_UPSTREAM`, `AGENTBASE_GITHUB_API_UPSTREAM`, `AGENTBASE_FIRECRAWL_UPSTREAM` | Proxy, API | Where the connectors' requests go (defaults `https://github.com`, `https://api.github.com`, `https://api.firecrawl.dev`) |
+| `AGENTBASE_GITHUB_APP_ID`, `AGENTBASE_GITHUB_APP_KEY` | Proxy | The agentbase GitHub App's id and private key (PEM; `\n` escapes allowed). Only the proxy reads the key |
+| `AGENTBASE_GITHUB_APP_SLUG`, `AGENTBASE_GITHUB_BOT_ID`, `AGENTBASE_GITHUB_CLIENT_ID` | Worker, API | The App's slug and its bot's user id (commit authorship), and its client id (the device flow). Required with `AGENTBASE_GITHUB_URL` |
 | `PORT` | API, proxy | Defaults to `3000` (API) and `3001` (proxy) |
 | `E2B_API_KEY`, `DAYTONA_API_KEY`, `INSTABOX_API_KEY`, `FREESTYLE_API_KEY` | Worker | A provider is enabled when its key is set |
 
@@ -214,6 +252,6 @@ Stack: TypeScript on Node, Postgres via `pg`, `zod` for every input boundary, `y
 
 ## Scope
 
-**In v1:** signup and login, agent apply and list, named sandboxes, chat sessions with one agent, streamed events, stop, idle pause and resume, crash-safe turns.
+**In v1:** signup and login, automation apply and list, named sandboxes, chat sessions with or without an automation, a per-session model, streamed events, stop, idle pause and resume, crash-safe turns.
 
 **Not yet:** a web product, Slack and MCP-server surfaces, webhooks, files API, shell access into the sandbox, egress allowlists, SSO and MFA, email verification and password reset, audit logs, an LLM gateway with spend tracking, and self-hosted sandboxes. Several of these are listed as cuts in the phase docs.

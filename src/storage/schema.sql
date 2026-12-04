@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 -- P2.1 L2: a session has at most one message in flight, so at most one lease.
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_message ON messages (session_id) WHERE state IN ('pending', 'running');
+-- How many times a worker has claimed the message. A turn that keeps failing is failed after AGENTBASE_TURN_ATTEMPTS, not retried for good.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS events (
   session_id uuid NOT NULL REFERENCES sessions,
   seq        integer NOT NULL,
@@ -185,6 +187,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_active_membership ON memberships (org_id, 
 -- P9.1 D1: the person's org moves to memberships. The column stays, empty for new accounts; it is dropped in a later release.
 ALTER TABLE users ALTER COLUMN org_id DROP NOT NULL;
 ALTER TABLE users DROP CONSTRAINT IF EXISTS users_org_id_key;
+-- Google sign-in (P1.5): an account made by Google has no password, so it has no hash to check.
+ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
 -- A person who was in an org before memberships existed becomes its owner. A removed membership is never brought back.
 INSERT INTO memberships (org_id, user_id, role)
   SELECT u.org_id, u.id, 'owner' FROM users u
@@ -253,3 +257,106 @@ CREATE TABLE IF NOT EXISTS image_builds (
   started_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (org_id, provider, connection, image)
 );
+-- P12.1 D4, D5, D9: one connection per connector for a person (user_id set) or for the org (user_id null). A Firecrawl key is
+-- sealed like the others. A GitHub connection holds its installation and the repositories chosen for it; no token is stored (D6).
+CREATE TABLE IF NOT EXISTS connections (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id          uuid NOT NULL REFERENCES orgs,
+  user_id         uuid REFERENCES users,
+  connector       text NOT NULL,
+  account         text NOT NULL DEFAULT '',
+  sealed          bytea,
+  installation_id bigint,
+  repositories    jsonb,
+  broken          text,
+  created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS connections_personal ON connections (org_id, user_id, connector, account) WHERE user_id IS NOT NULL;
+-- The access a GitHub connection allows, chosen when it is connected. A token is never minted above it, and the App's own permissions cap it too.
+ALTER TABLE connections ADD COLUMN IF NOT EXISTS access text NOT NULL DEFAULT 'read' CHECK (access IN ('read', 'write'));
+CREATE UNIQUE INDEX IF NOT EXISTS connections_org ON connections (org_id, connector, account) WHERE user_id IS NULL;
+-- P15.2 D8: a connection's details are its connector's, parsed by that connector's schema. A GitHub connection's installation and
+-- repositories move into details; the old columns are only read here, by the backfill, and are dropped once every environment has run it.
+ALTER TABLE connections ADD COLUMN IF NOT EXISTS details jsonb;
+UPDATE connections SET details = jsonb_build_object('installation_id', installation_id, 'repositories', coalesce(repositories, '[]'::jsonb))
+  WHERE details IS NULL AND installation_id IS NOT NULL;
+-- P12.1 D3: a placeholder names its connector. A tool's placeholder also names the connection it is bound to and the scope its
+-- token is minted with. The model's placeholders keep no provider column: their connector is the provider.
+ALTER TABLE model_tokens ADD COLUMN IF NOT EXISTS connector text;
+-- A placeholder minted before this column existed is for a turn that is ending; it is dropped, so its next request is refused.
+DELETE FROM model_tokens WHERE connector IS NULL;
+ALTER TABLE model_tokens ALTER COLUMN connector SET NOT NULL;
+ALTER TABLE model_tokens DROP COLUMN IF EXISTS provider;
+ALTER TABLE model_tokens ADD COLUMN IF NOT EXISTS connection_id uuid REFERENCES connections;
+ALTER TABLE model_tokens ADD COLUMN IF NOT EXISTS scope jsonb;
+-- P12.1 D11: one row of numbers per request through a tool connector. Model requests keep model_usage (P10.1 D10).
+CREATE TABLE IF NOT EXISTS connector_usage (
+  message_id uuid NOT NULL REFERENCES messages,
+  connector  text NOT NULL,
+  operation  text NOT NULL,
+  repository text,
+  status     integer NOT NULL,
+  ttfb_ms    integer,
+  total_ms   integer NOT NULL,
+  bytes_in   integer NOT NULL,
+  bytes_out  integer NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+-- P15.2 D8: a usage row's resource is what the connector names the request for (a repository, for GitHub). The old repository column is
+-- backfilled into it; it is dropped with the connections' old columns.
+ALTER TABLE connector_usage ADD COLUMN IF NOT EXISTS resource text;
+UPDATE connector_usage SET resource = repository WHERE resource IS NULL AND repository IS NOT NULL;
+-- P14.1 D11: the models a session may use, with the harness each one runs on. Exactly one enabled row is the default, and it is a
+-- Claude Code model (D2). Seeded here, so a migration is how the table changes in v1.
+CREATE TABLE IF NOT EXISTS models (
+  id         text PRIMARY KEY,
+  harness    text NOT NULL CHECK (harness IN ('claude-code', 'codex')),
+  label      text NOT NULL,
+  enabled    boolean NOT NULL DEFAULT true,
+  is_default boolean NOT NULL DEFAULT false,
+  CHECK (NOT is_default OR (enabled AND harness = 'claude-code'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_default_model ON models (is_default) WHERE is_default;
+INSERT INTO models (id, harness, label, is_default) VALUES
+  ('claude-sonnet-5-5', 'claude-code', 'Claude Sonnet 5.5', true),
+  ('claude-opus-5-5', 'claude-code', 'Claude Opus 5.5', false),
+  ('claude-haiku-5-5', 'claude-code', 'Claude Haiku 5.5', false),
+  ('claude-fable-5-2', 'claude-code', 'Claude Fable 5.2', false),
+  ('gpt-5-codex', 'codex', 'GPT-5 Codex', false)
+ON CONFLICT (id) DO NOTHING;
+-- P14.1 D3: the org's default sandbox provider, used by a session that names none. Null means none is set.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS default_provider text;
+-- P14.1 D1, D3, D8, D11: a session needs no automation and carries its model and sandbox from the moment it is made.
+ALTER TABLE sessions ALTER COLUMN agent_version_id DROP NOT NULL;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model text REFERENCES models;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS provider text;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS connection text;
+-- D8: a session made before this phase keeps its automation's model (or the default), and its sandbox from the automation's block.
+UPDATE sessions s SET model = coalesce(
+  (SELECT m.id FROM agent_versions v JOIN models m ON m.id = v.canonical #>> '{run,model,id}'
+     WHERE v.id = s.agent_version_id AND m.enabled),
+  (SELECT id FROM models WHERE is_default))
+  WHERE s.model IS NULL;
+UPDATE sessions s SET provider = v.canonical #>> '{sandbox,provider}', connection = v.canonical #>> '{sandbox,connection}'
+  FROM agent_versions v WHERE v.id = s.agent_version_id AND s.provider IS NULL AND s.machine_id IS NULL;
+-- P16.1 D2: a device is one computer. Its token is stored as a hash and shown once. The connection of the same name holds the device id.
+CREATE TABLE IF NOT EXISTS devices (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id       uuid NOT NULL REFERENCES orgs,
+  name         text NOT NULL,
+  token_hash   text NOT NULL UNIQUE,
+  last_seen_at timestamptz,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, name)
+);
+-- P16.1 D4: the command queue. A row is queued until a poll claims it, running until its result is posted, then done.
+CREATE TABLE IF NOT EXISTS device_commands (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  device_id  uuid NOT NULL REFERENCES devices ON DELETE CASCADE,
+  command    text NOT NULL,
+  state      text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running', 'done')),
+  exit       integer,
+  stdout     text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS device_commands_queue ON device_commands (device_id, created_at) WHERE state = 'queued';

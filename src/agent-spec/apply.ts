@@ -7,7 +7,7 @@
 
 import { harnessIssues } from "../harness/issues.ts";
 import { canonicalSpec } from "./canonical.ts";
-import { parseAgentSpec, sandboxIdOf, type SandboxRecord, type SpecIssue } from "./schema.ts";
+import { parseAgentSpec, type AgentSpec, type Harness, type SpecIssue } from "./schema.ts";
 
 export interface VersionRecord {
   org: string;
@@ -16,7 +16,7 @@ export interface VersionRecord {
   versionId: string;
   /** Canonical JSON text (what the hash covers). */
   canonical: string;
-  /** The original YAML text, kept for `agent list` and later `show`. */
+  /** The original YAML text, kept for `automation list` and later `show`. */
   yaml: string;
   createdAt: string;
 }
@@ -35,8 +35,8 @@ export interface AgentStore {
   latestNumber(org: string, agent: string): Promise<number>;
   /** Must reject with DuplicateVersionError on a unique-key conflict, so concurrent applies cannot duplicate a version. */
   insertVersion(record: VersionRecord): Promise<void>;
-  /** The named sandbox record with this id in the org, or null (P5.1 D2). */
-  findSandbox(org: string, id: string): Promise<SandboxRecord | null>;
+  /** The harness of an enabled model with this id, or null when there is none (P14.1 D11). */
+  modelHarness(id: string): Promise<Harness | null>;
 }
 
 export type ApplyResult =
@@ -45,17 +45,24 @@ export type ApplyResult =
 
 const MAX_ATTEMPTS = 3;
 
+/** P14.1 D11: an automation's model must be an enabled one, and its harness, when named, must be that model's. */
+async function modelIssues(store: AgentStore, { run }: AgentSpec): Promise<SpecIssue[]> {
+  if (run?.model === undefined) return [];
+  const harness = await store.modelHarness(run.model.id);
+  if (harness === null) return [{ path: "run.model.id", message: `${run.model.id} is not an enabled model` }];
+  if (run.harness !== undefined && run.harness !== harness) return [{ path: "run.harness", message: `${run.model.id} runs on ${harness}, not ${run.harness}` }];
+  return [];
+}
+
 export async function applyAgentSpec(
   store: AgentStore,
   org: string,
   yaml: string,
   now: () => Date = () => new Date(),
 ): Promise<ApplyResult> {
-  const id = sandboxIdOf(yaml);
-  const record = id === undefined ? null : await store.findSandbox(org, id);
-  const parsed = parseAgentSpec(yaml, record ?? undefined);
+  const parsed = parseAgentSpec(yaml);
   if (!parsed.ok) return { ok: false, errors: parsed.issues };
-  const unsupported = harnessIssues(parsed.spec);
+  const unsupported = [...harnessIssues(parsed.spec), ...(await modelIssues(store, parsed.spec))];
   if (unsupported.length > 0) return { ok: false, errors: unsupported };
 
   const { text, versionId } = canonicalSpec(parsed.spec);

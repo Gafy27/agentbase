@@ -1,3 +1,4 @@
 node_modules/
 phases/
 .env
+packages/cli/dist/

@@ -12,9 +12,6 @@ export type ModelProvider = z.infer<typeof ModelProvider>;
 export const ProxiedProvider = ModelProvider.extract(["anthropic"]);
 export type ProxiedProvider = z.infer<typeof ProxiedProvider>;
 
-/** P10.1 D11, L7: the people whose subscription may be routed through the proxy, as a comma-separated list of user ids. */
-export const SubscriptionUsers = z.string().default("").transform((s) => s.split(",").map((id) => id.trim()).filter(Boolean)).pipe(z.array(z.uuid()));
-
 /** D2: a subscription belongs to one person; an API key belongs to the org. */
 export const CredentialRef = z.object({
   kind: z.enum(["api_key", "subscription"]),
@@ -31,11 +28,11 @@ export const Payer = z.enum(["subscription", "api_key"]);
 export type Payer = z.infer<typeof Payer>;
 
 /**
- * P9.1 D3: the sender's live subscription pays when the operator lets this person use one; otherwise the org's key pays;
+ * P9.1 D3: the sender's live subscription pays when they have one; otherwise the org's key pays;
  * otherwise nothing does, and the turn fails before any sandbox is created.
  */
-export function payerFor(c: { subscription: boolean; allowed: boolean; api_key: boolean }): Payer | null {
-  if (c.subscription && c.allowed) return "subscription";
+export function payerFor(c: { subscription: boolean; api_key: boolean }): Payer | null {
+  if (c.subscription) return "subscription";
   return c.api_key ? "api_key" : null;
 }
 

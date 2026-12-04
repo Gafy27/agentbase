@@ -5,7 +5,13 @@
 
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { ConnectionName, PROVIDERS, SandboxId } from "../agent-spec/schema.ts";
+import { ConnectionName, HARNESSES, PROVIDERS, SandboxId } from "../agent-spec/schema.ts";
+
+// A connector is named by its registry name (P15.2 D7): the storage layer does not know which connectors exist.
+export const ConnectorName = z.string().regex(/^[a-z][a-z0-9-]{0,30}$/);
+/** The access a connection allows, chosen when it is connected. A token is never minted above it. */
+export const ConnectionAccess = z.enum(["read", "write"]);
+export type ConnectionAccess = z.output<typeof ConnectionAccess>;
 import { ModelProvider } from "../credentials/credentials.ts";
 
 // The one place the secret format is written down: "ab_" and 32 random bytes in base64url (43 characters).
@@ -24,15 +30,22 @@ export const Placeholder = z.string().regex(new RegExp(`^${PLACEHOLDER_BODY}$`))
 export const newPlaceholder = () => `abm_${randomBytes(32).toString("base64url")}`;
 const KEY_ANYWHERE = new RegExp(`${KEY_BODY}|${PLACEHOLDER_BODY}`);
 const hasNoKey = (text: string) => !KEY_ANYWHERE.test(text);
+/** A key or placeholder a harness printed (`env`, a git URL) is masked before its line is stored, so one line never stalls a turn. */
+export const maskKeys = (text: string) => text.replace(new RegExp(KEY_ANYWHERE, "g"), "[redacted]");
 
 export const timestamp = z.coerce.date().transform((d) => d.toISOString());
 
 export const Org = z.object({ id: z.uuid(), name: z.string().min(1), created_at: timestamp });
 
+// P14.1 D1, D3, D11: an automation is optional, and the session's model and sandbox are set when it is made. `provider` and
+// `connection` are null for a session on a named sandbox, whose record holds them.
 export const Session = z.object({
   id: z.uuid(),
   org_id: z.uuid(),
-  agent_version_id: z.uuid(),
+  agent_version_id: z.uuid().nullable(),
+  model: z.string(),
+  provider: z.enum(PROVIDERS).nullable(),
+  connection: ConnectionName.nullable(),
   status: z.enum(["running", "idle", "stopped", "failed"]),
   harness_session_id: z.string().nullable(),
   machine_id: z.uuid().nullable(),
@@ -40,6 +53,9 @@ export const Session = z.object({
   user_id: z.uuid().nullable(),
   created_at: timestamp,
 });
+
+/** P14.1 D11: a model a session may use. `default` is the one a session gets when it names none. */
+export const ModelView = z.object({ id: z.string(), harness: z.enum(HARNESSES), label: z.string(), default: z.boolean() });
 
 // P1.4 D1: the username is the email, trimmed and lower-cased.
 export const Email = z.string().trim().toLowerCase().pipe(z.email({ error: "enter a valid email address" }));
@@ -67,6 +83,14 @@ export const AuditView = z.object({
   detail: z.record(z.string(), z.unknown()), created_at: timestamp,
 });
 export const ModelKeyView = z.object({ provider: ModelProvider, created_at: timestamp, updated_at: timestamp });
+
+/** What the API shows for a connection: its kind and account, never its key. */
+export const ToolConnectionView = z.object({
+  id: z.uuid(), connector: ConnectorName, scope: z.enum(["personal", "org"]), account: z.string(),
+  access: ConnectionAccess, repository_count: z.number().int(), host: z.string().nullable(), broken: z.string().nullable(), created_at: timestamp,
+});
+export type ToolConnectionView = z.output<typeof ToolConnectionView>;
+
 
 /** Text a user sends. L1 (P1.2): it is stored and echoed into an event, so it may not carry an API key. */
 export const MessageText = z.string().min(1).refine(hasNoKey, "message contains an API key");
@@ -125,6 +149,23 @@ export const SessionStatusPayload = z.object({ status: Session.shape.status, rea
 
 export const AgentSummary = z.object({ name: z.string(), version: z.number().int(), version_id: z.string() });
 
+// P13.1 D5: a row of the session list. The title is the first message, cut to its first line, and is only set for the person
+// who started the session (P9.1 D5). `mine` says whether that person is the caller.
+export const SESSION_PAGE_MAX = 100;
+export const SessionListing = z.object({
+  id: z.uuid(),
+  agent: z.string().nullable(),
+  status: Session.shape.status,
+  created_at: timestamp,
+  last_activity: timestamp,
+  mine: z.boolean(),
+  title: z.string().nullable(),
+});
+export const SessionsQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(SESSION_PAGE_MAX).default(50),
+  mine: z.stringbool().default(false),
+});
+
 // L1: an event must never carry a plain API key, in any field.
 export const EventInput = z.object({
   message_id: z.uuid().nullable().default(null),
@@ -152,4 +193,5 @@ export type ProviderConnection = z.infer<typeof ProviderConnection>;
 export type Message = z.infer<typeof Message>;
 export type EventInput = z.input<typeof EventInput>;
 export type AgentSummary = z.infer<typeof AgentSummary>;
+export type SessionListing = z.infer<typeof SessionListing>;
 export type Event = z.infer<typeof Event>;
