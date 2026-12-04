@@ -166,11 +166,20 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
     if (route.check) {
       const check = route.check;
       const verdict = (head: Buffer, ended: boolean) => check.verdict({ head, ended, method: req.method ?? "", path: url.pathname, env: s.env });
+      // A refusal goes in the protocol's own answer when the connector has one (git shows its reason), else in the connector's shape.
+      const reject = (head: Buffer) => {
+        const message = check.refuse(s.env);
+        const answer = check.answer?.({ head, message });
+        if (!answer) return refuse(res, s.shape, 403, message);
+        res.writeHead(200, { "content-type": answer.type, "cache-control": "no-cache" });
+        res.end(answer.body);
+      };
       const first = verdict(Buffer.alloc(0), false);
-      if (first === "refuse") return refuse(res, s.shape, 403, check.refuse(s.env));
+      if (first === "refuse") return reject(Buffer.alloc(0));
       if (first === "more") {
-        read = (await readBody(req, verdict, check.limit)) ?? undefined;
-        if (!read) return refuse(res, s.shape, 403, check.refuse(s.env));
+        const got = await readBody(req, verdict, check.limit);
+        if (got.refused) return reject(got.head);
+        read = got;
       }
     }
 

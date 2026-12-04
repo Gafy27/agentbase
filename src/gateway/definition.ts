@@ -19,6 +19,11 @@ export const Check = z.object({
   limit: z.number().int().min(0),
   refuse: fn<(env: Env) => string>(),
   verdict: fn<(input: { head: Buffer; ended: boolean; method: string; path: string; env: Env }) => Verdict>(),
+  /**
+   * Optional: the answer, with status 200, that tells the client why a refused request was refused, in the protocol it speaks. Returns
+   * undefined when the bytes read cannot support one, and the request then gets the plain refusal.
+   */
+  answer: fn<(input: { head: Buffer; message: string }) => { type: string; body: Buffer } | undefined>().optional(),
 });
 export type Check = z.infer<typeof Check>;
 

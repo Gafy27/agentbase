@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { graphqlAllowed, pushAllowed, pushCommands, restWriteAllowed } from "./rules.ts";
+import { graphqlAllowed, pushAllowed, pushCommands, rejectionReport, restWriteAllowed } from "./rules.ts";
 
 /** One git pkt-line: four hex digits of length (counting themselves), then the payload. */
 const pkt = (text: string) => `${(text.length + 4).toString(16).padStart(4, "0")}${text}`;
@@ -62,4 +62,23 @@ test("graphqlAllowed: reads pass; the pull request and comment mutations pass; a
   assert.equal(graphqlAllowed(body('mutation { addComment(input: {body: "x"}) { clientMutationId } } mutation { mergePullRequest(input: {pullRequestId: "p"}) { clientMutationId } }')), false, "two mutation operations are refused");
   assert.equal(graphqlAllowed("not json"), false);
   assert.equal(graphqlAllowed(JSON.stringify({ variables: {} })), false, "a body with no query is refused");
+});
+
+test("rejectionReport answers a refused push in git's report-status: unpack ok, then ng per ref with the reason (user rules: git shows why)", () => {
+  const cmds = [{ old: ZERO, new: NEW, ref: "refs/heads/main" }, { old: ZERO, new: NEW, ref: "refs/tags/v1" }];
+  const reason = "pushes are allowed only to branches under agentbase/";
+  assert.equal(
+    rejectionReport(cmds, "report-status", reason).toString(),
+    pkt("unpack ok\n") + pkt(`ng refs/heads/main ${reason}\n`) + pkt(`ng refs/tags/v1 ${reason}\n`) + "0000",
+  );
+  const banded = rejectionReport(cmds, "report-status side-band-64k", reason);
+  assert.equal(banded.subarray(4, 5)[0], 1, "with side-band-64k the report travels in band 1");
+  assert.equal(banded.subarray(banded.length - 4).toString(), "0000", "and the band ends with a flush");
+});
+
+test("pushCommands returns the capabilities the client asked for, so the report can match them", () => {
+  const parsed = pushCommands(Buffer.from(command("refs/heads/main", "\0report-status side-band-64k agent=git/2") + "0000PACK"));
+  assert.notEqual(parsed, "incomplete");
+  assert.notEqual(parsed, "invalid");
+  assert.equal((parsed as { caps: string }).caps, "report-status side-band-64k agent=git/2");
 });

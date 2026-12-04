@@ -22,15 +22,16 @@ export class Slots {
 
 /**
  * Reads the start of a request body until `settle` decides it: "ok" passes it on, "refuse" stops it, "more" reads on. At the end of
- * the body `settle` runs once more with `ended` set. Returns the bytes read and whether the body ended, or null when refused.
- * Nothing is forwarded until the bytes are checked, so a refused write never reaches its upstream.
+ * the body `settle` runs once more with `ended` set. Returns the bytes read, whether the body ended, and whether it was refused (the
+ * bytes read so far are still returned, so a refusal can name what was asked for). Nothing is forwarded until the bytes are checked,
+ * so a refused write never reaches its upstream.
  */
 export function readBody(req: http.IncomingMessage, settle: (head: Buffer, ended: boolean) => "more" | "ok" | "refuse", limit: number):
-  Promise<{ head: Buffer; ended: boolean } | null> {
+  Promise<{ head: Buffer; ended: boolean; refused: boolean }> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
-    const finish = (value: { head: Buffer; ended: boolean } | null) => {
+    const finish = (value: { head: Buffer; ended: boolean; refused: boolean }) => {
       req.off("data", onData);
       req.off("end", onEnd);
       req.pause();
@@ -39,14 +40,16 @@ export function readBody(req: http.IncomingMessage, settle: (head: Buffer, ended
     const onData = (chunk: Buffer) => {
       chunks.push(chunk);
       size += chunk.length;
-      if (size > limit) return finish(null);
-      const verdict = settle(Buffer.concat(chunks), false);
-      if (verdict === "refuse") return finish(null);
-      if (verdict === "ok") return finish({ head: Buffer.concat(chunks), ended: false });
+      const head = Buffer.concat(chunks);
+      if (size > limit) return finish({ head, ended: false, refused: true });
+      const verdict = settle(head, false);
+      if (verdict === "refuse") return finish({ head, ended: false, refused: true });
+      if (verdict === "ok") return finish({ head, ended: false, refused: false });
     };
     const onEnd = () => {
       const head = Buffer.concat(chunks);
-      finish(settle(head, true) === "ok" ? { head, ended: true } : null);
+      const verdict = settle(head, true);
+      finish({ head, ended: true, refused: verdict !== "ok" });
     };
     req.on("data", onData);
     req.on("end", onEnd);

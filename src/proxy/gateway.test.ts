@@ -195,10 +195,14 @@ test("GitHub push with write access: an agent's branch is forwarded whole; main,
   const t = await setup();
   const path = "/acme/web.git/git-receive-pack";
   const push = (ref: string) => request(t.url, GITHUB_HOST, "POST", path, { ...basic(t.placeholders.push), ...receivePack }, pushBody(ref));
+  // git reads a refusal from the report, not from the HTTP status: it names the refused ref and the reason (git prints both).
   const onMain = await push("refs/heads/main");
-  assert.equal(onMain.status, 403);
-  assert.match(json(onMain).message as string, /branches under agentbase\//);
-  assert.equal((await push("refs/tags/v1")).status, 403);
+  assert.equal(onMain.status, 200);
+  assert.equal(onMain.headers["content-type"], "application/x-git-receive-pack-result");
+  assert.equal(onMain.text, `${pkt("unpack ok\n")}${pkt("ng refs/heads/main pushes are allowed only to branches under agentbase/\n")}0000`);
+  const onTag = await push("refs/tags/v1");
+  assert.equal(onTag.status, 200);
+  assert.match(onTag.text, /^[0-9a-f]{4}unpack ok\n[0-9a-f]{4}ng refs\/tags\/v1 pushes are allowed/);
   assert.equal(t.minted.n, 0, "a refused push mints no token");
   assert.equal(t.github.seen.length, 0, "a refused push reaches GitHub in no form");
   const onBranch = await push("refs/heads/agentbase/fix-login");

@@ -3,7 +3,7 @@
 
 import { z } from "zod";
 import { defineConnector, type Check } from "../../gateway/definition.ts";
-import { COMMAND_LIMIT, GRAPHQL_LIMIT, graphqlAllowed, pushAllowed, pushCommands, restWriteAllowed } from "./rules.ts";
+import { COMMAND_LIMIT, GRAPHQL_LIMIT, graphqlAllowed, pushAllowed, pushCommands, rejectionReport, restWriteAllowed } from "./rules.ts";
 import { githubHooks, GitHubOptions } from "./hooks.ts";
 
 const GIT = "/:owner/:repo(.git)?";
@@ -19,6 +19,12 @@ const push: Check = {
     if (parsed === "incomplete") return ended ? "refuse" : "more";
     if (parsed === "invalid") return "refuse";
     return pushAllowed(parsed.commands, String(env.AGENTBASE_GITHUB_BRANCH_PREFIX)) ? "ok" : "refuse";
+  },
+  // git shows the reason only in a report that names each refused ref, so the refusal goes out as that report, not as an HTTP error.
+  answer: ({ head, message }) => {
+    const parsed = pushCommands(head);
+    if (parsed === "incomplete" || parsed === "invalid") return undefined;
+    return { type: "application/x-git-receive-pack-result", body: rejectionReport(parsed.commands, parsed.caps, message) };
   },
 };
 
