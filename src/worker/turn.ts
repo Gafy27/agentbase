@@ -148,9 +148,9 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
       return await refusal(`no subscription or org key: run agentbase login claude, or ask an owner or admin to add the org's ${proxied.provider} key`);
     }
     await audit(db, turn.org_id, userId, "turn.paid_by", turn.id, { payer });
-    // P12.1 D4, D5, P14.1 D5: the connections are chosen before any sandbox exists. One that is missing is skipped and named.
+    // P12.1 D4, D5, P14.1 D5: the connections are chosen before any sandbox exists. One that is missing is skipped, and the chat is not told.
     // A turn with no automation connectors takes the GitHub connection's own access (write when the connection is write).
-    const { planned: tools, notices } = await planTools(db, cfg.tools, turn.profile?.connectors ?? DEFAULT_CONNECTORS, turn.org_id, userId,
+    const { planned: tools } = await planTools(db, cfg.tools, turn.profile?.connectors ?? DEFAULT_CONNECTORS, turn.org_id, userId,
       turn.shared, turn.profile?.connectors === undefined);
 
     const { sandbox, sandboxId } = await ensureMachine(db, adapters, cfg, turn,
@@ -159,8 +159,6 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
     // D2, D3: the message row says whether the harness already started. A reattach reads the same log.
     let { process_id: pid, log_path: logPath } = turn;
     if (!pid || !logPath) {
-      // P14.1 D5: the notice is posted once, when the harness starts, not again when a crashed turn is picked up.
-      if (notices.length > 0) await emit({ kind: "session_status", payload: { status: "running", reason: `connections: ${notices.join("; ")}` } });
       // P10.1 D3: the sandbox gets a placeholder for this message and the proxy's address, never the credential.
       // P10.1 D3, P12.1 D3: each connector gets its own placeholder for this message. The environment never holds a credential.
       const vars: Record<string, string> = { ...proxied.env(cfg.modelProxyUrl, await mintPlaceholder(db, turn.id, userId, proxied.provider)) };

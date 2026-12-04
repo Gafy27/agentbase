@@ -63,8 +63,6 @@ test("a session with no sandbox provider is refused when it is made, and says ho
   assert.equal(t.sandbox.boxes.size, 0);
 });
 
-/** P14.1 D5: a turn posts what it connected and what it skipped. With no GitHub or Firecrawl enabled here, both are skipped. */
-const NOTICE = { status: "running", reason: "connections: firecrawl: skipped, not enabled on this service; github: skipped, not enabled on this service; mcp: skipped, not enabled on this service" };
 
 test("a turn stores each log line once, ends idle and starts the idle clock (G1, D1-D3)", async () => {
   const t = await setup();
@@ -72,12 +70,12 @@ test("a turn stores each log line once, ends idle and starts the idle clock (G1,
   t.sandbox.scripts.push(ok);
   await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
 
-  assert.deepEqual((await t.events(session.id)).map(([, k]) => k), ["message", "session_status", "session_status", "message", "tool_call", "turn_completed", "session_status"]);
-  assert.deepEqual((await t.events(session.id)).map(([s]) => s), [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual((await t.events(session.id)).map(([, k]) => k), ["message", "session_status", "message", "tool_call", "turn_completed", "session_status"]);
+  assert.deepEqual((await t.events(session.id)).map(([s]) => s), [1, 2, 3, 4, 5, 6]);
   const stored = await listEvents(t.db, t.org.id, session.id);
   // log_end counts bytes, not characters: "é" is two.
   const ends = ok.map((_, i) => Buffer.byteLength(ok.slice(0, i + 1).join("\n") + "\n"));
-  assert.deepEqual(stored.slice(3, 6).map((e) => e.raw), ok);
+  assert.deepEqual(stored.slice(2, 5).map((e) => e.raw), ok);
   assert.deepEqual(await t.rows("SELECT log_end FROM events WHERE log_end IS NOT NULL ORDER BY seq"), ends.map((log_end) => ({ log_end })));
 
   const after = await getSession(t.db, t.org.id, session.id);
@@ -95,7 +93,7 @@ test("a log line that is not an event stores nothing, but its bytes still count 
   await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
 
   const stored = await listEvents(t.db, t.org.id, session.id);
-  assert.deepEqual(stored.map((e) => e.kind), ["message", "session_status", "session_status", "message", "turn_completed", "session_status"]);
+  assert.deepEqual(stored.map((e) => e.kind), ["message", "session_status", "message", "turn_completed", "session_status"]);
   const [, end] = await t.rows("SELECT log_end FROM events WHERE log_end IS NOT NULL ORDER BY seq").then((r) => r.map((x) => x.log_end));
   assert.equal(end, Buffer.byteLength([line("message", { text: "hi" }, "h-1"), noise, line("turn_completed")].join("\n") + "\n"));
 });
@@ -107,7 +105,7 @@ test("a worker that dies mid-turn: another takes the message after the lease exp
   t.sandbox.onRead = (n) => { if (n === 3) throw new Error("worker died"); };
   await assert.rejects(runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1")), /worker died/);
   const partial = await t.events(session.id);
-  assert.equal(partial.length, 5); // the notice and two lines stored before the crash
+  assert.equal(partial.length, 4); // the session start and two lines stored before the crash
 
   // The lease is still live, so nobody else may take the turn.
   assert.equal(await claimTurn(t.db, "w2", 30_000), null);
@@ -116,7 +114,7 @@ test("a worker that dies mid-turn: another takes the message after the lease exp
   t.sandbox.onRead = () => {};
   await runTurn(t.db, t.adapters, cfg("w2"), await t.claim("w2"));
   assert.deepEqual((await t.events(session.id)).map(([, k]) => k),
-    ["message", "session_status", "session_status", "message", "tool_call", "turn_completed", "session_status"]);
+    ["message", "session_status", "message", "tool_call", "turn_completed", "session_status"]);
   assert.equal(t.sandbox.commands.length, 1, "the harness started once");
   assert.equal(t.sandbox.boxes.size, 1);
   assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
@@ -153,7 +151,7 @@ test("the first sandbox on a connection waits for the base image, tells the sess
   assert.ok(claimed);
   assert.equal(t.sandbox.boxes.size, 1);
   const notices = (await listEvents(t.db, t.org.id, session.id)).filter((e) => e.kind === "session_status" && e.payload.reason);
-  assert.deepEqual(notices.map((e) => e.payload), [{ status: "running", reason: "building the base image, a few minutes" }, NOTICE]);
+  assert.deepEqual(notices.map((e) => e.payload), [{ status: "running", reason: "building the base image, a few minutes" }], "no connection notice reaches the chat");
   assert.deepEqual(await t.rows("SELECT * FROM image_builds"), [], "the claim is released");
   assert.equal((await t.rows("SELECT state FROM messages"))[0]!.state, "done");
 });
@@ -370,7 +368,7 @@ test("a session's turn runs under the started worker with a placeholder in the c
   for (let i = 0; i < 200 && (await getSession(t.db, t.org.id, session.id)).status !== "idle"; i++) await new Promise((r) => setTimeout(r, 10));
   await stop();
 
-  assert.deepEqual(await t.events(session.id), [[1, "message"], [2, "session_status"], [3, "session_status"], [4, "message"], [5, "tool_call"], [6, "turn_completed"], [7, "session_status"]]);
+  assert.deepEqual(await t.events(session.id), [[1, "message"], [2, "session_status"], [3, "message"], [4, "tool_call"], [5, "turn_completed"], [6, "session_status"]]);
   // The fake harness is not the Claude Code adapter, so the command is the fake's plus the proxy environment.
   assert.match(t.sandbox.commands.join(), new RegExp(`^ANTHROPIC_BASE_URL='${PROXY}' CLAUDE_CODE_OAUTH_TOKEN='abm_[\\w-]{43}' CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1' run claude-sonnet-5-5 new hello$`));
   assert.ok(!t.sandbox.commands.join().includes(TOKEN));
@@ -450,7 +448,7 @@ test("a turn that lists Firecrawl without a connection skips it, names it, and s
   await runTurn(t.db, t.adapters, { ...cfg("w1"), tools: { env: { AGENTBASE_FIRECRAWL_URL: FIRECRAWL } } }, await t.claim("w1"));
   assert.equal(t.sandbox.boxes.size, 1, "the turn runs without the skipped connector");
   assert.equal(t.sandbox.commands.join().includes("FIRECRAWL_API_KEY"), false);
-  assert.ok((await listEvents(t.db, t.org.id, session.id)).some((e) => e.payload.reason === "connections: firecrawl: skipped, no connection"));
+  assert.ok(!(await listEvents(t.db, t.org.id, session.id)).some((e) => String(e.payload.reason ?? "").startsWith("connections:")), "a skipped connector is not named in the chat");
   assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
 });
 
@@ -465,6 +463,6 @@ test("a turn with an MCP server runs with its gateway address and placeholder, a
   const commands = t.sandbox.commands.join("\n");
   assert.ok(!commands.includes("mcp.example.test") && !commands.includes("sk-live"), "the upstream address and the header value never reach the sandbox");
   assert.equal(t.sandbox.boxes.size, 1, "the turn runs with the server wired in");
-  assert.ok((await listEvents(t.db, t.org.id, session.id)).some((e) => e.payload.reason === "connections: mcp: connected, 1 server"));
+  assert.ok(!(await listEvents(t.db, t.org.id, session.id)).some((e) => String(e.payload.reason ?? "").startsWith("connections:")), "a connected connector is not named in the chat");
   assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
 });
