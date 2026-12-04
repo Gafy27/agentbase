@@ -64,7 +64,7 @@ test("a session with no sandbox provider is refused when it is made, and says ho
 });
 
 /** P14.1 D5: a turn posts what it connected and what it skipped. With no GitHub or Firecrawl enabled here, both are skipped. */
-const NOTICE = { status: "running", reason: "connections: firecrawl: skipped, not enabled on this service; github: skipped, not enabled on this service; mcp: skipped, not enabled on this service" };
+const NOTICE = { status: "running", reason: "connections: firecrawl: skipped, not enabled on this service; github: skipped, not enabled on this service; bitbucket: skipped, not enabled on this service; mcp: skipped, not enabled on this service" };
 
 test("a turn stores each log line once, ends idle and starts the idle clock (G1, D1-D3)", async () => {
   const t = await setup();

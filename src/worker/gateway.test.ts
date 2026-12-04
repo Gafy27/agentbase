@@ -10,7 +10,7 @@ import { DEFAULT_CONNECTORS } from "../session/defaults.ts";
 import { breakToolConnection, createOrg, migrate, saveToolConnection } from "../storage/store.ts";
 import { HarnessSpec } from "../harness/spec.ts";
 import { claudeCode } from "../harness/claude-code.ts";
-import { planTools, toolEnv, toolServers, withServers, type ToolSettings } from "./gateway.ts";
+import { mergeEnv, planTools, toolEnv, toolServers, withServers, type ToolSettings } from "./gateway.ts";
 
 const KEY = randomBytes(32);
 const SETTINGS: ToolSettings = {
@@ -62,7 +62,7 @@ test("with no automation, every connector the person can use is wired in; a list
   await saveToolConnection(t.db, t.org, null, { connector: "firecrawl", account: "", sealed: seal(KEY, "org-key") });
   const defaults = await planTools(t.db, SETTINGS, DEFAULT_CONNECTORS, t.org, t.user, false);
   assert.deepEqual(defaults.planned.map((p) => p.name), ["firecrawl"]);
-  assert.deepEqual(defaults.notices, ["firecrawl: connected", "github: skipped, no connection", "mcp: skipped, not enabled on this service"]);
+  assert.deepEqual(defaults.notices, ["firecrawl: connected", "github: skipped, no connection", "bitbucket: skipped, not enabled on this service", "mcp: skipped, not enabled on this service"]);
   const narrowed = await planTools(t.db, SETTINGS, wanted({}), t.org, t.user, false);
   assert.deepEqual(narrowed, { planned: [], notices: [] });
 });
@@ -174,4 +174,16 @@ test("a missing, broken or not-enabled MCP server is skipped with a notice, and 
   await breakToolConnection(t.db, id, "the MCP server refused the connection's token (401)");
   assert.deepEqual(await planTools(t.db, MCP_SETTINGS, wanted({ mcp: {} }), t.org, t.user, false), { planned: [], notices: ["mcp: skipped, no connection"] });
   assert.deepEqual(await planTools(t.db, NOTHING_ENABLED, wanted({ mcp: {} }), t.org, t.user, false), { planned: [], notices: ["mcp: skipped, not enabled on this service"] });
+});
+
+test("two connectors that both set git's config keep both: the second one's pairs are numbered after the first's (user rules)", () => {
+  const github = { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "url.a.insteadOf", GIT_CONFIG_VALUE_0: "https://github.com/", GIT_CONFIG_KEY_1: "http.a.extraHeader", GIT_CONFIG_VALUE_1: "h1", GIT_TERMINAL_PROMPT: "0" };
+  const bitbucket = { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "url.b.insteadOf", GIT_CONFIG_VALUE_0: "https://bitbucket.org/", GIT_CONFIG_KEY_1: "http.b.extraHeader", GIT_CONFIG_VALUE_1: "h2", BITBUCKET_TOKEN: "p" };
+  const merged = mergeEnv(mergeEnv({ MODEL: "m" }, github), bitbucket);
+  assert.equal(merged.GIT_CONFIG_COUNT, "4");
+  assert.equal(merged.GIT_CONFIG_KEY_0, "url.a.insteadOf");
+  assert.equal(merged.GIT_CONFIG_KEY_2, "url.b.insteadOf");
+  assert.equal(merged.GIT_CONFIG_VALUE_3, "h2");
+  assert.equal(merged.BITBUCKET_TOKEN, "p");
+  assert.equal(merged.MODEL, "m");
 });

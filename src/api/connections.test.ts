@@ -127,7 +127,7 @@ test("GitHub connections are refused when the service has no App configured (P12
 test("the generic connect routes run the same device flow for any connector that has one: GET /connectors names the kinds, and /connect/:connector starts, polls and finishes it (P15.2 D10)", async () => {
   const t = await setup();
   assert.deepEqual((await t.owner("GET", "/connectors")).body.map((c: { name: string; connect: string }) => [c.name, c.connect]), [
-    ["firecrawl", "secret"], ["github", "device"], ["mcp", "upstream"],
+    ["firecrawl", "secret"], ["github", "device"], ["bitbucket", "secret"], ["mcp", "upstream"],
   ]);
   const started = await t.owner("POST", "/connect/github", { scope: "personal" });
   assert.equal(started.status, 201);

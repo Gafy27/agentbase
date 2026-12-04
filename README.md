@@ -152,8 +152,9 @@ The API serves the installer and the package (`/install.sh`, `/cli/agentbase.tgz
 | `chat [automation or session id] [--sandbox id] [--model id]` | Opens or resumes a session and streams its events. A new session takes the sandbox and model named, else the org's defaults. On a terminal the prompt sits at the bottom and each message goes up with the answer below it; `--plain` (or a pipe) keeps the line reader. In the chat, `/model` shows or sets the session's model |
 | `connect github [--org]` | Device flow: shows a code, then picks an installation and its repositories. The token is not kept |
 | `connect firecrawl [--org]` | Adds a Firecrawl API key, entered hidden and sealed |
+| `connect bitbucket [--org]` | Adds a Bitbucket access token (a repository or workspace token), entered hidden and sealed. Pushes only to branches under `agentbase/`; REST writes are limited to pull requests |
 | `connect list` | Lists the person's connections and the org's, with broken ones marked |
-| `disconnect <github\|firecrawl> [--org] [--account login]` | Removes a connection. The GitHub App stays installed |
+| `disconnect <github\|firecrawl\|bitbucket> [--org] [--account login]` | Removes a connection. The GitHub App stays installed |
 | `stop <session id>` | Ends the session; the sandbox is destroyed only when nothing else needs it |
 | `daemon --token <token>` | Runs on a computer that is a device: serves its commands until stopped (see Device sandboxes) |
 
@@ -231,6 +232,8 @@ Design notes, decisions and open questions live in [`phases/`](phases/README.md)
 | `AGENTBASE_ANTHROPIC_UPSTREAM`, `AGENTBASE_PROXY_MAX_IN_FLIGHT`, `AGENTBASE_PROXY_REQUEST_MS`, `AGENTBASE_PROXY_RETRY_AFTER_S` | Proxy | Provider address (default `https://api.anthropic.com`), requests in flight per credential (8), longest request (600000 ms), retry hint (1 s) |
 | `AGENTBASE_GITHUB_URL`, `AGENTBASE_FIRECRAWL_URL` | Worker, proxy, API (GitHub only) | Public addresses of the tool connectors (P12.1). Setting one turns that connector on; each needs its own host name, routed to the proxy |
 | `AGENTBASE_GITHUB_UPSTREAM`, `AGENTBASE_GITHUB_API_UPSTREAM`, `AGENTBASE_FIRECRAWL_UPSTREAM` | Proxy, API | Where the connectors' requests go (defaults `https://github.com`, `https://api.github.com`, `https://api.firecrawl.dev`) |
+| `AGENTBASE_BITBUCKET_URL` | Worker, proxy | Public address of the Bitbucket connector (git and the REST API at `/2.0`). Setting it turns the connector on; it needs its own host name, routed to the proxy |
+| `AGENTBASE_BITBUCKET_UPSTREAM`, `AGENTBASE_BITBUCKET_API_UPSTREAM`, `AGENTBASE_BITBUCKET_BRANCH_PREFIX` | Proxy | Where Bitbucket's requests go (defaults `https://bitbucket.org`, `https://api.bitbucket.org`), and the branch prefix a push may use (default `agentbase/`; main and other branches are refused) |
 | `AGENTBASE_GITHUB_APP_ID`, `AGENTBASE_GITHUB_APP_KEY` | Proxy | The agentbase GitHub App's id and private key (PEM; `\n` escapes allowed). Only the proxy reads the key |
 | `AGENTBASE_GITHUB_APP_SLUG`, `AGENTBASE_GITHUB_BOT_ID`, `AGENTBASE_GITHUB_CLIENT_ID` | Worker, API | The App's slug and its bot's user id (commit authorship), and its client id (the device flow). Required with `AGENTBASE_GITHUB_URL` |
 | `PORT` | API, proxy | Defaults to `3000` (API) and `3001` (proxy) |

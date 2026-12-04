@@ -80,3 +80,19 @@ export const withServers = (spec: HarnessSpec, servers: ToolServer[]): HarnessSp
   mcp_servers: [...spec.mcp_servers, ...servers],
   permissions: { ...spec.permissions, allow: [...spec.permissions.allow, ...servers.map((s) => ({ tool: `mcp__${s.name}`, match: null }))] },
 });
+
+const GIT_CONFIG_PAIR = /^GIT_CONFIG_(KEY|VALUE)_(\d+)$/;
+/**
+ * Adds one connector's environment to the sandbox's. Git reads its settings from GIT_CONFIG_COUNT and numbered pairs, so two connectors
+ * that each set those would overwrite each other: a connector's pairs are numbered after the ones already set, and the count grows.
+ */
+export function mergeEnv(into: Record<string, string>, add: Record<string, string>): Record<string, string> {
+  const base = Number(into.GIT_CONFIG_COUNT ?? 0);
+  for (const [key, value] of Object.entries(add)) {
+    const pair = GIT_CONFIG_PAIR.exec(key);
+    if (pair) into[`GIT_CONFIG_${pair[1]}_${base + Number(pair[2])}`] = value;
+    else if (key !== "GIT_CONFIG_COUNT") into[key] = value;
+  }
+  if (add.GIT_CONFIG_COUNT !== undefined) into.GIT_CONFIG_COUNT = String(base + Number(add.GIT_CONFIG_COUNT));
+  return into;
+}

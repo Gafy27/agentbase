@@ -14,7 +14,7 @@ import { BuildState, ImageBuildError } from "../sandbox/provision.ts";
 import { payerFor, type ProxiedProvider } from "../credentials/credentials.ts";
 import type { HarnessSpec } from "../harness/spec.ts";
 import { buildLock, sandboxFor } from "./connections.ts";
-import { planTools, toolEnv, toolServers, withServers, type ToolSettings } from "./gateway.ts";
+import { mergeEnv, planTools, toolEnv, toolServers, withServers, type ToolSettings } from "./gateway.ts";
 import { DeviceOfflineError, SandboxGoneError, type Adapters, type SandboxAdapter } from "./ports.ts";
 import { endTurn, MachineRow, renewLease, type Turn } from "./queue.ts";
 
@@ -167,7 +167,7 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
       const servers: ToolServer[] = [];
       for (const tool of tools) {
         const placeholder = await mintPlaceholder(db, turn.id, userId, tool.name, tool.connection.id, tool.scope);
-        Object.assign(vars, toolEnv(tool, placeholder));
+        mergeEnv(vars, toolEnv(tool, placeholder));
         servers.push(...toolServers(tool, placeholder));
       }
       const run = withServers(spec, servers);

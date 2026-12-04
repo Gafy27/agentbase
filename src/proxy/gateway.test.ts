@@ -18,6 +18,8 @@ const USER = randomUUID();
 const FIRECRAWL_KEY = "fc-real-key";
 const FIRECRAWL_HOST = "agentbase-firecrawl.test";
 const GITHUB_HOST = "agentbase-github.test";
+const BITBUCKET_HOST = "agentbase-bitbucket.test";
+const BITBUCKET_TOKEN = "bb-real-token";
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs1", format: "pem" } });
 
 interface Seen { method: string; url: string; headers: http.IncomingHttpHeaders; body: string }
@@ -70,12 +72,15 @@ async function setup() {
     if (req.url?.endsWith("/access_tokens")) return mintReply(req, body, minted);
     return { status: 200, headers: { link: `<${api.url}/repositories?page=2>; rel="next"` }, body: "[]" };
   });
+  const bitbucketWeb = await upstream((req, body) => ({ status: 200, body: `${req.method} ${req.url} ${body}` }));
+  const bitbucketApi = await upstream((req, body) => ({ status: 200, body: `${req.method} ${req.url} ${body}` }));
   const proxy = createProxy(db, ProxyConfig.parse({
     AGENTBASE_SECRET_KEY: KEY.toString("base64"),
     AGENTBASE_MODEL_PROXY_URL: "https://agentbase-model.test",
     AGENTBASE_FIRECRAWL_URL: `https://${FIRECRAWL_HOST}`, AGENTBASE_FIRECRAWL_UPSTREAM: firecrawlApi.url,
     AGENTBASE_GITHUB_URL: `https://${GITHUB_HOST}`, AGENTBASE_GITHUB_UPSTREAM: github.url, AGENTBASE_GITHUB_API_UPSTREAM: api.url,
     AGENTBASE_GITHUB_APP_ID: "42", AGENTBASE_GITHUB_APP_KEY: privateKey,
+    AGENTBASE_BITBUCKET_URL: `https://${BITBUCKET_HOST}`, AGENTBASE_BITBUCKET_UPSTREAM: bitbucketWeb.url, AGENTBASE_BITBUCKET_API_UPSTREAM: bitbucketApi.url,
   }));
   const url = await listen(proxy);
 
@@ -89,15 +94,17 @@ async function setup() {
   const writer = await saveToolConnection(db, org.id, null, {
     connector: "github", account: "writer", details: { installation_id: 123, repositories: webOnly }, access: "write",
   });
+  const bitbucket = await saveToolConnection(db, org.id, null, { connector: "bitbucket", account: "acme", sealed: seal(KEY, BITBUCKET_TOKEN) });
   const placeholders = {
     firecrawl: await mintPlaceholder(db, turn.id, USER, "firecrawl", personal),
     github: await mintPlaceholder(db, turn.id, null, "github", installed, { repositories: webOnly, access: "read" }),
     push: await mintPlaceholder(db, turn.id, null, "github", writer, { repositories: webOnly, access: "write" }),
     gone: await mintPlaceholder(db, turn.id, null, "github", gone, { repositories: [{ id: 3, full_name: "gone/repo" }], access: "read" }),
+    bitbucket: await mintPlaceholder(db, turn.id, null, "bitbucket", bitbucket),
   };
-  const close = () => { for (const s of [proxy, firecrawlApi.server, github.server, api.server]) { s.close(); s.closeAllConnections(); } };
+  const close = () => { for (const s of [proxy, firecrawlApi.server, github.server, api.server, bitbucketWeb.server, bitbucketApi.server]) { s.close(); s.closeAllConnections(); } };
   const usage = async () => { await new Promise((r) => setTimeout(r, 50)); return (await db.query("SELECT connector, operation, resource, status FROM connector_usage ORDER BY operation")).rows; };
-  return { db, org, turn, url, placeholders, firecrawlApi, github, api, minted, usage, close };
+  return { db, org, turn, url, placeholders, firecrawlApi, github, api, bitbucketWeb, bitbucketApi, minted, usage, close };
 }
 type Setup = Awaited<ReturnType<typeof setup>>;
 
@@ -225,5 +232,35 @@ test("GitHub writes with write access: pull requests and comments pass; merges, 
   assert.equal((await gql('mutation { createPullRequest(input: {repositoryId: "r"}) { pullRequest { number } } }')).status, 200);
   assert.equal((await gql('mutation { mergePullRequest(input: {pullRequestId: "p"}) { clientMutationId } }')).status, 403);
   assert.deepEqual(t.api.seen.map((s) => s.url).filter((u) => !u.endsWith("/access_tokens")), ["/repos/acme/web/pulls", "/graphql", "/graphql"]);
+  t.close();
+});
+
+test("Bitbucket: git and REST reach Bitbucket with the sealed token, a push outside the agent's branches and a merge never do (user rules)", async () => {
+  const t = await setup();
+  const gitAuth = (token: string) => ({ authorization: `Basic ${Buffer.from(`x-token-auth:${token}`).toString("base64")}` });
+  const ph = t.placeholders.bitbucket;
+
+  const fetched = await request(t.url, BITBUCKET_HOST, "GET", "/acme/web.git/info/refs?service=git-upload-pack", gitAuth(ph));
+  assert.equal(fetched.status, 200);
+  assert.equal(t.bitbucketWeb.seen[0]!.headers.authorization, `Basic ${Buffer.from(`x-token-auth:${BITBUCKET_TOKEN}`).toString("base64")}`);
+
+  const read = await request(t.url, BITBUCKET_HOST, "GET", "/2.0/repositories/acme/web", bearer(ph));
+  assert.equal(read.status, 200);
+  assert.equal(t.bitbucketApi.seen[0]!.url, "/2.0/repositories/acme/web");
+  assert.equal(t.bitbucketApi.seen[0]!.headers.authorization, `Bearer ${BITBUCKET_TOKEN}`);
+
+  const merged = await request(t.url, BITBUCKET_HOST, "POST", "/2.0/repositories/acme/web/pullrequests/1/merge", bearer(ph), "{}");
+  assert.equal(merged.status, 403);
+  assert.equal(t.bitbucketApi.seen.length, 1, "a refused merge reaches Bitbucket in no form");
+
+  const onMain = await request(t.url, BITBUCKET_HOST, "POST", "/acme/web.git/git-receive-pack", { ...gitAuth(ph), ...receivePack }, pushBody("refs/heads/main"));
+  assert.equal(onMain.status, 200, "git gets the report, which names the refused ref");
+  assert.equal(onMain.text, `${pkt("unpack ok\n")}${pkt("ng refs/heads/main pushes are allowed only to branches under agentbase/\n")}0000`);
+  assert.equal(t.bitbucketWeb.seen.length, 1, "a refused push reaches Bitbucket in no form");
+
+  const onBranch = await request(t.url, BITBUCKET_HOST, "POST", "/acme/web.git/git-receive-pack", { ...gitAuth(ph), ...receivePack }, pushBody("refs/heads/agentbase/fix"));
+  assert.equal(onBranch.status, 200);
+  assert.equal(t.bitbucketWeb.seen.length, 2);
+  assert.ok(!JSON.stringify([t.bitbucketWeb.seen, t.bitbucketApi.seen]).includes(ph), "the placeholder is never forwarded");
   t.close();
 });
