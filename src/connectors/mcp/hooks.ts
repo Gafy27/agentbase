@@ -24,7 +24,7 @@ export const McpInput = z.strictObject({
   value: HeaderValue,
 });
 
-/** An MCP server takes no options: an agent file lists it as `mcp: {}`. */
+/** An MCP server takes no options. */
 export const McpOptions = z.strictObject({});
 
 export function mcpHooks(_env: Env): Hooks {

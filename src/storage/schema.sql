@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_message ON messages (session_id) WHERE state IN ('pending', 'running');
 -- How many times a worker has claimed the message. A turn that keeps failing is failed after AGENTBASE_TURN_ATTEMPTS, not retried for good.
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0;
+-- P18.2 D2: a chat turn, or an interactive terminal session. The lease and placeholder columns serve both kinds.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'turn' CHECK (kind IN ('turn', 'interactive'));
 CREATE TABLE IF NOT EXISTS events (
   session_id uuid NOT NULL REFERENCES sessions,
   seq        integer NOT NULL,
@@ -360,3 +362,61 @@ CREATE TABLE IF NOT EXISTS device_commands (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS device_commands_queue ON device_commands (device_id, created_at) WHERE state = 'queued';
+-- P17.1 D1, D3: a bot is a row its maker owns: a name, a harness and a model, all required, and no instructions. Edits change the row.
+CREATE TABLE IF NOT EXISTS bots (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id     uuid NOT NULL REFERENCES orgs,
+  user_id    uuid NOT NULL REFERENCES users,
+  name       text NOT NULL,
+  harness    text NOT NULL CHECK (harness IN ('claude-code', 'codex')),
+  model      text NOT NULL REFERENCES models,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, name)
+);
+-- P17.1 D4: a bot has exactly one session, made by its first chat. A session with no bot leaves bot_id null.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS bot_id uuid REFERENCES bots;
+CREATE UNIQUE INDEX IF NOT EXISTS one_session_per_bot ON sessions (bot_id) WHERE bot_id IS NOT NULL;
+-- P17.2 D1: a note is one row. A person note has no bot; a bot note names its bot. `trusted` is false for a note written in an outside
+-- turn (D6). A superseded or forgotten row is kept for audit and undo and is never searched. `replaces` links an edit to the note it replaced.
+CREATE TABLE IF NOT EXISTS notes (
+  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id            uuid NOT NULL REFERENCES orgs,
+  user_id           uuid NOT NULL REFERENCES users,
+  bot_id            uuid REFERENCES bots,
+  text              text NOT NULL,
+  trusted           boolean NOT NULL,
+  status            text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'forgotten')),
+  replaces          uuid REFERENCES notes,
+  source_message_id uuid REFERENCES messages,
+  created_at        timestamptz NOT NULL DEFAULT now(),
+  search            tsvector GENERATED ALWAYS AS (to_tsvector('simple', text)) STORED
+);
+CREATE INDEX IF NOT EXISTS notes_search ON notes USING gin (search);
+-- P17.2 D2: one row per finished turn. The person's message is indexed for recall (D5); the bot's reply is kept for session_search.
+-- `files` holds the paths the turn's Write and Edit calls named (B-124).
+CREATE TABLE IF NOT EXISTS conversations (
+  message_id    uuid PRIMARY KEY REFERENCES messages,
+  org_id        uuid NOT NULL REFERENCES orgs,
+  session_id    uuid NOT NULL REFERENCES sessions,
+  user_id       uuid REFERENCES users,
+  bot_id        uuid REFERENCES bots,
+  person_text   text NOT NULL,
+  bot_text      text NOT NULL,
+  tools         text[] NOT NULL DEFAULT '{}',
+  files         text[] NOT NULL DEFAULT '{}',
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  person_search tsvector GENERATED ALWAYS AS (to_tsvector('simple', person_text)) STORED
+);
+CREATE INDEX IF NOT EXISTS conversations_search ON conversations USING gin (person_search);
+CREATE INDEX IF NOT EXISTS conversations_bot ON conversations (org_id, bot_id, user_id, created_at);
+-- P17.2 D4: the snapshot a harness session's turns share, as {text, ids}. Rebuilt when the harness session starts over.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS memory_snapshot jsonb;
+-- P17.3 D2: the context window in tokens, per model (B-121). A model with no size never rotates on usage.
+ALTER TABLE models ADD COLUMN IF NOT EXISTS context_window integer;
+UPDATE models SET context_window = 1000000 WHERE context_window IS NULL AND id IN ('claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-2');
+-- P17.3 D1, D2, D5: a session's context. `rotate` is set when the bot asks during a run; `checkpoint` is its note for the next epoch;
+-- `brief` is the next epoch's opening, prepared when the epoch starts and sent once; `context_tokens` is the last model call's input.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS rotate boolean NOT NULL DEFAULT false;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS checkpoint text;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS brief text;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS context_tokens integer;

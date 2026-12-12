@@ -1,5 +1,6 @@
 // Runs the session API against Postgres. Create the schema, org and key first with `npm run bootstrap`.
-//   DATABASE_URL=postgres://... AGENTBASE_SECRET_KEY=<base64 of 32 bytes> [PORT=3000] [AGENTBASE_CLIENT_IP_HEADER=cf-connecting-ip] npm run serve
+//   DATABASE_URL=postgres://... AGENTBASE_SECRET_KEY=<base64 of 32 bytes> AGENTBASE_MODEL_PROXY_URL=https://... [PORT=3000] [AGENTBASE_CLIENT_IP_HEADER=cf-connecting-ip] npm run serve
+// The model proxy URL is the one the worker uses: interactive sessions (P18.2) are planned here, so they need it too.
 // Google sign-in (optional) needs all three of GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and AGENTBASE_PUBLIC_URL, the last being the
 // address the browser uses, and <AGENTBASE_PUBLIC_URL>/auth/google/callback must be registered with Google.
 // A connector's device flow reads its App's public identity from the keys its definition gives the API (P15.2 D7); never a private key.
@@ -27,5 +28,5 @@ const google = env.GOOGLE_CLIENT_ID
   : undefined;
 createServer(new pg.Pool({ connectionString: env.DATABASE_URL }), {
   secret: env.AGENTBASE_SECRET_KEY, clientIpHeader: env.AGENTBASE_CLIENT_IP_HEADER, google, env,
-  publicUrl: env.AGENTBASE_PUBLIC_URL, cliDir: env.AGENTBASE_CLI_DIR,
+  publicUrl: env.AGENTBASE_PUBLIC_URL, cliDir: env.AGENTBASE_CLI_DIR, modelProxyUrl: z.url().parse(env.AGENTBASE_MODEL_PROXY_URL),
 }).listen(env.PORT, () => console.log(`session API on :${env.PORT}${google ? " (Google sign-in on)" : ""}`));

@@ -5,7 +5,7 @@ import { Daytona } from "@daytonaio/sdk";
 import { Sandbox as InstaboxSandbox } from "@insforge/instabox-sdk";
 import { Sandbox as E2bSandbox } from "e2b";
 import { Freestyle } from "freestyle";
-import type { KeyedProvider, Provider } from "../agent-spec/index.ts";
+import type { KeyedProvider, Provider } from "./record.ts";
 import type { Db } from "../storage/store.ts";
 import type { Adapters } from "../worker/ports.ts";
 import { Config, shellAdapter, type Driver } from "./adapter.ts";

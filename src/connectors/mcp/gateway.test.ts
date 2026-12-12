@@ -5,20 +5,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { applyAgentSpec } from "../../agent-spec/index.ts";
 import { seal } from "../../credentials/vault.ts";
 import { createGateway, type Seams } from "../../gateway/core.ts";
 import { checkDefinition } from "../../gateway/registry.ts";
 import type { Resolver } from "../../gateway/ssrf.ts";
 import { listen, request } from "../../proxy/test-http.ts";
-import { createOrg, migrate, mintPlaceholder, pgAgentStore, putConnection, saveToolConnection } from "../../storage/store.ts";
+import { createOrg, migrate, mintPlaceholder, putConnection, saveToolConnection } from "../../storage/store.ts";
 import { startSession } from "../../session/start.ts";
 import { claimTurn } from "../../worker/queue.ts";
 import mcp from "./definition.ts";
 
-const EXAMPLE = readFileSync(new URL("../../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
 const KEY = randomBytes(32);
 const HOST = "agentbase-mcp.test";
 const SERVER = "https://mcp.example.test/mcp";
@@ -32,12 +29,10 @@ async function setup() {
   await migrate(db);
   const org = await createOrg(db, "acme");
   await putConnection(db, org.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key"));
-  const applied = await applyAgentSpec(pgAgentStore(db), org.id, EXAMPLE);
-  assert.ok(applied.ok);
   const user = randomUUID();
   await db.query("INSERT INTO users (id, email, password_hash) VALUES ($1, 'owner@acme.test', 'x')", [user]);
   await db.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')", [org.id, user]);
-  await startSession(db, org.id, { agent: applied.agent, text: "hello", user });
+  await startSession(db, org.id, { queueCap: 10, text: "hello", user });
   const turn = await claimTurn(db, "w1", 30_000);
   assert.ok(turn);
 

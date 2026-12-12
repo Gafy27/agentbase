@@ -1,5 +1,0 @@
-# Sandbox on Freestyle, booted from the base snapshot the worker builds on first use (agentbase-<recipe hash>). Safe to commit: no secret values.
-# Uses the provider connection saved with `agentbase provider add freestyle` (the only one, named default).
-# Register it with: npm run cli -- sandbox apply src/agent-spec/examples/freestyle-sandbox.yaml
-id: freestyle-shared
-provider: freestyle

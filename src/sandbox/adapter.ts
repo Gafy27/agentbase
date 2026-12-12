@@ -3,7 +3,8 @@
 // So a provider needs no process or file API of its own, and adding one means writing one Driver.
 
 import { z } from "zod";
-import type { SandboxRecord } from "../agent-spec/index.ts";
+import type { SandboxRecord } from "./record.ts";
+import type { OpenPty } from "./pty.ts";
 import type { SandboxAdapter } from "../worker/ports.ts";
 import { ensureImage, type ImageBuilder, type Recipe } from "./provision.ts";
 
@@ -17,7 +18,9 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
   list(): Promise<{ id: string; tags: Record<string, string> }[]>;
   /** Runs a shell command to completion and returns its stdout. Throws on a non-zero exit. */
   exec(id: string, command: string): Promise<string>;
-} & (ImageBuilder | { [K in keyof ImageBuilder]?: never }); // a provider with no Dockerfile build (E2B, Daytona) has neither member
+  /** A terminal in the sandbox, for the panes command. Optional: a provider without one has no panes. */
+  openPty?: OpenPty;
+} &(ImageBuilder | { [K in keyof ImageBuilder]?: never }); // a provider with no Dockerfile build (E2B, Daytona) has neither member
 
 export const Config = z.object({
   /** Provider-side safety net (P3.1 D4): the provider pauses or stops a sandbox nobody has touched for this long. */

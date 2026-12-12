@@ -1,13 +1,16 @@
-// The part of an agent version a harness adapter reads (P3.2). The turn queue parses the stored spec with this schema,
-// so an adapter never sees a field it does not use.
+// The harnesses a bot can run on (P3.2, P17.1 D5), and the part of a turn's harness setup an adapter reads (P3.2). The turn queue checks
+// the stored bot with these schemas, so an adapter never sees a field it does not use.
 
 import { z } from "zod";
-import { HARNESSES, type Harness } from "../agent-spec/index.ts";
+
+export const HARNESSES = ["claude-code", "codex"] as const;
+export const HarnessName = z.enum(HARNESSES);
+export type Harness = z.infer<typeof HarnessName>;
 
 const Rule = z.object({ tool: z.string(), match: z.string().nullable() });
 
 export const HarnessSpec = z.object({
-  run: z.object({ harness: z.enum(HARNESSES), model: z.object({ id: z.string() }) }),
+  run: z.object({ harness: HarnessName, model: z.object({ id: z.string() }) }),
   instructions: z.array(z.object({ content: z.object({ text: z.string() }) })),
   mcp_servers: z.array(z.object({ name: z.string(), url: z.string(), headers: z.record(z.string(), z.string()) })),
   permissions: z.object({ allow: z.array(Rule), deny: z.array(Rule) }),
@@ -18,3 +21,11 @@ export type HarnessSpec = z.infer<typeof HarnessSpec>;
 export const harnessHome = (harness: Harness) => `"$HOME/.agentbase/${harness}"`;
 
 export const instructionText = (spec: HarnessSpec) => spec.instructions.map((i) => i.content.text).join("\n\n");
+
+/**
+ * P18.1 D4: one launch of a harness. A turn has a prompt and may resume a conversation. An interactive session has no prompt; it
+ * names its conversation, new or resumed. A union, so a turn cannot be built without a prompt and an interactive launch cannot carry one.
+ */
+export type Launch =
+  | { mode: "turn"; prompt: string; resumeId: string | null }
+  | { mode: "interactive"; harnessSession: { id: string; resume: boolean } };

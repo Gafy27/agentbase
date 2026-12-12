@@ -1,8 +1,9 @@
 // What a turn needs from a sandbox provider (P3.1 D2) and from a harness (P3.2). The worker knows only these two
 // shapes, so a provider or harness is added by writing one adapter. Neither exists yet; tests use fakes.ts.
 
-import type { Harness, Provider, SandboxRecord } from "../agent-spec/index.ts";
-import type { HarnessSpec } from "../harness/spec.ts";
+import type { Harness } from "../harness/spec.ts";
+import type { Provider, SandboxRecord } from "../sandbox/record.ts";
+import type { HarnessSpec, Launch } from "../harness/spec.ts";
 import type { BuildLock, BuildState } from "../sandbox/provision.ts";
 import type { EventKind } from "../storage/entities.ts";
 
@@ -44,10 +45,12 @@ export interface HarnessLine {
 }
 
 export interface HarnessAdapter {
-  /** The shell command that runs one message, resuming the conversation when `resumeId` is set. */
-  command(spec: HarnessSpec, prompt: string, resumeId: string | null): string;
+  /** The shell command for one launch: a turn's message, or an interactive session (P18.1 D4). */
+  command(spec: HarnessSpec, launch: Launch): string;
   /** Null for a line that is not an event (stderr, or an event this adapter has no kind for). */
   parse(line: string): HarnessLine | null;
+  /** P17.3 D2: the input tokens one model call carried, when the line reports it. Absent for a harness that does not report it. */
+  contextTokens?(line: string): number | undefined;
 }
 
 export interface Adapters {

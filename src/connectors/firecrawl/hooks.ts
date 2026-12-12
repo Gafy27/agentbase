@@ -3,7 +3,7 @@
 import { z } from "zod";
 import type { Env, Hooks } from "../../gateway/definition.ts";
 
-/** Firecrawl takes no options: an agent file lists it as `firecrawl: {}`. */
+/** Firecrawl takes no options. */
 export const FirecrawlOptions = z.strictObject({});
 
 export function firecrawlHooks(_env: Env): Hooks {

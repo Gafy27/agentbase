@@ -2,17 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { applyAgentSpec } from "../agent-spec/index.ts";
 import { seal } from "../credentials/vault.ts";
-import { connectSubscription, createOrg, migrate, mintPlaceholder, pgAgentStore, putConnection, stopSession } from "../storage/store.ts";
+import { connectSubscription, createOrg, migrate, mintPlaceholder, putConnection, stopSession } from "../storage/store.ts";
 import { startSession } from "../session/start.ts";
 import { claimTurn, endTurn } from "../worker/queue.ts";
 import { createProxy, ProxyConfig } from "./proxy.ts";
 import { listen, request } from "./test-http.ts";
 
-const EXAMPLE = readFileSync(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
 const KEY = randomBytes(32);
 const TOKEN = "sk-ant-oat01-real-token";
 const USER = randomUUID();
@@ -42,8 +39,6 @@ async function setup(config: Partial<Record<string, unknown>> = {}) {
   await migrate(db);
   const org = await createOrg(db, "acme");
   await putConnection(db, org.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key")); // a session needs a sandbox connection (P14.1 D3)
-  const applied = await applyAgentSpec(pgAgentStore(db), org.id, EXAMPLE);
-  assert.ok(applied.ok);
   await db.query("INSERT INTO users (id, email, password_hash) VALUES ($1, 'owner@acme.test', 'x')", [USER]);
   await db.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')", [org.id, USER]);
   await connectSubscription(db, USER, "anthropic", seal(KEY, TOKEN), new Date(Date.now() + 60_000));
@@ -52,7 +47,7 @@ async function setup(config: Partial<Record<string, unknown>> = {}) {
     AGENTBASE_SECRET_KEY: KEY.toString("base64"), AGENTBASE_MODEL_PROXY_URL: MODEL_PUBLIC, AGENTBASE_ANTHROPIC_UPSTREAM: upstream.url, ...config,
   }));
   const url = await listen(proxy);
-  const session = await startSession(db, org.id, { agent: applied.agent, text: "hello", user: USER });
+  const session = await startSession(db, org.id, { queueCap: 10, text: "hello", user: USER });
   const turn = await claimTurn(db, "w1", 30_000);
   assert.ok(turn);
   const placeholder = await mintPlaceholder(db, turn.id, USER, "anthropic");
@@ -108,7 +103,7 @@ test("unknown placeholders and other routes are refused in the provider's shape 
 test("a finished turn, a stopped session, and a removed subscription end access on the next request (G4, L6)", async () => {
   const done = await setup();
   assert.equal((await done.call()).status, 200);
-  await endTurn(done.db, done.turn, "w1", { message: "done", session: "idle" });
+  await endTurn(done.db, done.turn.id, "w1", { message: "done", session: "idle" });
   assert.equal((await done.call()).status, 401);
   done.close();
 

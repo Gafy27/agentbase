@@ -14,6 +14,8 @@ import { PLAIN_REFUSAL, refuse, shapeOf, type Shape } from "./refuse.ts";
 import { defaultOpener, readBody, relay, Slots, type Opener, type Pin, type Refusal } from "./relay.ts";
 import { guard, systemResolver, type Resolver } from "./ssrf.ts";
 import { registry } from "./registry.ts";
+import { memoryEndpoint } from "../memory/endpoint.ts";
+import { MemoryConfig } from "../memory/memory.ts";
 
 /** The tuning knobs of the gateway as a whole (P12.1 D9, D7). Each process that serves connectors parses them. */
 export const GatewayTuning = z.object({
@@ -118,6 +120,9 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
     });
   }
   const slots = new Slots(knobs.AGENTBASE_PROXY_MAX_IN_FLIGHT);
+  // P17.2 D3: the memory tools are served on their own host, by the memory endpoint, with the same placeholder check (L2).
+  const memory = cfg.AGENTBASE_MEMORY_URL === undefined ? undefined
+    : { host: new URL(String(cfg.AGENTBASE_MEMORY_URL)).host, serve: memoryEndpoint(db, MemoryConfig.parse(cfg)) };
   const upstreamOf = (s: Served, name: string) => String(cfg[s.upstreams[name]!]);
 
   /** The credential a route uses (D4): a sealed one is the connection's key; a minted one comes from the hook, which may refuse. */
@@ -214,7 +219,8 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
   }
 
   return http.createServer((req, res) => {
-    handle(req, res).catch((err) => {
+    const work = memory && req.headers.host === memory.host ? memory.serve(req, res) : handle(req, res);
+    work.catch((err) => {
       console.error(err);
       if (res.headersSent) res.destroy();
       else refuse(res, shapeOf(PLAIN_REFUSAL), 502, "proxy error");

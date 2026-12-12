@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { applyAgentSpec } from "../agent-spec/index.ts";
 import { seal } from "../credentials/vault.ts";
 import { ImageBuildError } from "../sandbox/provision.ts";
 import { startSession } from "../session/start.ts";
-import { connectSubscription, createOrg, createSandbox, deleteSandbox, getSession, listEvents, migrate, pgAgentStore, putConnection, saveToolConnection, sendMessage, stopSession } from "../storage/store.ts";
+import { connectSubscription, createBot, createOrg, createSandbox, deleteSandbox, getSession, listEvents, migrate, putConnection, saveToolConnection, sendMessage, stopSession } from "../storage/store.ts";
+import { claudeCode } from "../harness/claude-code.ts";
 import { buildLock } from "./connections.ts";
 import { FakeSandbox, fakeHarness, line } from "./fakes.ts";
 import { reconcile, sweepIdle } from "./maintenance.ts";
@@ -15,14 +15,15 @@ import { DeviceOfflineError, type Adapters } from "./ports.ts";
 import { claimTurn } from "./queue.ts";
 import { runTurn } from "./turn.ts";
 import { WorkerConfig, startWorker } from "./worker.ts";
+import { MemoryConfig } from "../memory/memory.ts";
+import { EpochConfig } from "../memory/epochs.ts";
 
-const EXAMPLE = readFileSync(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
 const KEY = randomBytes(32);
 const TOKEN = "sk-ant-oat01-test-token";
 const USER = randomUUID();
 const PROXY = "https://models.test";
 const NO_TOOLS = { env: {} };
-const cfg = (worker: string) => ({ worker, leaseMs: 30_000, pollMs: 1, attempts: 3, secret: KEY, modelProxyUrl: PROXY, tools: NO_TOOLS });
+const cfg = (worker: string) => ({ worker, leaseMs: 30_000, pollMs: 1, attempts: 3, secret: KEY, modelProxyUrl: PROXY, tools: NO_TOOLS, memory: MemoryConfig.parse({}), context: EpochConfig.parse({}) });
 const WORKER = { AGENTBASE_SECRET_KEY: KEY.toString("base64"), AGENTBASE_MODEL_PROXY_URL: PROXY, pollMs: 5, leaseMs: 1000, sweepMs: 5, reconcileMs: 5 };
 const ok = [line("message", { text: "hi" }, "h-1"), line("tool_call", { name: "héllo" }), line("turn_completed")];
 
@@ -30,8 +31,6 @@ async function setup() {
   const db = new PGlite();
   await migrate(db);
   const org = await createOrg(db, "acme");
-  const applied = await applyAgentSpec(pgAgentStore(db), org.id, EXAMPLE);
-  assert.ok(applied.ok);
   // The one person in the org, with a subscription connected (P3.3 D2).
   await db.query("INSERT INTO users (id, email, password_hash) VALUES ($1, 'owner@acme.test', 'x')", [USER]);
   await db.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')", [org.id, USER]);
@@ -43,7 +42,7 @@ async function setup() {
     sandbox: () => sandbox,
     harnesses: { "claude-code": fakeHarness, codex: fakeHarness },
   };
-  const start = (text = "hello", user: string | null = USER, sandbox?: { id: string }) => startSession(db, org.id, { agent: applied.agent, text, user, sandbox });
+  const start = (text = "hello", user: string | null = USER, sandbox?: { id: string }) => startSession(db, org.id, { queueCap: 10, text, user, sandbox });
   const claim = async (worker: string) => {
     const turn = await claimTurn(db, worker, 30_000);
     assert.ok(turn, "a message should be claimable");
@@ -232,7 +231,7 @@ test("idle sandboxes are paused after their deadline and resumed with the same c
   assert.equal(await sweepIdle(t.db, t.adapters, KEY), 0);
   assert.deepEqual([...t.sandbox.boxes.values()].map((b) => b.state), ["paused"]);
 
-  await sendMessage(t.db, t.org.id, session.id, "again");
+  await sendMessage(t.db, t.org.id, session.id, "again", undefined, null, 10);
   t.sandbox.scripts.push([line("turn_completed")]);
   await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
   assert.deepEqual([...t.sandbox.boxes.values()].map((b) => b.state), ["running"]);
@@ -249,7 +248,7 @@ test("a session whose sandbox is gone fails instead of waiting (D5)", async () =
   await sweepIdle(t.db, t.adapters, KEY);
   t.sandbox.boxes.clear();
 
-  await sendMessage(t.db, t.org.id, session.id, "again");
+  await sendMessage(t.db, t.org.id, session.id, "again", undefined, null, 10);
   await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
   assert.equal((await getSession(t.db, t.org.id, session.id)).status, "failed");
   assert.deepEqual((await t.rows("SELECT state FROM messages ORDER BY created_at")).map((r) => r.state), ["done", "failed"]);
@@ -380,7 +379,7 @@ test("a session's turn runs under the started worker with a placeholder in the c
 
 test("a session on a Codex model fails with its reason before any sandbox is created (P10.1 D6, P14.1 D11)", async () => {
   const t = await setup();
-  const session = await startSession(t.db, t.org.id, { text: "hello", user: USER, model: "gpt-5-codex" });
+  const session = await startSession(t.db, t.org.id, { queueCap: 10, text: "hello", user: USER, model: "gpt-5-codex" });
   await runTurn(t.db, t.adapters, cfg("w1"), await t.claim("w1"));
   const failed = (await listEvents(t.db, t.org.id, session.id)).find((e) => e.kind === "turn_failed");
   assert.match(String(failed?.payload.reason), /OpenAI API key/);
@@ -402,7 +401,7 @@ test("sessions on one named sandbox share one machine, and it pauses only when n
   assert.equal(t.sandbox.boxes.size, 1, "the second session finds the first one's machine");
 
   await t.db.query("UPDATE machines SET idle_at = now() - interval '1 second' WHERE name = 'shared-dev'");
-  await sendMessage(t.db, t.org.id, b.id, "again");
+  await sendMessage(t.db, t.org.id, b.id, "again", undefined, null, 10);
   assert.equal(await sweepIdle(t.db, t.adapters, KEY), 0, "a running session keeps the machine up, though its idle time is past");
 
   t.sandbox.scripts.push([line("turn_completed")]);
@@ -429,7 +428,6 @@ const FIRECRAWL = "https://agentbase-firecrawl.test";
 
 test("a turn that lists Firecrawl runs with a placeholder and the gateway address, never the key (P12.1 D4, D9, L1)", async () => {
   const t = await setup();
-  await t.db.query(`UPDATE agent_versions SET canonical = jsonb_set(canonical, '{connectors}', '{"firecrawl":{}}')`);
   await saveToolConnection(t.db, t.org.id, USER, { connector: "firecrawl", account: "", sealed: seal(KEY, "fc-real-key") });
   const session = await t.start("hello");
   t.sandbox.scripts.push(ok);
@@ -444,19 +442,43 @@ test("a turn that lists Firecrawl runs with a placeholder and the gateway addres
 
 test("a turn that lists Firecrawl without a connection skips it, names it, and still runs (P12.1 D5, P14.1 D5)", async () => {
   const t = await setup();
-  await t.db.query(`UPDATE agent_versions SET canonical = jsonb_set(canonical, '{connectors}', '{"firecrawl":{}}')`);
   const session = await t.start("hello");
   t.sandbox.scripts.push(ok);
   await runTurn(t.db, t.adapters, { ...cfg("w1"), tools: { env: { AGENTBASE_FIRECRAWL_URL: FIRECRAWL } } }, await t.claim("w1"));
   assert.equal(t.sandbox.boxes.size, 1, "the turn runs without the skipped connector");
   assert.equal(t.sandbox.commands.join().includes("FIRECRAWL_API_KEY"), false);
-  assert.ok((await listEvents(t.db, t.org.id, session.id)).some((e) => e.payload.reason === "connections: firecrawl: skipped, no connection"));
+  assert.ok((await listEvents(t.db, t.org.id, session.id)).some((e) => String(e.payload.reason).includes("firecrawl: skipped, no connection")));
   assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
+});
+
+// P18.1 D8: the turn command for one fixed turn, with the real Claude Code adapter. Placeholders are random, so each one is replaced
+// by its position in the command. The snapshot must hold after the launch planner moves the command's construction.
+const SNAPSHOT_MCP = "https://agentbase-mcp.test";
+const SNAPSHOT_MEMORY = "https://agentbase-memory.test";
+const SNAPSHOT = readFileSync(new URL("./turn-command.snapshot.txt", import.meta.url), "utf8").trimEnd();
+test("the Claude Code turn command for a fixed turn is unchanged by the launch planner (P18.1 D8, L2)", async () => {
+  const t = await setup();
+  const server = { url: "https://mcp.example.test/mcp", header: { name: "X-Api-Key", value: "sk-live-SECRET-42" } };
+  await createBot(t.db, t.org.id, USER, { name: "triage", harness: "claude-code", model: "claude-sonnet-5-5" });
+  await saveToolConnection(t.db, t.org.id, USER, { connector: "firecrawl", account: "", sealed: seal(KEY, "fc-real-key") });
+  await saveToolConnection(t.db, t.org.id, null, { connector: "mcp", account: "docs", sealed: seal(KEY, JSON.stringify(server)), details: { host: "mcp.example.test" } });
+  const session = await startSession(t.db, t.org.id, { queueCap: 10, text: "hello", user: USER, bot: "triage" });
+  await t.db.query("UPDATE sessions SET harness_session_id = 's-1', brief = 'BRIEF. ' WHERE id = $1", [session.id]);
+  t.sandbox.scripts.push(ok);
+  await runTurn(t.db, { ...t.adapters, harnesses: { "claude-code": claudeCode, codex: fakeHarness } },
+    { ...cfg("w1"), memory: MemoryConfig.parse({ AGENTBASE_MEMORY_URL: SNAPSHOT_MEMORY }), tools: { env: { AGENTBASE_FIRECRAWL_URL: FIRECRAWL, AGENTBASE_MCP_URL: SNAPSHOT_MCP } } },
+    await t.claim("w1"));
+  let n = 0;
+  const normalized = t.sandbox.commands[0]!
+    .replace(/abm_[\w-]{43}/g, () => `<placeholder ${++n}>`)
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>")
+    .replace(/docs-[0-9a-f]{8}/g, "docs-<id>");
+  assert.equal(n, 4, "one placeholder for the model, Firecrawl, the MCP server, the memory server");
+  assert.equal(normalized, SNAPSHOT);
 });
 
 test("a turn with an MCP server runs with its gateway address and placeholder, and the server's address and header stay out of the sandbox (P15.1 G1, G2, L1)", async () => {
   const t = await setup();
-  await t.db.query(`UPDATE agent_versions SET canonical = jsonb_set(canonical, '{connectors}', '{"mcp":{}}')`);
   const server = { url: "https://mcp.example.test/mcp", header: { name: "X-Api-Key", value: "sk-live-SECRET-42" } };
   await saveToolConnection(t.db, t.org.id, null, { connector: "mcp", account: "docs", sealed: seal(KEY, JSON.stringify(server)), details: { host: "mcp.example.test" } });
   const session = await t.start("hello");
@@ -465,6 +487,6 @@ test("a turn with an MCP server runs with its gateway address and placeholder, a
   const commands = t.sandbox.commands.join("\n");
   assert.ok(!commands.includes("mcp.example.test") && !commands.includes("sk-live"), "the upstream address and the header value never reach the sandbox");
   assert.equal(t.sandbox.boxes.size, 1, "the turn runs with the server wired in");
-  assert.ok((await listEvents(t.db, t.org.id, session.id)).some((e) => e.payload.reason === "connections: mcp: connected, 1 server"));
+  assert.ok((await listEvents(t.db, t.org.id, session.id)).some((e) => String(e.payload.reason).includes("mcp: connected, 1 server")));
   assert.equal((await getSession(t.db, t.org.id, session.id)).status, "idle");
 });

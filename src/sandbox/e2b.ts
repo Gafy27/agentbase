@@ -29,6 +29,18 @@ export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
     async exec(id, command) {
       return (await (await connect(id)).commands.run(command)).stdout;
     },
+    async openPty(id, size, onData) {
+      const sandbox = await connect(id);
+      const pty = await sandbox.pty.create({ cols: size.cols, rows: size.rows, onData, timeoutMs });
+      return {
+        write: (data) => sandbox.pty.sendInput(pty.pid, data),
+        resize: (next) => sandbox.pty.resize(pty.pid, next),
+        close: async () => {
+          await pty.kill();
+        },
+        exited: pty.wait().then(() => undefined, () => undefined),
+      };
+    },
     async suspend(id) {
       await Sandbox.pause(id, { apiKey });
     },

@@ -15,11 +15,10 @@ import { signup } from "../auth/auth.ts";
 import { newSecret } from "../storage/entities.ts";
 import { appendEvent, createKey, createOrg, hashSecret, migrate, putConnection, saveToolConnection } from "../storage/store.ts";
 import { seal } from "../credentials/vault.ts";
-import { type ChatIO, follow, parseChat, parseClaude, runChat } from "./chat.ts";
+import { type ChatIO, follow, parseChat, runChat } from "./chat.ts";
 import { CliError, configPath, packagedUrl, readConfig, settings, writeConfig } from "./config.ts";
 import { run } from "./main.ts";
 
-const EXAMPLE = fileURLToPath(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url));
 const CLI = fileURLToPath(new URL("./bin.ts", import.meta.url));
 const AGENT = "support-triage";
 
@@ -67,21 +66,19 @@ async function until<T>(read: () => Promise<T | undefined>, ms = 30_000): Promis
   }
 }
 
-test("agent apply and agent list go through the API with the key from the environment (D1)", async () => {
+test("bot create, bot list and bot edit go through the API as the person who makes the bot (P17.1 D1, D3, D5)", async () => {
   const t = await setup();
-  assert.match(await capture(() => run(["agent", "apply", EXAMPLE])), new RegExp(`${AGENT} version 1 \\(`));
-  assert.match(await capture(() => run(["agent", "apply", EXAMPLE])), /unchanged/);
-  assert.match(await capture(() => run(["agent", "list"])), new RegExp(`${AGENT}\\s+v1`));
+  await makeBot(t);
+  assert.match(await capture(() => run(["bot", "list"])), new RegExp(`${AGENT}\\s+claude-code\\s+claude-sonnet-5-5\\s+no chat yet`));
+  assert.match(await capture(() => run(["bot", "edit", AGENT, "--harness", "claude-code", "--model", "claude-haiku-5-5"])), /now a claude-code bot on claude-haiku-5-5/);
+  await assert.rejects(run(["bot", "create", "half", "--harness", "claude-code"]), /a bot needs --harness/);
   t.teardown();
 });
 
-test("a refused spec is printed as the reasons, not as a request failure", async () => {
+test("a bot the service refuses is printed as the reason (P17.1 D5)", async () => {
   const t = await setup();
-  const dir = mkdtempSync(join(tmpdir(), "agentbase-cli-"));
-  const bad = join(dir, "bad.agent.yaml");
-  writeFileSync(bad, "not: an agent\n");
-  await assert.rejects(run(["agent", "apply", bad]), (err: unknown) =>
-    err instanceof CliError && err.message.length > 0 && !err.message.includes("request failed"));
+  await makeBot(t);
+  await assert.rejects(run(["bot", "create", "codexy", "--harness", "codex", "--model", "gpt-5-codex"]), /codex has no model credential yet/);
   t.teardown();
 });
 
@@ -151,7 +148,7 @@ test("a dropped connection resumes from the last id: no gap, no repeat (G2)", as
 
 test("chat: the first line starts a session, its own echo is not printed twice, and Ctrl-D leaves with the session running", async () => {
   const t = await setup();
-  await run(["agent", "apply", EXAMPLE]);
+  await makeBot(t);
   const child = spawn(process.execPath, [CLI, "chat", AGENT], { env: process.env, stdio: ["pipe", "pipe", "pipe"] });
   let out = "";
   child.stdout.on("data", (d: Buffer) => { out += d; });
@@ -211,10 +208,10 @@ test("login: the browser handoff ends in a saved CLI token that works, and logou
     await signingIn;
 
     assert.match(readConfig().token ?? "", /^ab_/);
-    assert.match(await capture(() => run(["automation", "list"])), /no automations yet/);
+    assert.match(await capture(() => run(["bot", "list"])), /no bots yet/);
     await run(["logout"]);
     assert.equal(readConfig().token, undefined);
-    await assert.rejects(run(["agent", "list"]), /not signed in/);
+    await assert.rejects(run(["bot", "list"]), /not signed in/);
   } finally {
     process.env.PATH = path;
     t.teardown();
@@ -276,6 +273,12 @@ function chatChild(args: string[]) {
 }
 
 /** A person with a CLI token in the test org, as `login` would leave one (P1.4 D4). */
+/** The bot the chat tests talk to, made by Ana, who chats with it (P17.1 D1, D3): her CLI token is the environment's. */
+async function makeBot(t: Awaited<ReturnType<typeof setup>>): Promise<void> {
+  process.env.AGENTBASE_API_KEY = await personToken(t, "ana@acme.test");
+  await run(["bot", "create", AGENT, "--harness", "claude-code", "--model", "claude-sonnet-5-5"]);
+}
+
 async function personToken(t: Awaited<ReturnType<typeof setup>>, email: string): Promise<string> {
   const { id } = (await t.db.query("INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id", [email])).rows[0] as { id: string };
   await t.db.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'member')", [t.org.id, id]);
@@ -290,20 +293,14 @@ test("bare agentbase and the chat flags parse to where the chat starts; an unkno
   assert.deepEqual(parseChat(["-c", "--full"]), { ...none, full: true, start: { kind: "continue" } });
   assert.deepEqual(parseChat(["-r"]), { ...none, full: false, start: { kind: "resume", ref: undefined } });
   assert.deepEqual(parseChat(["--resume", "my question"]), { ...none, full: false, start: { kind: "resume", ref: "my question" } });
-  assert.deepEqual(parseChat([AGENT]), { ...none, full: false, start: { kind: "automation", automation: AGENT } });
+  assert.deepEqual(parseChat([AGENT]), { ...none, full: false, start: { kind: "bot", bot: AGENT } });
   assert.equal(parseChat([randomUUID()]).start.kind, "session");
   assert.throws(() => parseChat(["--chat"]), /unknown option --chat/);
 });
 
-test("claude opens a new session at once, or the automation it names (P14.1 D1)", () => {
-  assert.deepEqual(parseClaude([]).start, { kind: "new" });
-  assert.deepEqual(parseClaude([AGENT, "--model", "claude-opus-5-5"]), { full: false, sandbox: undefined, model: "claude-opus-5-5", start: { kind: "automation", automation: AGENT } });
-  assert.deepEqual(parseClaude(["-c"]).start, { kind: "continue" });
-});
-
 test("--sandbox and --model are the chat's new sessions' sandbox and model, and each needs a value (P14.1 D9)", () => {
   assert.deepEqual(parseChat(["--sandbox", "freestyle-shared", "--model", "claude-haiku-5-5", AGENT]), {
-    full: false, sandbox: "freestyle-shared", model: "claude-haiku-5-5", start: { kind: "automation", automation: AGENT },
+    full: false, sandbox: "freestyle-shared", model: "claude-haiku-5-5", start: { kind: "bot", bot: AGENT },
   });
   assert.throws(() => parseChat(["--sandbox"]), /--sandbox needs a value/);
   assert.throws(() => parseChat(["--model", "--full"]), /--model needs a value/);
@@ -313,18 +310,17 @@ test("--version prints the version from the package's own file", async () => {
   assert.match(await capture(() => run(["--version"])), /^\d+\.\d+\.\d+/);
 });
 
-test("bare agentbase and the chat flags alone print usage and open no chat; the chat is `chat` or `claude` (P13.1 D3)", async () => {
+test("bare agentbase and the chat flags alone print usage and open no chat; the chat is `chat` (P13.1 D3)", async () => {
   const bare = await capture(() => run([]));
   assert.match(bare, /usage:\n/);
   assert.match(bare, /agentbase chat\n/);
-  assert.match(bare, /agentbase claude\n/);
+  assert.doesNotMatch(bare, /agentbase claude\n/);
   await assert.rejects(run(["-c"]), /usage:/);
 });
 
 test("inside the chat, /resume and /sessions switch sessions; the one left keeps running; /stop ends only the one on screen (P13.1 D4, D7, D8)", async () => {
   const t = await setup();
-  await run(["agent", "apply", EXAMPLE]);
-  process.env.AGENTBASE_API_KEY = await personToken(t, "ana@acme.test"); // titles show only to the person who started a session
+  await makeBot(t);
   const c = chatChild([AGENT]);
   try {
     let at = await c.waitFor("type the first message for a new session on support-triage");
@@ -332,8 +328,8 @@ test("inside the chat, /resume and /sessions switch sessions; the one left keeps
     const a = await until(async () => (await t.db.query<{ id: string }>("SELECT id FROM sessions")).rows[0]?.id);
     await t.finishTurn(a);
 
-    c.say(`/new ${AGENT}`); // /new with no name starts one with no automation (P14.1 D9)
-    at = await c.waitFor("type the first message for a new session on support-triage", at);
+    c.say("/new"); // /new with no bot starts a session with none (P14.1 D9, P17.1 D4): a bot has one session, so this one is not the bot's
+    at = await c.waitFor("type the first message for a new session", at);
     c.say("second question");
     const b = await until(async () => (await t.db.query<{ id: string }>("SELECT id FROM sessions WHERE id <> $1", [a])).rows[0]?.id);
     c.say("/resume question"); // both titles contain it
@@ -365,8 +361,7 @@ test("inside the chat, /resume and /sessions switch sessions; the one left keeps
 
 test("Ctrl-D while the picker is asking leaves the chat cleanly, and the session keeps running (P4.1 D2)", async () => {
   const t = await setup();
-  await run(["agent", "apply", EXAMPLE]);
-  process.env.AGENTBASE_API_KEY = await personToken(t, "ana@acme.test");
+  await makeBot(t);
   const c = chatChild(["-r"]);
   try {
     await c.waitFor("pick a number, or Enter to stay");
@@ -381,15 +376,14 @@ test("Ctrl-D while the picker is asking leaves the chat cleanly, and the session
 
 test("chat -c opens the latest session the person started; with none of their own, it starts a new one (P13.1 D3, D5)", async () => {
   const t = await setup();
-  await run(["agent", "apply", EXAMPLE]);
+  await makeBot(t);
   const children: { kill: () => void }[] = [];
   try {
-    const token = await personToken(t, "ana@acme.test");
-    process.env.AGENTBASE_API_KEY = token;
+    const token = process.env.AGENTBASE_API_KEY!;
     const made = await fetch(`${t.url}/sessions`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ agent: AGENT, message: "earlier question" }),
+      body: JSON.stringify({ message: "earlier question" }),
     });
     const { id } = (await made.json()) as { id: string };
     await t.finishTurn(id);
@@ -404,7 +398,7 @@ test("chat -c opens the latest session the person started; with none of their ow
     const fresh = chatChild(["-c"]);
     children.push(fresh);
     await fresh.waitFor("no session of yours yet, so this starts one");
-    await fresh.waitFor("type the first message for a new session\n"); // no automation: /new with none
+    await fresh.waitFor("type the first message for a new session\n"); // no bot: /new with none
     fresh.say("/quit");
     assert.equal(await fresh.exited, 0, fresh.out());
   } finally {
@@ -477,11 +471,11 @@ function captureStdout() {
 
 test("the chat runs through a ChatIO: a turn sets running, a typed line is echoed, no id is shown, and /quit leaves with the session running (P13.1 D1, D6)", async () => {
   const t = await setup();
-  await run(["agent", "apply", EXAMPLE]);
+  await makeBot(t);
   const fake = fakeIO();
   const printed = captureStdout();
   try {
-    const chatting = runChat(fake.io, { kind: "automation", automation: AGENT }, { full: false, color: false });
+    const chatting = runChat(fake.io, { kind: "bot", bot: AGENT }, { full: false, color: false });
     fake.say("first question");
     const sid = await until(async () => (await t.db.query<{ id: string }>("SELECT id FROM sessions")).rows[0]?.id);
     await until(async () => (fake.running.includes(true) ? true : undefined));
@@ -503,12 +497,11 @@ test("the chat runs through a ChatIO: a turn sets running, a typed line is echoe
 
 test("a picker is answered through pick: the row chosen opens that session, and a closed input chooses nothing and leaves (P13.1 pickers, P4.1 D2)", async () => {
   const t = await setup();
-  await run(["agent", "apply", EXAMPLE]);
-  process.env.AGENTBASE_API_KEY = await personToken(t, "ana@acme.test");
+  await makeBot(t);
   const made = await fetch(`${t.url}/sessions`, {
     method: "POST",
     headers: { authorization: `Bearer ${process.env.AGENTBASE_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ agent: AGENT, message: "earlier question" }),
+    body: JSON.stringify({ message: "earlier question" }),
   });
   await t.finishTurn(((await made.json()) as { id: string }).id);
   const printed = captureStdout();
@@ -536,7 +529,7 @@ test("a picker is answered through pick: the row chosen opens that session, and 
 });
 
 test("--plain is a chat flag and leaves the target alone (P13.1 D1)", () => {
-  assert.deepEqual(parseChat(["--plain", AGENT]).start, { kind: "automation", automation: AGENT });
+  assert.deepEqual(parseChat(["--plain", AGENT]).start, { kind: "bot", bot: AGENT });
   assert.throws(() => parseChat(["--plane"]), /unknown option --plane/);
 });
 

@@ -6,10 +6,11 @@ import { z } from "zod";
 import { VaultKey } from "../credentials/vault.ts";
 import { processEnv } from "../gateway/config.ts";
 import { createGateway, GatewayTuning } from "../gateway/core.ts";
+import { MemoryConfig } from "../memory/memory.ts";
 import { registry } from "../gateway/registry.ts";
 import type { Db } from "../storage/store.ts";
 
-export const ProxyConfig = processEnv("proxy", { AGENTBASE_SECRET_KEY: VaultKey, ...GatewayTuning.shape }, registry);
+export const ProxyConfig = processEnv("proxy", { AGENTBASE_SECRET_KEY: VaultKey, ...GatewayTuning.shape, ...MemoryConfig.shape }, registry);
 export type ProxyConfig = z.output<typeof ProxyConfig>;
 
 export function createProxy(db: Db, cfg: ProxyConfig): http.Server {

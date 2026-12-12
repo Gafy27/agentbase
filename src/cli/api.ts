@@ -2,7 +2,7 @@
 // status and the body, so a caller can read what the server said.
 
 import { z } from "zod";
-import { PROVIDERS } from "../agent-spec/schema.ts";
+import { PROVIDERS } from "../sandbox/record.ts";
 import { MachineState, Message, Role, Session } from "../storage/entities.ts";
 import { CliError, settings } from "./config.ts";
 

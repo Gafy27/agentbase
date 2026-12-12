@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import * as readline from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { Event, ModelView, SessionStatusPayload } from "../storage/entities.ts";
+import { BotView, Event, ModelView, SessionStatusPayload } from "../storage/entities.ts";
 import { ApiError, MessageRef, SessionRef, api, send, sse } from "./api.ts";
 import { CliError, describeError, settings } from "./config.ts";
 import { DEFAULT_WIDTH, renderer, styled, type RenderOptions } from "./render.ts";
@@ -23,7 +23,7 @@ const ChatFlag = z.enum(["--full", "-c", "--continue", "-r", "--resume", "--plai
 export type Start =
   | { kind: "home" }
   | { kind: "new" }
-  | { kind: "automation"; automation: string }
+  | { kind: "bot"; bot: string }
   | { kind: "session"; id: string }
   | { kind: "continue" }
   | { kind: "resume"; ref?: string };
@@ -49,16 +49,7 @@ function takeValues(args: string[], flags: string[]): { values: Record<string, s
 }
 
 /**
- * `claude [automation]` (P14.1 D1): a new session straight away, on the default model, with no picker. An automation or a session
- * id is taken as `chat` takes it.
- */
-export function parseClaude(args: string[]): { start: Start } & ChatOptions {
-  const parsed = parseChat(args);
-  return parsed.start.kind === "home" ? { ...parsed, start: { kind: "new" } } : parsed;
-}
-
-/**
- * The `chat` arguments: a target (an automation or a session id), `-c` for the latest of the person's own, `-r [id or title]`, `--full`,
+ * The `chat` arguments: a target (a bot or a session id), `-c` for the latest of the person's own, `-r [id or title]`, `--full`,
  * `--plain`, `--sandbox <id>` and `--model <id>`.
  */
 export function parseChat(args: string[]): { start: Start } & ChatOptions {
@@ -74,7 +65,7 @@ export function parseChat(args: string[]): { start: Start } & ChatOptions {
   }
   const target = rest.find((a) => !a.startsWith("-"));
   if (target === undefined) return { ...options, start: { kind: "home" } };
-  return { ...options, start: Id.safeParse(target).success ? { kind: "session", id: target } : { kind: "automation", automation: target } };
+  return { ...options, start: Id.safeParse(target).success ? { kind: "session", id: target } : { kind: "bot", bot: target } };
 }
 
 /** A command of the chat. `name` is the word after the slash; `usage` and `summary` are what /help and the command menu show. */
@@ -86,10 +77,11 @@ export interface Command {
 
 /** The chat's commands (P13.1 D6): /help lists them, and typing "/" opens a menu of them. */
 export const COMMANDS: Command[] = [
-  { name: "new", usage: "/new [automation]", summary: "start a session; the next line you type is its first message" },
+  { name: "new", usage: "/new [bot]", summary: "start a session, or with a bot, chat with it; the next line you type is its first message" },
   { name: "model", usage: "/model [id]", summary: "show this session's model, or pick or set another (the next message uses it)" },
   { name: "resume", usage: "/resume [id|title]", summary: "switch to a session, or pick one (also /continue, /sessions)" },
   { name: "stop", usage: "/stop", summary: "stop this session" },
+  { name: "reset", usage: "/reset", summary: "clear this session's context window; the chat history stays, and the next message starts from memory" },
   { name: "status", usage: "/status", summary: "show the session's status, its model and the API address" },
   { name: "full", usage: "/full", summary: "show every tool result in full, or collapse them (also Ctrl-O)" },
   { name: "clear", usage: "/clear", summary: "clear the screen; the events stay on the server" },
@@ -190,7 +182,7 @@ export async function runChat(io: ChatIO, start: Start, options: ChatOptions & {
   };
   const prompt = () => io.prompt();
   let on: Watch | undefined; // the session on screen
-  let pendingNew: { automation?: string } | undefined; // set by /new: the next line is the first message of a new session
+  let pendingNew: { bot?: string } | undefined; // set by /new: the next line is the first message of a new session
 
   /** The view shows whether the session on screen is running: Escape and Ctrl-C then say so (D6). */
   const showRunning = () => io.setRunning(on?.status === "running");
@@ -252,12 +244,12 @@ export async function runChat(io: ChatIO, start: Start, options: ChatOptions & {
   };
   io.onExpand(toggleFull);
 
-  /** A session on the chat's sandbox and model, with the automation the person named, if any (P14.1 D9). */
-  const startSession = async (automation: string | undefined, message: string) => {
+  /** A session on the chat's sandbox and model, with the bot the person named, if any (P14.1 D9, P17.1 D4). */
+  const startSession = async (bot: string | undefined, message: string) => {
     view.sent.push(message);
     try {
       const sandbox = options.sandbox === undefined ? undefined : { id: options.sandbox };
-      const body = { agent: automation, sandbox, model: options.model, message, idempotency_key: randomUUID() };
+      const body = { bot, sandbox, model: options.model, message, idempotency_key: randomUUID() };
       const session = await api("POST", "/sessions", SessionRef, { body });
       await open(session.id);
     } catch (err) {
@@ -276,10 +268,17 @@ export async function runChat(io: ChatIO, start: Start, options: ChatOptions & {
     }
   };
 
-  /** A new session: the next line typed is its first message (P1.3 D1). Its automation is optional (P14.1 D7). */
-  const armNew = async (automation?: string) => {
-    pendingNew = { automation };
-    io.write(`type the first message for a new session${automation ? ` on ${automation}` : ""}\n`);
+  /** A new session: the next line typed is its first message (P1.3 D1). Its bot is optional (P17.1 D4). */
+  const armNew = async (bot?: string) => {
+    pendingNew = { bot };
+    io.write(`type the first message for a new session${bot ? ` on ${bot}` : ""}\n`);
+  };
+
+  /** A bot's chat is its one session: opened when it exists, else the first message makes it (P17.1 D4). */
+  const openBot = async (name: string) => {
+    const bot = (await api("GET", "/bots", z.array(BotView))).find((b) => b.name === name);
+    if (!bot) throw new CliError(`no bot named ${name}: bot list shows yours`);
+    return bot.session_id ? open(bot.session_id) : armNew(name);
   };
 
   /** The person's sessions and the org's, newest first, with "new session" as the first row (P13.1 D4). */
@@ -303,7 +302,7 @@ export async function runChat(io: ChatIO, start: Start, options: ChatOptions & {
     switch (s.kind) {
       case "home": return picker();
       case "new": return armNew();
-      case "automation": return armNew(s.automation);
+      case "bot": return openBot(s.bot);
       case "session": return open(s.id);
       case "continue": return continueLatest();
       case "resume": return s.ref === undefined ? picker() : resolveSession(s.ref).then((id) => open(id));
@@ -332,6 +331,10 @@ export async function runChat(io: ChatIO, start: Start, options: ChatOptions & {
       if (!on) throw new CliError("no session in this chat: /new or /resume first");
       await api("POST", `/sessions/${on.id}/stop`, SessionRef); // the stream reports the stop
     }],
+    ["reset", async () => {
+      if (!on) throw new CliError("no session in this chat: /new or /resume first");
+      await api("POST", `/sessions/${on.id}/rotate`, SessionRef); // P17.3 D2: a running turn finishes first
+    }],
     ["status", async () => {
       if (!on) return void io.write("no session in this chat yet\n");
       const s = await api("GET", `/sessions/${on.id}`, SessionRef);
@@ -354,9 +357,9 @@ export async function runChat(io: ChatIO, start: Start, options: ChatOptions & {
       return command(args.join(" "));
     }
     if (pendingNew) {
-      const { automation } = pendingNew;
+      const { bot } = pendingNew;
       pendingNew = undefined;
-      return startSession(automation, text);
+      return startSession(bot, text);
     }
     if (!on) {
       io.write("no session yet: /new starts one, /resume picks one\n");

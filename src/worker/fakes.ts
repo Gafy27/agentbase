@@ -56,7 +56,7 @@ const Line = z.object({ kind: EventKind, payload: z.record(z.string(), z.unknown
 
 /** A harness whose output lines are already JSON in the shape HarnessLine has. */
 export const fakeHarness: HarnessAdapter = {
-  command: (spec, prompt, resumeId) => `run ${spec.run.model.id} ${resumeId ?? "new"} ${prompt}`,
+  command: (spec, launch) => `run ${spec.run.model.id} ${launch.mode === "turn" ? `${launch.resumeId ?? "new"} ${launch.prompt}` : "interactive"}`,
   parse: parser(Line, (l) => l),
 };
 

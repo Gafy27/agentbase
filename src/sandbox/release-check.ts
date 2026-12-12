@@ -7,7 +7,7 @@
 
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { DEFAULT_TIMEOUT_MINUTES, KeyedProvider, type SandboxRecord } from "../agent-spec/index.ts";
+import { DEFAULT_TIMEOUT_MINUTES, KeyedProvider, type SandboxRecord } from "./record.ts";
 import { Config, imageName, type Driver } from "./adapter.ts";
 import { driverFor } from "./index.ts";
 import { loadRecipe, Tool } from "./provision.ts";

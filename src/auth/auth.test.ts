@@ -131,7 +131,7 @@ test("the browser handoff: the form signs the person up and returns a code to th
     const { token } = await exchanged.json() as { token: string };
 
     const call = (path: string, init: RequestInit = {}) => fetch(base + path, { ...init, headers: { authorization: `Bearer ${token}` } });
-    assert.equal((await call("/agents")).status, 200);
+    assert.equal((await call("/bots")).status, 200);
     assert.equal((await fetch(`${base}/token`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: back.searchParams.get("code") }),
     })).status, 401, "the code is single-use");

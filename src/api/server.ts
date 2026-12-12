@@ -8,8 +8,7 @@ import { createServer as httpServer, type IncomingMessage, type Server, type Ser
 import { json } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { applyAgentSpec } from "../agent-spec/apply.ts";
-import { ConnectionName, DEFAULT_CONNECTION, KeyedProvider, parseSandboxRecord, PROVIDERS, SandboxId } from "../agent-spec/index.ts";
+import { ConnectionName, DEFAULT_CONNECTION, KeyedProvider, PROVIDERS, SandboxId, SandboxRecordSchema } from "../sandbox/record.ts";
 import type { GoogleConfig } from "../auth/google.ts";
 import { authRoutes } from "../auth/routes.ts";
 import { AuthError } from "../auth/auth.ts";
@@ -22,33 +21,36 @@ import { envOf } from "../gateway/config.ts";
 import { ConnectorRefused, UserHostStored, type Definition, type Device, type Env, type Option } from "../gateway/definition.ts";
 import { guard, systemResolver, type Resolver } from "../gateway/ssrf.ts";
 import { registry } from "../gateway/registry.ts";
-import { ClaudeToken, ConnectionAccess, ConnectorName, DEFAULT_KEY_DAYS, Email, KeyDays, KeyView, MemberView, Message, ModelView, Org, ProviderConnection, Role, Session, SessionsQuery, InviteView, AuditView, ModelKeyView, newSecret } from "../storage/entities.ts";
+import { BotView, ClaudeToken, ConnectionAccess, ConnectorName, DEFAULT_KEY_DAYS, Email, KeyDays, KeyView, MemberView, Message, ModelView, Org, ProviderConnection, Role, Session, SessionsQuery, InviteView, AuditView, ModelKeyView, NoteView, newSecret } from "../storage/entities.ts";
+import { BotCreate, BotName, BotSpec, editBot, makeBot } from "../session/bots.ts";
+import { EpochConfig, requestRotation } from "../memory/epochs.ts";
+import { changeNote, listNotes, MemoryConfig, undoNote, type Scope } from "../memory/memory.ts";
 import { changeModel, startSession } from "../session/start.ts";
+import { endClaudeSession, renewClaudeSession, startClaudeSession, type InteractiveConfig } from "../session/interactive.ts";
 import { SandboxRequest } from "../session/resolve.ts";
 import {
   addMember, audit, changeRole, connectionKey, connectSubscription, ConflictError, createInvite, createKey, createOrgFor, createSandbox, deleteSandbox,
-  defaultProvider, ForbiddenError, getSandbox, getSession, InviteDays, listAgents, listAudit, listConnections, listEvents, listInvites, listKeys, listMembers,
-  listModelKeys, listModels, listOrgs, listSandboxes, listSessions, listToolConnections, NotFoundError, pgAgentStore, principal, putConnection, putModelKey,
+  defaultProvider, ForbiddenError, getSandbox, getSession, InviteDays, listAudit, listBots, listConnections, listEvents, listInvites, listKeys, listMembers,
+  listModelKeys, listModels, listOrgs, listSandboxes, listSessions, listToolConnections, NotFoundError, principal, putConnection, putModelKey,
   redeemInvite, removeConnection, removeMember, removeModelKey, removeToolConnection, revokeInvite, revokeKey, saveToolConnection, sendMessage,
   setDefaultProvider, stopSession, switchOrg, toolConnectionOwner, type Db, type Who,
 } from "../storage/store.ts";
 
 // --- Request and response shapes ---
 
-const Apply = z.strictObject({ yaml: z.string().min(1) });
 const Send = z.strictObject({ message: z.string(), idempotency_key: z.string().min(1).max(255).optional() });
-// P14.1 D9: an automation, a sandbox and a model are all optional; each default is resolved when the session is made.
-const Create = Send.extend({ agent: z.string().min(1).optional(), sandbox: SandboxRequest.optional(), model: z.string().min(1).optional() });
+// P14.1 D9, P17.1 D4: a bot, a sandbox and a model are all optional; each default is resolved when the session is made.
+const Create = Send.extend({ bot: z.string().min(1).optional(), sandbox: SandboxRequest.optional(), model: z.string().min(1).optional() });
 const SessionModel = z.strictObject({ model: z.string().min(1) });
 const DefaultProvider = z.strictObject({ provider: z.enum(PROVIDERS).nullable() });
-const SessionView = Session.pick({ id: true, agent_version_id: true, model: true, status: true, created_at: true });
+const SessionView = Session.pick({ id: true, bot_id: true, model: true, status: true, created_at: true });
 const MessageView = Message.pick({ id: true, session_id: true, text: true, state: true });
 const LastEventId = z.string().regex(/^\d+$/).transform(Number).default(0);
 const Id = z.uuid();
 // P3.3 Q14: a claude setup-token is one-year (B-18), so the expected expiry is a year from now until the real one is read.
 const Subscribe = z.strictObject({ provider: z.literal("anthropic"), token: ClaudeToken });
 const SUBSCRIPTION_MS = 365 * 24 * 60 * 60 * 1000;
-// P5.1 D7: the record's fields are checked by parseSandboxRecord, so the body only needs its id here.
+// P5.1 D7: the record's fields are checked by SandboxRecordSchema, so the body only needs its id here.
 const SandboxCreate = z.looseObject({ id: SandboxId });
 // P8.1 D2: the key arrives once, in this body, and is never returned. Its shape is checked by the provider (D4).
 // P16.1 D2: a device takes no key; its token is made by the server and returned once.
@@ -79,7 +81,7 @@ const Me = z.object({ org: z.uuid(), user: z.uuid().nullable(), role: Role.nulla
 interface Flow { org: string; user: string; owner: string | null; connector: string; device: Device; state: unknown; access: string[]; expires: number }
 
 /** Ids in the path, by collection. A sandbox's is its name; a provider's is the provider itself; a model key's is its provider. */
-const IdOf: Record<string, z.ZodType<string>> = { sandboxes: SandboxId, providers: z.enum(PROVIDERS), "model-keys": ModelProvider, connect: ConnectorSlug };
+const IdOf: Record<string, z.ZodType<string>> = { sandboxes: SandboxId, bots: BotName, providers: z.enum(PROVIDERS), "model-keys": ModelProvider, connect: ConnectorSlug };
 
 // --- Routes ---
 
@@ -87,7 +89,9 @@ const IdOf: Record<string, z.ZodType<string>> = { sandboxes: SandboxId, provider
 type Probe = typeof checkKey;
 interface Ctx {
   db: Db; who: Who; secret: Buffer; probe: Probe; id: string; url: URL; req: IncomingMessage; res: ServerResponse; pollMs: number;
-  env: Env; flows: Map<string, Flow>; sendHttp: typeof fetch; flow: string; resolve: Resolver;
+  env: Env; flows: Map<string, Flow>; sendHttp: typeof fetch; flow: string; resolve: Resolver; context: EpochConfig;
+  /** P18.2: the launch settings for interactive sessions. Null when no model proxy is configured. */
+  launch: InteractiveConfig | null;
 }
 
 /** P15.1 D4: an address the guard refuses when a connection is added. The message names the class, never the address. */
@@ -103,9 +107,19 @@ const body = <T extends z.ZodType>(c: Ctx, schema: T) => json(c.req).then((raw) 
 const ENDED = ["stopped", "failed"];
 const MANAGERS: Role[] = ["owner", "admin"];
 
+/** P18.2: interactive sessions need the model proxy, which the planner gives the sandbox the address of. */
+const launchOf = (c: Ctx): InteractiveConfig => {
+  if (!c.launch) throw new ConflictError("interactive sessions are not set up on this service: AGENTBASE_MODEL_PROXY_URL is unset");
+  return c.launch;
+};
+
 /** P9.1 D2: the owner and the admin run the org's people, providers and keys. */
 const manager = (who: Who) => who.role !== null && MANAGERS.includes(who.role);
 /** P9.1 D2, D4: a key never manages members, keys or providers. Only a person does. Returns the person. */
+/** P17.2: the person's own notes, across their bots. The API is not a turn, so nothing in it is outside content. */
+const memoryScope = (c: Ctx): Scope => ({ org: c.who.org, user: personOf(c), bot: null, message: null, outside: false });
+const NoteText = z.strictObject({ text: z.string().trim().min(1) });
+
 function personOf(c: Ctx): string {
   if (c.who.via !== "token" || !c.who.user) throw new ForbiddenError("an API key cannot do this: sign in as a person");
   return c.who.user;
@@ -225,15 +239,26 @@ async function addUpstream(c: Ctx, def: Definition, owner: string | null, scope:
 const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   "GET /me": async (c) => [200, Me.parse(c.who)],
 
-  "POST /agents": async (c) => {
-    const result = await applyAgentSpec(pgAgentStore(c.db), c.who.org, (await body(c, Apply)).yaml);
-    return [result.ok ? 200 : 422, result];
+  // P17.1 D1, D3: a bot is its maker's. Its harness and model are checked by the service (D5).
+  "POST /bots": async (c) => {
+    const bot = await makeBot(c.db, c.who.org, personOf(c), await body(c, BotCreate));
+    return [201, BotView.parse(bot)];
   },
-  "GET /agents": async (c) => [200, await listAgents(c.db, c.who.org)],
+  "GET /bots": async (c) => [200, z.array(BotView).parse(await listBots(c.db, c.who.org, personOf(c)))],
+  "PATCH /bots/:id": async (c) => [200, BotView.parse(await editBot(c.db, c.who.org, personOf(c), c.id, await body(c, BotSpec), c.context))],
+
+  // P17.2 G4: the person reads, edits, forgets and undoes their notes. An edit supersedes the note, and an undo reverses the last change.
+  "GET /memory": async (c) => [200, z.array(NoteView).parse(await listNotes(c.db, c.who.org, personOf(c)))],
+  "PATCH /memory/:id": async (c) => [200, { message: await changeNote(c.db, memoryScope(c), { action: "supersede", id: c.id, text: (await body(c, NoteText)).text }) }],
+  "DELETE /memory/:id": async (c) => [200, { message: await changeNote(c.db, memoryScope(c), { action: "forget", id: c.id }) }],
+  "POST /memory/:id/undo": async (c) => {
+    await undoNote(c.db, c.who.org, personOf(c), c.id);
+    return [200, { ok: true }];
+  },
 
   "POST /sessions": async (c) => {
     const { message, idempotency_key, ...rest } = await body(c, Create);
-    return [201, SessionView.parse(await startSession(c.db, c.who.org, { text: message, key: idempotency_key, user: c.who.user, ...rest }))];
+    return [201, SessionView.parse(await startSession(c.db, c.who.org, { text: message, key: idempotency_key, user: c.who.user, queueCap: c.context.AGENTBASE_QUEUE_CAP, ...rest }))];
   },
   "GET /models": async (c) => [200, z.array(ModelView).parse(await listModels(c.db))],
   // P13.1 D5: the sessions the caller may see. `mine=true` narrows it to the caller's own, for `chat -c`.
@@ -257,7 +282,13 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     const session = await getSession(c.db, c.who.org, c.id);
     if (!ownsSession(session, c.who)) throw new NotFoundError("not found");
     const { message, idempotency_key } = await body(c, Send);
-    return [202, MessageView.parse(await sendMessage(c.db, c.who.org, c.id, message, idempotency_key, c.who.user))];
+    return [202, MessageView.parse(await sendMessage(c.db, c.who.org, c.id, message, idempotency_key, c.who.user, c.context.AGENTBASE_QUEUE_CAP))];
+  },
+  // P17.3 D2: the person's /reset. It clears the context window and keeps the session: an idle one starts its next epoch now, a running one after its turn.
+  "POST /sessions/:id/rotate": async (c) => {
+    if (!ownsSession(await getSession(c.db, c.who.org, c.id), c.who)) throw new NotFoundError("not found");
+    await requestRotation(c.db, c.context, c.id);
+    return [200, SessionView.parse(await getSession(c.db, c.who.org, c.id))];
   },
   "POST /sessions/:id/stop": async (c) => {
     if (!seesSession(await getSession(c.db, c.who.org, c.id), c.who)) throw new NotFoundError("not found");
@@ -267,15 +298,28 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
 
   "POST /sandboxes": async (c) => {
     const { id, ...block } = await body(c, SandboxCreate);
-    const parsed = parseSandboxRecord(block);
-    if (!parsed.ok) return [422, { error: "invalid sandbox", issues: parsed.issues.map((i) => ({ path: [i.path], message: i.message })) }];
-    const { sandbox, created } = await createSandbox(c.db, c.who.org, id, parsed.sandbox);
+    const { sandbox, created } = await createSandbox(c.db, c.who.org, id, SandboxRecordSchema.parse(block));
     return [created ? 201 : 200, sandbox];
   },
   "GET /sandboxes": async (c) => [200, await listSandboxes(c.db, c.who.org)],
   "GET /sandboxes/:id": async (c) => [200, await getSandbox(c.db, c.who.org, c.id)],
   "DELETE /sandboxes/:id": async (c) => {
     await deleteSandbox(c.db, c.who.org, c.id);
+    return [204, undefined];
+  },
+
+  // P18.2 D1, D4: an interactive Claude Code session on a named sandbox. The CLI runs the returned command, renews the lease and ends it.
+  "POST /sandboxes/:id/claude-session": async (c) => {
+    const user = personOf(c); // a token resolves only for an active member (principal), so the member check is the sign-in's
+    const { model } = await body(c, z.strictObject({ model: z.string().min(1).optional() }));
+    return [201, await startClaudeSession(c.db, launchOf(c), c.who.org, user, c.id, model)];
+  },
+  "POST /claude-session/:id/renew": async (c) => {
+    await renewClaudeSession(c.db, launchOf(c), c.id, personOf(c));
+    return [204, undefined];
+  },
+  "POST /claude-session/:id/end": async (c) => {
+    await endClaudeSession(c.db, c.id, personOf(c));
     return [204, undefined];
   },
 
@@ -491,6 +535,10 @@ export const ServerConfig = z.object({
   deviceHoldMs: z.number().int().positive().default(25_000),
   /** The directory with install.sh and agentbase.tgz, which the image builds (P13.1 D10). Without it, the installer is not served. */
   cliDir: z.string().optional(),
+  /** P18.2: the model proxy an interactive session's sandbox calls. Without it, interactive sessions are refused. */
+  modelProxyUrl: z.url().optional(),
+  /** P18.2 D1: how long an interactive session's lease lasts without a renewal (the worker's lease, AGENTBASE_LEASE_MS). */
+  leaseMs: z.number().int().positive().default(30_000),
 });
 
 /** The installer and the CLI package are public: `curl <address>/install.sh | sh` runs before anyone has a token (P13.1 D10). */
@@ -508,7 +556,10 @@ async function serveInstall(req: IncomingMessage, res: ServerResponse, name: str
 
 export function createServer(db: Db, { secret, probe = checkKey, google, env = {}, fetch: sendHttp = fetch, resolve = systemResolver, ...options }:
   { secret: Buffer; probe?: Probe; google?: GoogleConfig; env?: Env; fetch?: typeof fetch; resolve?: Resolver } & z.input<typeof ServerConfig>): Server {
-  const { pollMs, clientIpHeader, publicUrl, cliDir, deviceHoldMs } = ServerConfig.parse(options);
+  const { pollMs, clientIpHeader, publicUrl, cliDir, deviceHoldMs, modelProxyUrl, leaseMs } = ServerConfig.parse(options);
+  const context = EpochConfig.parse(options);
+  // P18.2 D1: the planner reads the same connector addresses a turn does, from this process's env (the `api` role).
+  const launch = modelProxyUrl ? { modelProxyUrl, tools: { env }, memory: MemoryConfig.parse(options), leaseMs } : null;
   const flows = new Map<string, Flow>();
   return httpServer(async (req, res) => {
     try {
@@ -539,7 +590,7 @@ export function createServer(db: Db, { secret, probe = checkKey, google, env = {
       if (!route) return void send(res, 404, { error: "not found" });
 
       const reply = await route({
-        db, who, secret, probe, url, req, res, pollMs, env, flows, sendHttp,
+        db, who, secret, probe, url, req, res, pollMs, env, flows, sendHttp, context, launch,
         id: id ? (IdOf[collection ?? ""] ?? Id).parse(id) : "",
         flow: flow ? Id.parse(flow) : "", resolve,
       });

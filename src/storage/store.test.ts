@@ -1,18 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { applyAgentSpec } from "../agent-spec/apply.ts";
 import { startSession } from "../session/start.ts";
 import { seal } from "../credentials/vault.ts";
-import { versionIdOf } from "../agent-spec/canonical.ts";
 import {
-  pgAgentStore, putConnection, appendEvent, appendEvents, authenticate, createKey, createOrg, listEvents, migrate, revokeKey, sendMessage, stopSession,
+  putConnection, appendEvent, appendEvents, authenticate, createKey, createOrg, listEvents, migrate, revokeKey, sendMessage, stopSession,
 } from "./store.ts";
 
 const OWNER = { user: null, role: "owner" } as const;
-const EXAMPLE = readFileSync(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
-const CHANGED = EXAMPLE.replace("Never close a ticket.", "Never close or reopen a ticket.");
 
 async function setup() {
   const db = new PGlite();
@@ -21,14 +16,12 @@ async function setup() {
   const b = await createOrg(db, "other");
   await putConnection(db, a.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key")); // a session needs a sandbox connection (P14.1 D3)
   await putConnection(db, b.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key"));
-  return { db, a, b, store: pgAgentStore(db) };
+  return { db, a, b };
 }
 
 async function sessionOn(t: Awaited<ReturnType<typeof setup>>) {
-  const applied = await applyAgentSpec(t.store, t.a.id, EXAMPLE);
-  assert.ok(applied.ok);
-  const session = await startSession(t.db, t.a.id, { agent: applied.agent, text: "hello", user: null });
-  return { applied, session };
+  const session = await startSession(t.db, t.a.id, { queueCap: 10, text: "hello", user: null });
+  return { session };
 }
 
 test("migrate can run twice", async () => {
@@ -62,39 +55,6 @@ test("another org cannot revoke a key", async () => {
 test("an empty org name is rejected", async () => {
   const { db } = await setup();
   await assert.rejects(createOrg(db, ""));
-});
-
-test("apply through Postgres: new, repeated, changed (P1.1 G2, D5)", async () => {
-  const { a, store } = await setup();
-  const v1 = await applyAgentSpec(store, a.id, EXAMPLE);
-  const again = await applyAgentSpec(store, a.id, EXAMPLE);
-  const v2 = await applyAgentSpec(store, a.id, CHANGED);
-  assert.ok(v1.ok && again.ok && v2.ok);
-  assert.deepEqual([v1.created, again.created, v2.created], [true, false, true]);
-  assert.deepEqual([v1.version, again.version, v2.version], [1, 1, 2]);
-});
-
-test("a stored version re-hashes to its version id and keeps the original YAML (D2, L2)", async () => {
-  const { a, store } = await setup();
-  const applied = await applyAgentSpec(store, a.id, EXAMPLE);
-  assert.ok(applied.ok);
-  const row = await store.findVersion(a.id, applied.agent, applied.versionId);
-  assert.equal(row?.yaml, EXAMPLE);
-  assert.equal(versionIdOf(row!.canonical), applied.versionId);
-});
-
-test("concurrent applies of one file make one version", async () => {
-  const { a, db, store } = await setup();
-  const results = await Promise.all([1, 2, 3].map(() => applyAgentSpec(store, a.id, EXAMPLE)));
-  assert.ok(results.every((r) => r.ok && r.version === 1));
-  assert.equal((await db.query("SELECT 1 FROM agent_versions")).rows.length, 1);
-});
-
-test("the same spec in two orgs gives each its own agent and version rows (L2)", async () => {
-  const { a, b, db, store } = await setup();
-  await applyAgentSpec(store, a.id, EXAMPLE);
-  await applyAgentSpec(store, b.id, EXAMPLE);
-  assert.equal((await db.query("SELECT 1 FROM agents")).rows.length, 2);
 });
 
 test("events get gap-free sequence numbers and replay after a given one (D4)", async () => {
@@ -146,24 +106,16 @@ test("an event holding a plain API key is rejected, in the payload or the raw li
   assert.equal((await listEvents(t.db, t.a.id, session.id)).length, 2);
 });
 
-test("another org cannot see or write a session, or pin a session to a version it does not own (L2)", async () => {
+test("another org cannot see or write a session (L2)", async () => {
   const t = await setup();
-  const { applied, session } = await sessionOn(t);
+  const { session } = await sessionOn(t);
   await appendEvent(t.db, t.a.id, session.id, { kind: "message", payload: {} });
 
   assert.deepEqual(await listEvents(t.db, t.b.id, session.id), []);
   await assert.rejects(appendEvent(t.db, t.b.id, session.id, { kind: "message", payload: {} }));
-  await assert.rejects(sendMessage(t.db, t.b.id, session.id, "hi"));
+  await assert.rejects(sendMessage(t.db, t.b.id, session.id, "hi", undefined, null, 10));
   await assert.rejects(stopSession(t.db, t.b.id, session.id));
-  await assert.rejects(startSession(t.db, t.b.id, { agent: applied.agent, text: "hi", user: null }));
-});
-
-test("a session stays on its version after a later apply (P1.1 G3)", async () => {
-  const t = await setup();
-  const { session } = await sessionOn(t);
-  await applyAgentSpec(t.store, t.a.id, CHANGED);
-  const { rows } = await t.db.query("SELECT v.number FROM sessions s JOIN agent_versions v ON v.id = s.agent_version_id WHERE s.id = $1", [session.id]);
-  assert.deepEqual(rows, [{ number: 1 }]);
+  await assert.rejects(startSession(t.db, t.b.id, { queueCap: 10, bot: "triage", text: "hi", user: null }), /no bot named triage/);
 });
 
 test("an event kind outside the normalized set is rejected (P1.3 D6)", async () => {

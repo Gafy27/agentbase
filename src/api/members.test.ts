@@ -2,7 +2,6 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { PGlite } from "@electric-sql/pglite";
@@ -12,7 +11,6 @@ import { newSecret } from "../storage/entities.ts";
 import { connectSubscription, createInvite, createKey, createOrg, hashSecret, migrate, payers, putConnection } from "../storage/store.ts";
 import { createServer } from "./server.ts";
 
-const EXAMPLE = readFileSync(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
 const PASSWORD = "correct horse battery staple";
 
 async function setup() {
@@ -36,7 +34,6 @@ async function setup() {
     return { id, token, call: caller(token) };
   };
   const owner = await person(acme, "owner@acme.test", "owner");
-  assert.equal((await owner.call("POST", "/agents", { yaml: EXAMPLE })).status, 200);
   return { db, acme, other, secret, server, person, caller, owner };
 }
 
@@ -95,7 +92,7 @@ test("an org always has an owner: the last one cannot leave, be removed or be de
   assert.equal((await admin.call("PATCH", `/members/${admin.id}`, { role: "owner" })).status, 403, "only an owner changes a role");
   assert.equal((await t.owner.call("PATCH", `/members/${admin.id}`, { role: "owner" })).status, 204);
   assert.equal((await t.owner.call("DELETE", `/members/${t.owner.id}`)).status, 204, "with a second owner the first may leave");
-  assert.equal((await t.owner.call("GET", "/agents")).status, 401, "and has no access after leaving");
+  assert.equal((await t.owner.call("GET", "/bots")).status, 401, "and has no access after leaving");
   assert.equal((await admin.call("DELETE", `/members/${admin.id}`)).status, 409, "now the admin is the last owner");
   t.server.close();
 });
@@ -107,14 +104,14 @@ test("removing a member cuts everything in one step: token, keys, sessions, thei
   await connectSubscription(t.db, member.id, "anthropic", seal(t.secret, "sk-ant-oat01-x"), new Date(Date.now() + 60_000));
   assert.equal((await payers(t.db, t.acme.id, member.id, "anthropic")).subscription, true);
   const key = (await member.call("POST", "/keys", {})).body.key as string;
-  const session = (await member.call("POST", "/sessions", { agent: "support-triage", message: "hi" })).body.id as string;
+  const session = (await member.call("POST", "/sessions", { message: "hi" })).body.id as string;
 
   assert.equal((await admin.call("DELETE", `/members/${admin.id}`)).status, 204, "an admin may leave");
   assert.equal((await member.call("DELETE", `/members/${t.owner.id}`)).status, 403, "a member removes nobody else");
   assert.equal((await t.owner.call("DELETE", `/members/${member.id}`)).status, 204);
 
-  assert.equal((await member.call("GET", "/agents")).status, 401, "the token stops working");
-  assert.equal((await t.caller(key)("GET", "/agents")).status, 401, "so does the key they made");
+  assert.equal((await member.call("GET", "/bots")).status, 401, "the token stops working");
+  assert.equal((await t.caller(key)("GET", "/bots")).status, 401, "so does the key they made");
   assert.deepEqual((await t.db.query("SELECT status FROM sessions WHERE id = $1", [session])).rows, [{ status: "stopped" }]);
   assert.equal((await payers(t.db, t.acme.id, member.id, "anthropic")).subscription, false, "their plan no longer reaches this org");
   assert.equal(((await t.db.query("SELECT count(*)::int AS n FROM subscriptions")).rows[0] as { n: number }).n, 1, "it stays theirs");
@@ -131,7 +128,7 @@ test("a key acts as the person who made it, expires, and never manages members, 
   const key = t.caller(made.key);
 
   assert.deepEqual((await key("GET", "/me")).body, { org: t.acme.id, user: member.id, role: "member", via: "key" });
-  const session = (await key("POST", "/sessions", { agent: "support-triage", message: "hi" })).body.id as string;
+  const session = (await key("POST", "/sessions", { message: "hi" })).body.id as string;
   assert.deepEqual((await t.db.query("SELECT user_id FROM sessions WHERE id = $1", [session])).rows, [{ user_id: member.id }], "the session names its payer");
   assert.deepEqual((await t.db.query("SELECT user_id FROM messages WHERE session_id = $1", [session])).rows, [{ user_id: member.id }]);
 
@@ -167,7 +164,7 @@ test("a session's content is its creator's; owners and admins see its status and
   const admin = await t.person(t.acme, "admin@acme.test", "admin");
   const ana = await t.person(t.acme, "ana@acme.test", "member");
   const ben = await t.person(t.acme, "ben@acme.test", "member");
-  const id = (await ana.call("POST", "/sessions", { agent: "support-triage", message: "private" })).body.id as string;
+  const id = (await ana.call("POST", "/sessions", { message: "private" })).body.id as string;
 
   for (const who of [ben, admin, t.owner]) {
     assert.equal((await who.call("GET", `/sessions/${id}/events`)).status, 404, "nobody else reads the content");

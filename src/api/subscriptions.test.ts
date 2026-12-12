@@ -3,15 +3,12 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { PGlite } from "@electric-sql/pglite";
-import { applyAgentSpec } from "../agent-spec/index.ts";
 import { open, seal } from "../credentials/vault.ts";
 import { newSecret } from "../storage/entities.ts";
-import { createKey, createOrg, hashSecret, migrate, pgAgentStore, putConnection } from "../storage/store.ts";
-import { readFileSync } from "node:fs";
+import { createKey, createOrg, hashSecret, migrate, putConnection } from "../storage/store.ts";
 import { createServer } from "./server.ts";
 
 const count = async (db: PGlite) => ((await db.query("SELECT count(*)::int AS n FROM subscriptions")).rows[0] as { n: number }).n;
-const EXAMPLE = readFileSync(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
 const TOKEN = "sk-ant-oat01-subscription-token";
 
 async function setup() {
@@ -19,8 +16,6 @@ async function setup() {
   await migrate(db);
   const org = await createOrg(db, "acme");
   await putConnection(db, org.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key")); // a session needs a sandbox connection (P14.1 D3)
-  const applied = await applyAgentSpec(pgAgentStore(db), org.id, EXAMPLE);
-  assert.ok(applied.ok);
   const { id: userId } = (await db.query("INSERT INTO users (email, password_hash) VALUES ('owner@acme.test', 'x') RETURNING id")).rows[0] as { id: string };
   await db.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')", [org.id, userId]);
   // A live CLI token for that user in that org (P1.4 D4, P9.1 Q53): stored hashed, like the one `login` issues.
@@ -36,7 +31,7 @@ async function setup() {
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { db, org, applied, userId, cli, orgKey, secret, server, call };
+  return { db, org, userId, cli, orgKey, secret, server, call };
 }
 
 test("only a person can connect a subscription; an organization key is refused (P3.3 D2)", async () => {
@@ -60,12 +55,12 @@ test("a person's subscription is stored encrypted, never echoed, and used only f
     assert.equal(Buffer.from(row!.sealed).includes(TOKEN), false, "the database holds no plain token");
     assert.equal(open(t.secret, Buffer.from(row!.sealed)), TOKEN);
 
-    const made = await t.call("POST", "/sessions", t.cli, { agent: "support-triage", message: "hi" });
+    const made = await t.call("POST", "/sessions", t.cli, { message: "hi" });
     assert.equal(made.status, 201);
     const { id } = await made.json() as { id: string };
     assert.deepEqual((await t.db.query("SELECT user_id FROM sessions WHERE id = $1", [id])).rows, [{ user_id: t.userId }]);
 
-    const viaKey = await t.call("POST", "/sessions", t.orgKey, { agent: "support-triage", message: "hi" });
+    const viaKey = await t.call("POST", "/sessions", t.orgKey, { message: "hi" });
     const keyId = (await viaKey.json() as { id: string }).id;
     assert.deepEqual((await t.db.query("SELECT user_id FROM sessions WHERE id = $1", [keyId])).rows, [{ user_id: null }]);
   } finally { t.server.close(); }

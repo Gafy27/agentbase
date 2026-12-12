@@ -4,16 +4,20 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyAgentSpec, MemoryAgentStore, parseAgentSpec } from "../agent-spec/index.ts";
 import { claudeCode } from "./claude-code.ts";
 import { codex } from "./codex.ts";
-import { harnessIssues } from "./issues.ts";
 import { HarnessSpec } from "./spec.ts";
 
-const EXAMPLE = readFileSync(new URL("../agent-spec/examples/support-triage.agent.yaml", import.meta.url), "utf8");
-const parsed = parseAgentSpec(EXAMPLE);
-assert.ok(parsed.ok);
-const spec = HarnessSpec.parse(parsed.spec);
+// The spec a harness runs with (P3.2): one instruction, one MCP server, and allow and deny rules. Written here, so no file is read.
+const spec = HarnessSpec.parse({
+  run: { harness: "claude-code", model: { id: "claude-sonnet-5-5" } },
+  instructions: [{ content: { text: "You triage support tickets. For each ticket, read the linked issue,\nlabel it by area and priority, and write one sentence explaining why.\nNever close a ticket." } }],
+  mcp_servers: [{ name: "linear", url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${LINEAR_TOKEN}" } }],
+  permissions: {
+    allow: [{ tool: "read", match: null }, { tool: "grep", match: null }],
+    deny: [{ tool: "bash", match: "rm -rf *" }, { tool: "bash", match: "git push --force*" }],
+  },
+});
 const asCodex = { ...spec, run: { ...spec.run, harness: "codex" as const }, permissions: { allow: [], deny: [] } };
 const evil = `it's "quoted" $(touch pwned) \`id\` $HOME`;
 
@@ -31,7 +35,7 @@ function run(command: string, env: Record<string, string> = {}) {
 const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
 
 test("claude code: one print-mode run carries the whole spec and nothing is written to disk (D2, L1)", () => {
-  const { args, config, dir } = run(claudeCode.command(spec, evil, null));
+  const { args, config, dir } = run(claudeCode.command(spec, { mode: "turn", prompt: evil, resumeId: null }));
   assert.equal(config, join(dir, ".agentbase/claude-code"));
   assert.equal(args.at(-1), evil, "the prompt arrives as one argument, unexpanded");
   assert.equal(args.at(-2), "--");
@@ -44,12 +48,26 @@ test("claude code: one print-mode run carries the whole spec and nothing is writ
 });
 
 test("claude code resumes by the stored session id (D1)", () => {
-  assert.equal(after(run(claudeCode.command(spec, "again", "s-1")).args, "--resume"), "s-1");
+  assert.equal(after(run(claudeCode.command(spec, { mode: "turn", prompt: "again", resumeId: "s-1" })).args, "--resume"), "s-1");
+});
+
+test("claude code interactive: no print mode and no prompt; the same connectors and permissions as a turn; a new or resumed session id (P18.1 D4, L3)", () => {
+  const turn = run(claudeCode.command(spec, { mode: "turn", prompt: "hi", resumeId: null })).args;
+  const fresh = run(claudeCode.command(spec, { mode: "interactive", harnessSession: { id: "s-2", resume: false } })).args;
+  const resumed = run(claudeCode.command(spec, { mode: "interactive", harnessSession: { id: "s-2", resume: true } })).args;
+  assert.ok(!fresh.includes("-p") && !fresh.includes("--") && !fresh.includes("--output-format"), "no print mode, stream flags or prompt");
+  assert.equal(after(fresh, "--session-id"), "s-2");
+  assert.ok(!fresh.includes("--resume"));
+  assert.equal(after(resumed, "--resume"), "s-2");
+  assert.ok(!resumed.includes("--session-id"));
+  for (const flag of ["--model", "--permission-mode", "--append-system-prompt", "--mcp-config", "--settings"]) {
+    assert.equal(after(fresh, flag), after(turn, flag), flag);
+  }
 });
 
 test("codex: instructions file in a private home, MCP servers as overrides, headers filled from the environment (D4)", () => {
   const withServer = { ...asCodex, instructions: [{ content: { text: evil } }], mcp_servers: spec.mcp_servers };
-  const { args, config, dir } = run(codex.command(withServer, "go", null), { LINEAR_TOKEN: "tok-en" });
+  const { args, config, dir } = run(codex.command(withServer, { mode: "turn", prompt: "go", resumeId: null }), { LINEAR_TOKEN: "tok-en" });
   assert.equal(config, join(dir, ".agentbase/codex"));
   assert.equal(readFileSync(join(config, "AGENTS.md"), "utf8"), evil);
   assert.deepEqual(args.slice(0, 2), ["exec", "--json"]);
@@ -59,9 +77,10 @@ test("codex: instructions file in a private home, MCP servers as overrides, head
 });
 
 test("codex resumes with the exec resume subcommand (D1)", () => {
-  const { args } = run(codex.command(asCodex, "again", "t-1"));
+  const { args } = run(codex.command(asCodex, { mode: "turn", prompt: "again", resumeId: "t-1" }));
   assert.deepEqual([args[0], args[1]], ["exec", "resume"]);
   assert.deepEqual(args.slice(-3), ["--", "t-1", "again"]);
+  assert.throws(() => codex.command(asCodex, { mode: "interactive", harnessSession: { id: "t-2", resume: false } }), /B-122/);
 });
 
 const lines = (adapter: typeof claudeCode, input: object[]) => input.map((l) => adapter.parse(JSON.stringify(l)));
@@ -138,12 +157,3 @@ test("codex items become calls and results; a file change is a result alone; oth
   ]);
 });
 
-test("apply rejects tool rules on a codex agent (D4, B-11) and accepts them on claude code", async () => {
-  assert.deepEqual(harnessIssues(spec), []);
-  assert.equal(harnessIssues({ ...spec, run: { ...spec.run, harness: "codex" } }).length, 1);
-  const store = new MemoryAgentStore();
-  store.models.set("claude-sonnet-5-5", "claude-code");
-  const result = await applyAgentSpec(store, "org", EXAMPLE.replace("claude-code", "codex"));
-  assert.ok(!result.ok && result.errors[0]!.path === "permissions");
-  assert.ok((await applyAgentSpec(store, "org", EXAMPLE)).ok);
-});

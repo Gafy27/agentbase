@@ -4,13 +4,11 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { canonicalJson } from "../agent-spec/canonical.ts";
-import { DuplicateVersionError, type AgentStore, type VersionRecord } from "../agent-spec/apply.ts";
-import { HARNESSES, PROVIDERS, type Provider, type SandboxRecord } from "../agent-spec/schema.ts";
+import { PROVIDERS, type Provider, type SandboxRecord } from "../sandbox/record.ts";
 import { ModelProvider, ProxiedProvider } from "../credentials/credentials.ts";
 import {
-  AgentSummary, ApiKey, AuditView, ConnectionAccess, ConnectorName, DEFAULT_KEY_DAYS, Email, Event, EventInput, InviteView, KeyDays, KeyView, MemberView,
-  Message, MessageText, ModelKeyView, ModelView, newPlaceholder, newSecret, Org, ProviderConnection, Role, Sandbox, Session, SessionListing, timestamp, ToolConnectionView,
+  ApiKey, AuditView, ConnectionAccess, ConnectorName, DEFAULT_KEY_DAYS, Email, Event, EventInput, InviteView, KeyDays, KeyView, MemberView,
+  BotRow, BotView, Message, MessageText, ModelKeyView, ModelView, newPlaceholder, newSecret, Org, ProviderConnection, Role, Sandbox, Session, SessionListing, timestamp, ToolConnectionView,
 } from "./entities.ts";
 
 export interface Db {
@@ -494,58 +492,6 @@ export async function removeModelKey(db: Db, org: string, provider: ModelProvide
   await audit(db, org, actor, "model_key.remove", provider);
 }
 
-// --- Agents and versions: the AgentStore that P1.1's apply service asks for ---
-
-// Postgres does not keep JSONB byte order, so the canonical text is rebuilt from the parsed value.
-const VersionRow = z.object({
-  org: z.string(),
-  agent: z.string(),
-  number: z.number().int(),
-  versionId: z.string(),
-  canonical: z.unknown().transform(canonicalJson),
-  yaml: z.string(),
-  createdAt: timestamp,
-}) satisfies z.ZodType<VersionRecord, unknown>;
-
-export function pgAgentStore(db: Db): AgentStore {
-  return {
-    async findVersion(org, agent, versionId) {
-      const [row] = await many(db, VersionRow,
-        `SELECT a.org_id AS org, a.name AS agent, v.number, v.version_id AS "versionId", v.canonical, v.yaml, v.created_at AS "createdAt"
-         FROM agent_versions v JOIN agents a ON a.id = v.agent_id
-         WHERE a.org_id = $1 AND a.name = $2 AND v.version_id = $3`, [org, agent, versionId]);
-      return row ?? null;
-    },
-
-    async latestNumber(org, agent) {
-      const row = await one(db, z.object({ n: z.number().int() }),
-        `SELECT coalesce(max(v.number), 0)::int AS n
-         FROM agent_versions v JOIN agents a ON a.id = v.agent_id WHERE a.org_id = $1 AND a.name = $2`, [org, agent]);
-      return row.n;
-    },
-
-    async modelHarness(id) {
-      const [row] = await many(db, z.object({ harness: z.enum(HARNESSES) }), "SELECT harness FROM models WHERE id = $1 AND enabled", [id]);
-      return row?.harness ?? null;
-    },
-
-    async insertVersion(r) {
-      try {
-        await db.query(
-          `WITH a AS (
-             INSERT INTO agents (org_id, name) VALUES ($1, $2)
-             ON CONFLICT (org_id, name) DO UPDATE SET name = excluded.name RETURNING id)
-           INSERT INTO agent_versions (agent_id, number, version_id, canonical, yaml, created_at)
-           SELECT id, $3::int, $4::text, $5::jsonb, $6::text, $7::timestamptz FROM a`,
-          [r.org, r.agent, r.number, r.versionId, r.canonical, r.yaml, r.createdAt]);
-      } catch (err) {
-        if ((err as { code?: string }).code === PG_UNIQUE_VIOLATION) throw new DuplicateVersionError((err as Error).message);
-        throw err;
-      }
-    },
-  };
-}
-
 // --- Named sandboxes (P5.1). A record is a machines row with a name; its sessions point at it through sessions.machine_id ---
 
 const SANDBOX_SELECT = `SELECT m.name AS id, m.provider, m.cpu, m.memory_gib, m.image, m.timeout_minutes, m.connection, m.state,
@@ -581,17 +527,52 @@ export async function deleteSandbox(db: Db, org: string, id: string): Promise<vo
   if (!gone) throw new ConflictError(`${(await getSandbox(db, org, id)).active_sessions} session(s) on ${id} are running or idle`);
 }
 
+// --- Bots (P17.1). A bot belongs to its maker (D3): a read or write by name is scoped to the maker as well as the org. ---
+
+const BOT_SELECT = `SELECT b.id, b.name, b.harness, b.model, s.id AS session_id, b.created_at
+  FROM bots b LEFT JOIN sessions s ON s.bot_id = b.id WHERE b.org_id = $1`;
+
+export const listBots = (db: Db, org: string, user: string): Promise<BotView[]> =>
+  many(db, BotView, `${BOT_SELECT} AND b.user_id = $2 ORDER BY b.name`, [org, user]);
+
+/** A bot the maker owns, by name. Anything else is not found, so no one else learns it exists (D3). */
+export async function getBot(db: Db, org: string, user: string, name: string): Promise<BotRow> {
+  const [bot] = await many(db, BotRow, `${BOT_SELECT} AND b.user_id = $2 AND b.name = $3`, [org, user, name]);
+  if (!bot) throw new NotFoundError(`no bot named ${name}: agentbase bot list`);
+  return bot;
+}
+
+/** A bot by its id, within the org. The session's own bot, which its owner's session already gives access to. */
+export const getBotById = (db: Db, org: string, id: string): Promise<BotRow> => one(db, BotRow, `${BOT_SELECT} AND b.id = $2`, [org, id]);
+
+/** P17.1 D1: makes a bot. A name is unique in the org; the harness and model are checked by the caller. */
+export async function createBot(db: Db, org: string, user: string, b: { name: string; harness: string; model: string }): Promise<void> {
+  try {
+    await db.query("INSERT INTO bots (org_id, user_id, name, harness, model) VALUES ($1, $2, $3, $4, $5)", [org, user, b.name, b.harness, b.model]);
+  } catch (err) {
+    if ((err as { code?: string }).code === PG_UNIQUE_VIOLATION) throw new ConflictError(`a bot named ${b.name} exists: bot edit ${b.name} changes it`);
+    throw err;
+  }
+  await audit(db, org, user, "bot.create", b.name, { harness: b.harness, model: b.model });
+}
+
+/**
+ * P17.1 D1, D5: sets a bot's harness and model, and its session's with them, in one statement. A harness change clears the session's
+ * harness session id, so the other harness starts without this one's conversation. The change is audited with both values (D1).
+ */
+export async function setBot(db: Db, org: string, actor: string, before: BotRow, next: { harness: string; model: string }): Promise<void> {
+  await db.query(
+    `WITH b AS (UPDATE bots SET harness = $3, model = $4 WHERE id = $2 AND org_id = $1 RETURNING id)
+     UPDATE sessions SET model = $4, harness_session_id = CASE WHEN $5::boolean THEN NULL ELSE harness_session_id END
+     WHERE bot_id IN (SELECT id FROM b)`,
+    [org, before.id, next.harness, next.model, before.harness !== next.harness]);
+  await audit(db, org, actor, "bot.edit", before.name, { from: { harness: before.harness, model: before.model }, to: next });
+}
+
 // --- Sessions, messages and events ---
 
 export const getSession = (db: Db, org: string, id: string): Promise<Session> =>
   one(db, Session, "SELECT * FROM sessions WHERE id = $2 AND org_id = $1", [org, id]);
-
-/** The latest version of each agent, by name. */
-export function listAgents(db: Db, org: string): Promise<AgentSummary[]> {
-  return many(db, AgentSummary,
-    `SELECT DISTINCT ON (a.name) a.name, v.number AS version, v.version_id
-     FROM agent_versions v JOIN agents a ON a.id = v.agent_id WHERE a.org_id = $1 ORDER BY a.name, v.number DESC`, [org]);
-}
 
 /**
  * P13.1 D5: the org's sessions the caller may see, newest activity first. Everyone sees their own and the org's sessions with no
@@ -600,13 +581,13 @@ export function listAgents(db: Db, org: string): Promise<AgentSummary[]> {
  */
 export function listSessions(db: Db, o: { org: string; user: string | null; all: boolean; mine: boolean; limit: number }): Promise<SessionListing[]> {
   return many(db, SessionListing,
-    `SELECT s.id, a.name AS agent, s.status, s.created_at,
+    `SELECT s.id, b.name AS bot, s.status, s.created_at,
        GREATEST(s.created_at, (SELECT max(e.created_at) FROM events e WHERE e.session_id = s.id)) AS last_activity,
        COALESCE(s.user_id = $3::uuid, false) AS mine,
        CASE WHEN s.user_id = $3::uuid THEN
          (SELECT split_part(m.text, chr(10), 1) FROM messages m WHERE m.session_id = s.id AND m.author = 'user' ORDER BY m.created_at LIMIT 1)
        END AS title
-     FROM sessions s LEFT JOIN agent_versions v ON v.id = s.agent_version_id LEFT JOIN agents a ON a.id = v.agent_id
+     FROM sessions s LEFT JOIN bots b ON b.id = s.bot_id
      WHERE s.org_id = $1
        AND ($2::boolean OR s.user_id IS NULL OR s.user_id = $3::uuid)
        AND (NOT $4::boolean OR s.user_id = $3::uuid)
@@ -621,19 +602,20 @@ export async function stopSession(db: Db, org: string, id: string): Promise<Sess
     "UPDATE sessions SET status = 'stopped' WHERE id = $2 AND org_id = $1 AND status IN ('running', 'idle') RETURNING *", [org, id]);
   if (!stopped) return getSession(db, org, id);
   await appendEvent(db, org, id, { kind: "session_status", payload: { status: stopped.status } });
+  await dropQueued(db, org, id, "stopped");
   return stopped;
 }
 
-/** The user's message becomes an event and the session is running (P1.3 D3). */
-async function announceMessage(db: Db, org: string, sessionId: string, message: Pick<Message, "id" | "text">): Promise<void> {
+/** The user's message becomes an event (P1.3 D3). A pending one also makes the session running; a queued one waits its turn (P17.3 D4). */
+async function announceMessage(db: Db, org: string, sessionId: string, message: Pick<Message, "id" | "text" | "state">): Promise<void> {
   await appendEvent(db, org, sessionId, { kind: "message", message_id: message.id, payload: { author: "user", text: message.text } });
-  await appendEvent(db, org, sessionId, { kind: "session_status", payload: { status: "running" } });
+  if (message.state === "pending") await appendEvent(db, org, sessionId, { kind: "session_status", payload: { status: "running" } });
 }
 
-/** A session's start, resolved by the caller: its automation's version, its model and where it runs (P14.1 D1, D3, D11). */
+/** A session's start, resolved by the caller: its bot, its model and where it runs (P14.1 D1, D3, D11, P17.1 D4). */
 export interface NewSession {
   text: string; key?: string; user: string | null;
-  version: string | null; model: string; placement: Placement;
+  bot: string | null; model: string; placement: Placement;
 }
 
 /** Where a session runs, as resolved when it was made: a named sandbox's machine, or a provider and its connection (P14.1 D3). */
@@ -646,26 +628,33 @@ export interface Placement { machine_id: string | null; provider: Provider | nul
 export async function createSession(db: Db, org: string, s: NewSession): Promise<Session> {
   const [created] = await many(db, Session.extend({ message_id: z.uuid() }),
     `WITH s AS (
-       INSERT INTO sessions (org_id, agent_version_id, model, machine_id, provider, connection, status, idempotency_key, user_id)
+       INSERT INTO sessions (org_id, bot_id, model, machine_id, provider, connection, status, idempotency_key, user_id)
        VALUES ($1, $2::uuid, $3, $4::uuid, $5, $6, 'running', $7, $8::uuid) ON CONFLICT (org_id, idempotency_key) DO NOTHING RETURNING *),
      m AS (INSERT INTO messages (session_id, author, text, user_id) SELECT id, 'user', $9, $8::uuid FROM s RETURNING id)
      SELECT s.*, m.id AS message_id FROM s, m`,
-    [org, s.version, s.model, s.placement.machine_id, s.placement.provider, s.placement.connection, s.key ?? null, s.user, MessageText.parse(s.text)]);
+    [org, s.bot, s.model, s.placement.machine_id, s.placement.provider, s.placement.connection, s.key ?? null, s.user, MessageText.parse(s.text)]);
   if (created) {
-    await announceMessage(db, org, created.id, { id: created.message_id, text: s.text });
+    await announceMessage(db, org, created.id, { id: created.message_id, text: s.text, state: "pending" });
     return created;
   }
   return one(db, Session, "SELECT * FROM sessions WHERE org_id = $1 AND idempotency_key = $2", [org, s.key ?? null]);
 }
 
-/** P14.1 D7: the latest version of an automation by name, with the model it names. */
-export async function automationVersion(db: Db, org: string, name: string): Promise<{ id: string; model: string | null }> {
-  const [row] = await many(db, z.object({ id: z.uuid(), model: z.string().nullable() }),
-    `SELECT v.id, v.canonical #>> '{run,model,id}' AS model FROM agent_versions v JOIN agents a ON a.id = v.agent_id
-     WHERE a.org_id = $1 AND a.name = $2 ORDER BY v.number DESC LIMIT 1`, [org, name]);
-  if (!row) throw new NotFoundError(`no automation named ${name}: agentbase automation list`);
-  return row;
-}
+/**
+ * P18.2 D1, D2: an interactive session and its message, in one statement. The message is running and its lease is held by the person, so
+ * its placeholders are valid while the lease is. The session is on a named sandbox's machine, with its conversation id stored (D6).
+ */
+export const createInteractiveSession = (db: Db, org: string, s: { user: string; model: string; machine: string; harnessSession: string; leaseMs: number }) =>
+  one(db, z.object({ session_id: z.uuid(), message_id: z.uuid() }),
+    `WITH s AS (
+       INSERT INTO sessions (org_id, model, machine_id, status, user_id, harness_session_id)
+       VALUES ($1, $2, $3::uuid, 'running', $4::uuid, $5) RETURNING id),
+     m AS (
+       INSERT INTO messages (session_id, author, text, user_id, state, kind, lease_owner, lease_expires_at)
+       SELECT id, 'user', 'interactive terminal', $4::uuid, 'running', 'interactive', $4::uuid::text, now() + $6::int * interval '1 millisecond' FROM s
+       RETURNING id, session_id)
+     SELECT session_id, id AS message_id FROM m`,
+    [org, s.model, s.machine, s.user, s.harnessSession, s.leaseMs]);
 
 /** P14.1 D11: the enabled models, the default first. */
 export const listModels = (db: Db) => many(db, ModelView,
@@ -694,21 +683,45 @@ export async function setDefaultProvider(db: Db, org: string, actor: string, pro
   await audit(db, org, actor, "org.default_provider", provider, { from });
 }
 
-/** P1.3 D4: only an idle session takes a message. A repeated idempotency key returns the first message. `user` is the sender (L2). */
-export async function sendMessage(db: Db, org: string, sessionId: string, text: string, key?: string, user: string | null = null): Promise<Message> {
+/**
+ * P1.3 D4, P17.3 D4: an idle session takes the message as its next turn. A running one queues it, up to `queueCap` waiting messages,
+ * and the turn that ends next runs it (queue.ts endTurn). A repeated idempotency key returns the first message. `user` is the sender (L2).
+ */
+export async function sendMessage(db: Db, org: string, sessionId: string, text: string, key: string | undefined, user: string | null, queueCap: number): Promise<Message> {
   const body = MessageText.parse(text);
   const [first] = key ? await many(db, Message,
     "SELECT m.* FROM messages m JOIN sessions s ON s.id = m.session_id WHERE s.org_id = $1 AND s.id = $2 AND m.idempotency_key = $3",
     [org, sessionId, key]) : [];
   if (first) return first;
 
-  const [message] = await many(db, Message,
+  const [started] = await many(db, Message,
     `WITH s AS (UPDATE sessions SET status = 'running' WHERE id = $2 AND org_id = $1 AND status = 'idle' RETURNING id)
      INSERT INTO messages (session_id, author, text, idempotency_key, user_id) SELECT id, 'user', $3, $4, $5::uuid FROM s RETURNING *`,
     [org, sessionId, body, key ?? null, user]);
-  if (!message) throw new ConflictError(`session is ${(await getSession(db, org, sessionId)).status}`);
+  const [queued] = started ? [] : await many(db, Message,
+    `INSERT INTO messages (session_id, author, text, idempotency_key, user_id, state)
+     SELECT s.id, 'user', $3, $4, $5::uuid, 'queued' FROM sessions s
+     WHERE s.id = $2 AND s.org_id = $1 AND s.status IN ('running', 'idle')
+       AND (SELECT count(*) FROM messages q WHERE q.session_id = s.id AND q.state = 'queued') < $6::int
+     RETURNING *`,
+    [org, sessionId, body, key ?? null, user, queueCap]);
+  const message = started ?? queued;
+  if (!message) {
+    const session = await getSession(db, org, sessionId);
+    if (session.status === "running" || session.status === "idle") throw new ConflictError(`the queue is full: ${queueCap} messages wait for this session`);
+    throw new ConflictError(`session is ${session.status}`);
+  }
   await announceMessage(db, org, sessionId, message);
   return message;
+}
+
+/** P17.3 D4: a message queued behind a session that stopped or failed never runs. It is dropped, and each drop is an event. */
+export async function dropQueued(db: Db, org: string, sessionId: string, status: "stopped" | "failed"): Promise<void> {
+  const dropped = await many(db, z.object({ id: z.uuid() }),
+    "UPDATE messages SET state = 'dropped' WHERE session_id = $1 AND state = 'queued' RETURNING id", [sessionId]);
+  for (const m of dropped) {
+    await appendEvent(db, org, sessionId, { kind: "session_status", message_id: m.id, payload: { status, reason: "queued message dropped" } });
+  }
 }
 
 /** D4: the next sequence number is taken and the event written in one statement, so there are no gaps or duplicates. */

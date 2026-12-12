@@ -2,10 +2,10 @@
 
 **Managed coding agents, from a YAML file to a live terminal chat.**
 
-Describe an agent in a YAML file, apply it, and chat with it from your terminal. Every chat runs a real coding harness (Claude Code or Codex) inside its own cloud sandbox (E2B, Daytona, InstaBox or Freestyle). The control plane stays outside the sandbox: it stores agents, sessions, messages and events in Postgres, starts and pauses sandboxes, and streams everything the agent does back to you.
+Make a bot from a name, a harness and a model, and chat with it from your terminal. Every chat runs a real coding harness (Claude Code or Codex) inside its own cloud sandbox (E2B, Daytona, InstaBox or Freestyle). The control plane stays outside the sandbox: it stores agents, sessions, messages and events in Postgres, starts and pauses sandboxes, and streams everything the agent does back to you.
 
 ```
- automation.yaml ──► agentbase automation apply ──► versioned automation (SHA-256 id)
+ agentbase bot create <name> --harness claude-code --model <id>
                                                  │
  terminal ──► agentbase chat ──► session API ──► Postgres (sessions, messages, events)
                                       ▲                    │
@@ -29,7 +29,7 @@ Describe an agent in a YAML file, apply it, and chat with it from your terminal.
 | | |
 |---|---|
 | **Agent specs** | One YAML file: harness, model, sandbox, instructions, MCP servers, permission rules, secrets, env. Every problem is reported at once, with its path. |
-| **Versioned automations** | `automation apply` stores an immutable, content-hashed version per org. `automation list` shows what you have. A session can start without one. |
+| **Bots** | `bot create` makes a bot from a name, a harness and a model, with no instructions and no YAML. A bot uses the connections its sender has, and has one session, made by its first chat. `bot list` and `bot edit` show and change it. |
 | **Chat from a terminal** | `chat` opens a session, streams the agent's events live, and `stop` ends it. |
 | **Four sandbox providers** | E2B, Daytona, InstaBox and Freestyle, each behind the same adapter. Idle sandboxes pause after a grace period and resume on the next message. |
 | **Two harnesses** | Claude Code and Codex, run headless in a per-session folder. |
@@ -63,9 +63,9 @@ npm run worker             # runs turns in sandboxes
 # 5. Use the CLI
 npm run cli -- login
 npm run cli -- login claude            # connect a Claude subscription (optional)
-npm run cli -- automation apply src/agent-spec/examples/support-triage.agent.yaml
-npm run cli -- automation list
-npm run cli -- chat support-triage     # a session on an automation; `chat` alone starts one with none
+npm run cli -- bot create triage --harness claude-code --model claude-sonnet-5-5
+npm run cli -- bot list
+npm run cli -- chat triage             # the bot's one session; `chat` alone starts one with no bot
 npm run cli -- stop <session-id>
 ```
 
@@ -126,8 +126,6 @@ env:
 
 Secret *values* are never in the file. A secret is declared, and the operator puts its value into the secret manager. Real-looking credentials in the spec are rejected at apply time, and the error names the kind of secret without echoing it.
 
-More examples live in [`src/agent-spec/examples/`](src/agent-spec/examples/).
-
 ## CLI reference
 
 Install the `agentbase` command, with its dependencies, pointed at the hosted API (no setup needed):
@@ -143,13 +141,13 @@ The API serves the installer and the package (`/install.sh`, `/cli/agentbase.tgz
 | `login` | Browser handoff; stores a CLI token |
 | `logout` | Revokes the CLI token |
 | `login claude` | Connects a Claude subscription (sealed at rest, owner-only) |
-| `automation apply <file>` | Validates an automation and stores a new immutable version (`agent apply` still works) |
-| `automation list` | Lists the org's automations |
+| `bot create <name> --harness <h> --model <id>` | Makes a bot for you. Harness and model are both required, and the model must run on the harness |
+| `bot list` | Lists your bots, and whether each has started its chat |
+| `bot edit <name> --harness <h> --model <id>` | Changes a bot's harness and model. Its chat uses them from the next turn |
 | `models` | Lists the models a session may use; the default is marked |
 | `default-provider [provider \| --clear]` | Shows, sets or clears the org's default sandbox provider. An owner or admin sets it |
-| `claude [automation] [--sandbox id] [--model id]` | Opens a new session straight away on the default Claude Code model, or on the automation named. Same chat as `chat` |
 | `sandbox apply` / `sandbox list` / `sandbox delete` | Manages named, shared sandboxes |
-| `chat [automation or session id] [--sandbox id] [--model id]` | Opens or resumes a session and streams its events. A new session takes the sandbox and model named, else the org's defaults. On a terminal the prompt sits at the bottom and each message goes up with the answer below it; `--plain` (or a pipe) keeps the line reader. In the chat, `/model` shows or sets the session's model |
+| `chat [bot or session id] [--sandbox id] [--model id]` | Opens or resumes a session and streams its events. A bot's chat is its one session; a model is set on the bot, not on a message. A new session takes the sandbox and model named, else the org's defaults. On a terminal the prompt sits at the bottom and each message goes up with the answer below it; `--plain` (or a pipe) keeps the line reader. In the chat, `/model` shows or sets the session's model |
 | `connect github [--org]` | Device flow: shows a code, then picks an installation and its repositories. The token is not kept |
 | `connect firecrawl [--org]` | Adds a Firecrawl API key, entered hidden and sealed |
 | `connect list` | Lists the person's connections and the org's, with broken ones marked |
@@ -176,8 +174,9 @@ All routes take either a user session or an organization API key.
 
 | Method | Route | Purpose |
 |---|---|---|
-| `POST` | `/agents` | Apply an automation spec |
-| `GET` | `/agents` | List automations |
+| `POST` | `/bots` | Make a bot: `{ name, harness, model }` |
+| `GET` | `/bots` | List your bots |
+| `PATCH` | `/bots/:name` | Edit a bot: `{ harness, model }` |
 | `POST` | `/sessions` | Start a session. `agent`, `sandbox` (`{id}` or `{provider, connection?}`) and `model` are all optional |
 | `GET` | `/sessions/:id` | Read a session and its state |
 | `PATCH` | `/sessions/:id` | Set the session's model (`{model}`); the next message uses it |
@@ -204,7 +203,7 @@ Session states are `running`, `idle`, `stopped` and `failed`.
 
 ```
 src/
-├── agent-spec/   YAML schema, canonical form, SHA-256 version id, apply service, secret scanner
+├── gateway/      Connector registry, the tool gateway and its secret scanner
 ├── storage/      Postgres schema, typed store, bootstrap (orgs, keys, agents, sessions, events, users)
 ├── auth/         Argon2id passwords, hashed sessions, CLI handoff, login throttling
 ├── credentials/  AES-256-GCM vault for subscription tokens; run-credential choice and scrubbing
@@ -233,6 +232,7 @@ Design notes, decisions and open questions live in [`phases/`](phases/README.md)
 | `AGENTBASE_GITHUB_UPSTREAM`, `AGENTBASE_GITHUB_API_UPSTREAM`, `AGENTBASE_FIRECRAWL_UPSTREAM` | Proxy, API | Where the connectors' requests go (defaults `https://github.com`, `https://api.github.com`, `https://api.firecrawl.dev`) |
 | `AGENTBASE_GITHUB_APP_ID`, `AGENTBASE_GITHUB_APP_KEY` | Proxy | The agentbase GitHub App's id and private key (PEM; `\n` escapes allowed). Only the proxy reads the key |
 | `AGENTBASE_GITHUB_APP_SLUG`, `AGENTBASE_GITHUB_BOT_ID`, `AGENTBASE_GITHUB_CLIENT_ID` | Worker, API | The App's slug and its bot's user id (commit authorship), and its client id (the device flow). Required with `AGENTBASE_GITHUB_URL` |
+| `AGENTBASE_MEMORY_URL` and the `AGENTBASE_MEMORY_*` limits | Worker, proxy | Public address of the memory tools (P17.2), a host the proxy routes by. Unset: bots get no memory tools. The limits are the budgets and recall settings in `src/memory/memory.ts` (snapshot 4000 and 2000 characters, 14 notes, 4 passages, 6000 characters, relevance floor 0.2) |
 | `PORT` | API, proxy | Defaults to `3000` (API) and `3001` (proxy) |
 | `E2B_API_KEY`, `DAYTONA_API_KEY`, `INSTABOX_API_KEY`, `FREESTYLE_API_KEY` | Worker | A provider is enabled when its key is set |
 
@@ -252,6 +252,6 @@ Stack: TypeScript on Node, Postgres via `pg`, `zod` for every input boundary, `y
 
 ## Scope
 
-**In v1:** signup and login, automation apply and list, named sandboxes, chat sessions with or without an automation, a per-session model, streamed events, stop, idle pause and resume, crash-safe turns.
+**In v1:** signup and login, bots (make, list, edit), named sandboxes, chat sessions with or without a bot, a per-session model, streamed events, stop, idle pause and resume, crash-safe turns.
 
 **Not yet:** a web product, Slack and MCP-server surfaces, webhooks, files API, shell access into the sandbox, egress allowlists, SSO and MFA, email verification and password reset, audit logs, an LLM gateway with spend tracking, and self-hosted sandboxes. Several of these are listed as cuts in the phase docs.

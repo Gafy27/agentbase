@@ -85,7 +85,7 @@ test("Google sign-in creates a passwordless account, reuses it on the next sign-
       });
       assert.equal(exchanged.status, 200);
       const { token } = await exchanged.json() as { token: string };
-      assert.equal((await fetch(`${base}/agents`, { headers: { authorization: `Bearer ${token}` } })).status, 200);
+      assert.equal((await fetch(`${base}/bots`, { headers: { authorization: `Bearer ${token}` } })).status, 200);
     }
 
     assert.equal(await count(db, "SELECT count(*)::int AS n FROM users"), 1, "the second sign-in finds the first account");

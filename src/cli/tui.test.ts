@@ -8,7 +8,7 @@ import { createScreen, inputTail, slashMatches, windowOf } from "./tui.ts";
 const key = (flags: Partial<Key>) => flags as Key;
 
 const COMMANDS: Command[] = [
-  { name: "new", usage: "/new [automation]", summary: "start a session" },
+  { name: "new", usage: "/new [bot]", summary: "start a session" },
   { name: "model", usage: "/model [id]", summary: "pick a model" },
   { name: "resume", usage: "/resume [id|title]", summary: "switch session" },
   { name: "quit", usage: "/quit", summary: "leave the chat" },

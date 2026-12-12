@@ -9,12 +9,13 @@ import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parse } from "yaml";
 import { z } from "zod";
-import { ConnectionName, DEFAULT_CONNECTION, PROVIDERS } from "../agent-spec/schema.ts";
-import { AgentSummary, AuditView, CLAUDE_TOKEN_BODY, Email, KeyView, MemberView, ModelKeyView, ModelView, ProviderConnection, Role, ToolConnectionView } from "../storage/entities.ts";
+import { HARNESSES } from "../harness/spec.ts";
+import { ConnectionName, DEFAULT_CONNECTION, PROVIDERS } from "../sandbox/record.ts";
+import { AuditView, BotView, CLAUDE_TOKEN_BODY, Email, KeyView, MemberView, ModelKeyView, ModelView, ProviderConnection, Role, ToolConnectionView } from "../storage/entities.ts";
 import { ModelProvider } from "../credentials/credentials.ts";
 import { ApiError, KeyCreated, MemberAdded, Me, OrgRef, Sandbox, Subscription, api, SessionRef } from "./api.ts";
 import { serveDevice } from "./daemon.ts";
-import { chat, parseChat, parseClaude } from "./chat.ts";
+import { chat, parseChat } from "./chat.ts";
 import { CliError, readConfig, settings, writeConfig } from "./config.ts";
 
 type Command = (args: string[]) => Promise<void>;
@@ -72,26 +73,34 @@ async function logout(): Promise<void> {
   console.log("signed out");
 }
 
-const ApplyOk = z.object({ ok: z.literal(true), created: z.boolean(), agent: z.string(), version: z.number().int(), versionId: z.string() });
-const SpecRefused = z.object({ errors: z.array(z.object({ path: z.string(), message: z.string() })) });
+/** P17.1 D5: a bot's harness and model are both flags, both required. The service checks the model runs on the harness. */
+const BotFlags = z.strictObject({ harness: z.enum(HARNESSES), model: z.string().min(1) });
+const BOT_USAGE = "--harness <claude-code|codex> --model <model id>";
 
-async function agentApply([file]: string[]): Promise<void> {
-  const yaml = readFileSync(need(file, "file"), "utf8");
-  try {
-    const r = await api("POST", "/agents", ApplyOk, { body: { yaml } });
-    console.log(`${r.agent} version ${r.version} (${r.versionId})${r.created ? "" : ", unchanged"}`);
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 422) {
-      throw new CliError(SpecRefused.parse(err.body).errors.map((e) => `${e.path}: ${e.message}`).join("\n"));
-    }
-    throw err;
-  }
+/** The harness and model flags of `bot create` and `bot edit`. The shape is checked here; the service checks the pairing (P17.1 D5). */
+function botFlags(args: string[]): z.infer<typeof BotFlags> {
+  const value = (flag: string) => (args.indexOf(flag) === -1 ? undefined : args[args.indexOf(flag) + 1]);
+  const parsed = BotFlags.safeParse({ harness: value("--harness"), model: value("--model") });
+  if (!parsed.success) throw new CliError(`a bot needs ${BOT_USAGE}`);
+  return parsed.data;
 }
 
-async function agentList(): Promise<void> {
-  const agents = await api("GET", "/agents", z.array(AgentSummary));
-  if (agents.length === 0) console.log("no automations yet: automation apply <file>");
-  for (const a of agents) console.log(columns([a.name, `v${a.version}`, a.version_id]));
+/** P17.1 D1: a bot from a name, a harness and a model. There are no instructions and no file. */
+async function botCreate([name, ...rest]: string[]): Promise<void> {
+  const bot = await api("POST", "/bots", BotView, { body: { name: need(name, "bot name"), ...botFlags(rest) } });
+  console.log(`${bot.name} is a ${bot.harness} bot on ${bot.model}: agentbase chat ${bot.name}`);
+}
+
+async function botList(): Promise<void> {
+  const bots = await api("GET", "/bots", z.array(BotView));
+  if (bots.length === 0) console.log(`no bots yet: bot create <name> ${BOT_USAGE}`);
+  for (const b of bots) console.log(columns([b.name, b.harness, b.model, b.session_id ? "chat started" : "no chat yet"]));
+}
+
+/** P17.1 D1, D5: changes a bot's harness and model. Its open chat uses the new one from its next turn (G3). */
+async function botEdit([name, ...rest]: string[]): Promise<void> {
+  const bot = await api("PATCH", `/bots/${encodeURIComponent(need(name, "bot name"))}`, BotView, { body: botFlags(rest) });
+  console.log(`${bot.name} is now a ${bot.harness} bot on ${bot.model}`);
 }
 
 /** Sizes are checked by the server, which owns the provider rules (P1.1 D7). The CLI checks only the shape. */
@@ -424,12 +433,6 @@ const chatCommand = (args: string[]) => {
   return chat(start, { ...options, plain: args.includes("--plain") });
 };
 
-/** `claude`: the same chat, opened on a new session at once. The default model is a Claude Code one (P14.1 D2). */
-const claudeCommand = (args: string[]) => {
-  const { start, ...options } = parseClaude(args);
-  return chat(start, { ...options, plain: args.includes("--plain") });
-};
-
 /** P14.1 D11: the enabled models and the one a session gets by default. */
 async function modelsList(): Promise<void> {
   for (const m of await api("GET", "/models", z.array(ModelView))) console.log(columns([m.id, m.harness, m.default ? "default" : ""]));
@@ -453,10 +456,9 @@ const commands = new Map<string, Command>([
   ["logout", logout],
   ["login claude", loginClaude],
   ["login codex", notBuilt("login codex")],
-  ["agent apply", agentApply],
-  ["agent list", agentList],
-  ["automation apply", agentApply],
-  ["automation list", agentList],
+  ["bot create", botCreate],
+  ["bot list", botList],
+  ["bot edit", botEdit],
   ["models", modelsList],
   ["default-provider", defaultProviderCommand],
   ["sandbox apply", sandboxApply],
@@ -485,7 +487,6 @@ const commands = new Map<string, Command>([
   ["disconnect", disconnect],
   ["audit", auditList],
   ["chat", chatCommand],
-  ["claude", claudeCommand],
   ["stop", stop],
 ]);
 

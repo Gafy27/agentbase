@@ -2,7 +2,7 @@
 // (P8.1 D7). The resolved values are stored on the session, so a later change to the org's defaults does not move it.
 
 import { z } from "zod";
-import { ConnectionName, PROVIDERS, SandboxId, type Provider } from "../agent-spec/index.ts";
+import { ConnectionName, PROVIDERS, SandboxId, type Provider } from "../sandbox/record.ts";
 import { ModelView } from "../storage/entities.ts";
 import { ConflictError, defaultProvider, many, NotFoundError, type Db, type Placement } from "../storage/store.ts";
 
@@ -59,7 +59,7 @@ export async function resolveSandbox(db: Db, org: string, request?: SandboxReque
     : "several sandbox connections and no default provider: run agentbase default-provider <provider>");
 }
 
-/** P14.1 D11: the model a session starts on: the one named, else the automation's, else the default row. An unknown or disabled id is refused. */
+/** P14.1 D11: the model a session starts on: the one named, else the default row. An unknown or disabled id is refused. */
 export async function resolveModel(db: Db, id: string | undefined): Promise<ModelRow> {
   const [row] = id === undefined
     ? await many(db, ModelRow, "SELECT id, harness FROM models WHERE is_default", [])

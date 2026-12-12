@@ -33,6 +33,14 @@ const ToolResult = z.object({
   output: typeof b.content === "string" ? b.content : b.content.map((c) => c.text ?? "").join("\n"),
   is_error: b.is_error,
 }));
+/** P17.3 D2 (B-120): one assistant line is one model call, and its usage is that call's context. The result line's usage is summed over the turn, so it is not used. */
+const CallContext = z.object({
+  type: z.literal("assistant"),
+  message: z.object({ usage: z.object({
+    input_tokens: z.number().int(), cache_read_input_tokens: z.number().int().default(0), cache_creation_input_tokens: z.number().int().default(0),
+  }) }),
+}).transform(({ message: { usage: u } }) => u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens);
+
 const Denial = z.object({ tool_name: z.string(), tool_input: z.record(z.string(), z.unknown()).default({}) })
   .transform((d) => ({ name: d.tool_name, input: d.tool_input }));
 
@@ -64,18 +72,36 @@ function toLine(line: z.infer<typeof Line>): HarnessLine | null {
 }
 
 export const claudeCode: HarnessAdapter = {
-  command(spec, prompt, resumeId) {
+  command(spec, launch) {
     const mcpServers = Object.fromEntries(spec.mcp_servers.map(({ name, url, headers }) => [name, { type: "http", url, headers }]));
     const settings = { permissions: { allow: rules(spec.permissions.allow), deny: rules(spec.permissions.deny) } };
-    return [
-      `CLAUDE_CONFIG_DIR=${harnessHome("claude-code")} claude -p --output-format stream-json --verbose --include-partial-messages`,
+    // P18.1 D4: the flags an interactive session shares with a turn, so the two get the same connectors and permissions (L3).
+    const flags = [
       `--model ${quote(spec.run.model.id)} --permission-mode ${BASELINE_MODE}`,
       `--append-system-prompt ${quote(instructionText(spec))}`,
       `--mcp-config ${quote(JSON.stringify({ mcpServers }))} --settings ${quote(JSON.stringify(settings))}`,
-      ...(resumeId ? [`--resume ${quote(resumeId)}`] : []),
-      `-- ${quote(prompt)}`,
+    ];
+    const home = `CLAUDE_CONFIG_DIR=${harnessHome("claude-code")} claude`;
+    if (launch.mode === "interactive") {
+      const { id, resume } = launch.harnessSession;
+      return [home, ...flags, resume ? `--resume ${quote(id)}` : `--session-id ${quote(id)}`].join(" ");
+    }
+    return [
+      `${home} -p --output-format stream-json --verbose --include-partial-messages`,
+      ...flags,
+      ...(launch.resumeId ? [`--resume ${quote(launch.resumeId)}`] : []),
+      `-- ${quote(launch.prompt)}`,
     ].join(" ");
   },
 
   parse: parser(Line, toLine),
+
+  contextTokens(text) {
+    try {
+      const line = CallContext.safeParse(JSON.parse(text));
+      return line.success ? line.data : undefined;
+    } catch {
+      return undefined; // not JSON: stderr or noise (parser.ts)
+    }
+  },
 };

@@ -1,6 +1,7 @@
 // Daytona (P3.1 D3, D4). A sandbox starts from a snapshot; container sandboxes stop rather than pause, and files survive.
 // CPU and memory can be set only when creating from an image, not from a snapshot (P1.1 B-14), so the snapshot's size applies.
 
+import { randomUUID } from "node:crypto";
 import { Daytona, DaytonaNotFoundError } from "@daytonaio/sdk";
 import { SandboxGoneError } from "../worker/ports.ts";
 import { imageName, TAG, type Config, type Driver } from "./adapter.ts";
@@ -26,6 +27,17 @@ export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver
       const { exitCode, result } = await (await daytona.get(id)).process.executeCommand(command);
       if (exitCode !== 0) throw new Error(`exit ${exitCode}: ${result}`);
       return result;
+    },
+    async openPty(id, size, onData) {
+      const pty = await (await daytona.get(id)).process.createPty({ id: randomUUID(), cols: size.cols, rows: size.rows, onData });
+      return {
+        write: (data) => pty.sendInput(data),
+        resize: async ({ cols, rows }) => {
+          await pty.resize(cols, rows);
+        },
+        close: () => pty.kill(),
+        exited: pty.wait().then(() => undefined, () => undefined),
+      };
     },
     async suspend(id) {
       await daytona.stop(await daytona.get(id));

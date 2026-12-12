@@ -7,10 +7,9 @@ import { GitHubRefused, minter, RepositoryRef, Scope } from "./app.ts";
 import { deviceFlow } from "./device.ts";
 
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-/** The agent file's entry for GitHub: the repositories wanted, and the access asked for (read unless the agent asks for write). */
+/** The repositories GitHub is wired for. A turn takes the connection's own access (P17.1 D2), so no access is asked for. */
 export const GitHubOptions = z.strictObject({
   repositories: z.union([z.literal("*"), z.array(z.string().regex(REPO_NAME, "must be owner/name")).min(1)]),
-  access: z.enum(["read", "write"]).default("read"),
 });
 
 const trimSlash = (url: string) => url.replace(/\/$/, "");
@@ -40,16 +39,14 @@ export function githubHooks(env: Env): Hooks {
       return parsed.repositories === "*" ? parsed : { ...parsed, repositories: [...parsed.repositories].sort() };
     },
 
-    covers(connection: ToolConnection, raw, inherit) {
-      const { repositories: asked, access: wanted } = GitHubOptions.parse(raw);
+    covers(connection: ToolConnection, raw) {
+      const { repositories: asked } = GitHubOptions.parse(raw);
       const repos = Details.parse(connection.details).repositories;
       const named = asked === "*" ? null : asked.map((name) => name.toLowerCase());
       const covered = named === null ? repos.length > 0 : named.every((name) => repos.some((r) => r.full_name.toLowerCase() === name));
       if (!covered) return { reason: "no connection covers the listed repositories" };
-      // The connection is the ceiling: a write request needs a connection that allows write. An inheriting turn takes the connection's own.
-      if (!inherit && wanted === "write" && connection.access !== "write") return { reason: "the connection allows read only and the agent asks for write" };
       const chosen = named === null ? repos : repos.filter((r) => named.includes(r.full_name.toLowerCase()));
-      return { scope: { repositories: chosen, access: inherit ? connection.access : wanted } };
+      return { scope: { repositories: chosen, access: connection.access } };
     },
 
     /**

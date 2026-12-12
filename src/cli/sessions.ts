@@ -29,5 +29,5 @@ export async function resolveSession(ref: string): Promise<string> {
 /** One line of the picker. A session that is not the caller's shows no title (P9.1 D5). */
 export function describe(s: SessionListing): string {
   const title = (s.title ?? "(not yours)").slice(0, TITLE_WIDTH);
-  return `${title}  ${s.agent ?? "no automation"}  ${s.status}  ${s.last_activity.slice(0, 16).replace("T", " ")}`;
+  return `${title}  ${s.bot ?? "no bot"}  ${s.status}  ${s.last_activity.slice(0, 16).replace("T", " ")}`;
 }

@@ -4,19 +4,19 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { maskKeys, type EventInput } from "../storage/entities.ts";
-import { appendEvent, appendEvents, audit, many, mintPlaceholder, one, payers, type Db } from "../storage/store.ts";
-import { defaultSize, type Harness } from "../agent-spec/index.ts";
-import { DEFAULT_CONNECTORS, DEFAULT_INSTRUCTIONS, DEFAULT_PERMISSIONS } from "../session/defaults.ts";
-import type { ToolServer } from "../gateway/definition.ts";
+import { appendEvent, appendEvents, audit, dropQueued, many, one, payers, type Db } from "../storage/store.ts";
+import { defaultSize } from "../sandbox/record.ts";
+import { PROXIED } from "../harness/proxied.ts";
 import { NoConnectionError, resolveConnection } from "../session/resolve.ts";
-import { quote } from "../sandbox/adapter.ts";
+import { launchCommand, noPayerReason, planLaunch } from "../session/launch.ts";
 import { BuildState, ImageBuildError } from "../sandbox/provision.ts";
-import { payerFor, type ProxiedProvider } from "../credentials/credentials.ts";
-import type { HarnessSpec } from "../harness/spec.ts";
+import { payerFor } from "../credentials/credentials.ts";
 import { buildLock, sandboxFor } from "./connections.ts";
-import { planTools, toolEnv, toolServers, withServers, type ToolSettings } from "./gateway.ts";
+import type { ToolSettings } from "./gateway.ts";
 import { DeviceOfflineError, SandboxGoneError, type Adapters, type SandboxAdapter } from "./ports.ts";
 import { endTurn, MachineRow, renewLease, type Turn } from "./queue.ts";
+import { MemoryConfig, recordConversation } from "../memory/memory.ts";
+import { EpochConfig, rotateAfterTurn } from "../memory/epochs.ts";
 
 /** Another worker holds the lease now. This one stops without touching anything. */
 class LeaseLostError extends Error {}
@@ -29,19 +29,11 @@ export interface TurnConfig {
   modelProxyUrl: string;
   /** P12.1: where the tool connectors are reached, and the App's identity for commit authorship. */
   tools: ToolSettings;
+  /** P17.2: the memory budgets, and where the memory tools are reached (unset: no memory tools). */
+  memory: MemoryConfig;
+  /** P17.3: the rotation share and the queue cap. */
+  context: EpochConfig;
 }
-
-/**
- * P10.1 D5: what a harness gets instead of a credential: the provider it talks to, and the environment that points it at the
- * model proxy with a placeholder. Codex has no mapping until an OpenAI API key can be stored (D6), so its turns fail with that reason.
- */
-const PROXIED: Record<Harness, { provider: ProxiedProvider; env: (proxyUrl: string, placeholder: string) => Record<string, string> } | null> = {
-  "claude-code": {
-    provider: "anthropic",
-    env: (url, placeholder) => ({ ANTHROPIC_BASE_URL: url, CLAUDE_CODE_OAUTH_TOKEN: placeholder, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" }),
-  },
-  codex: null,
-};
 
 /** What the session is told while its first sandbox waits for the base image (P6.1). */
 const IMAGE_NOTICE: Record<BuildState, string> = {
@@ -104,24 +96,17 @@ async function ensureMachine(db: Db, adapters: Adapters, cfg: TurnConfig, turn: 
   return { sandbox, sandboxId: row.provider_sandbox_id };
 }
 
-/** P14.1 D2, D7: what the harness runs: the automation's instructions and permissions where it sets them, the defaults where it does not. */
-function harnessSpec(turn: Turn): HarnessSpec {
-  return {
-    run: { harness: turn.harness, model: { id: turn.model } },
-    instructions: turn.profile?.instructions ?? DEFAULT_INSTRUCTIONS,
-    mcp_servers: [],
-    permissions: turn.profile?.permissions ?? DEFAULT_PERMISSIONS,
-  };
-}
-
 export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn: Turn): Promise<void> {
-  const spec = harnessSpec(turn);
   const harness = adapters.harnesses[turn.harness];
   const emit = (e: EventInput) => appendEvent(db, turn.org_id, turn.session_id, { message_id: turn.id, ...e });
   const end = async (message: "done" | "failed", session: "idle" | "failed") => {
-    if (await endTurn(db, turn, cfg.worker, { message, session })) {
+    // P17.2 D2: the conversation row is written from the stored events before the turn is marked ended, so a re-run writes the same row.
+    await recordConversation(db, turn.id);
+    if (await endTurn(db, turn.id, cfg.worker, { message, session })) {
       await appendEvent(db, turn.org_id, turn.session_id, { kind: "session_status", payload: { status: session } });
+      if (session === "failed") await dropQueued(db, turn.org_id, turn.session_id, "failed"); // a failed session takes no queued message (P17.3 D4)
     }
+    await rotateAfterTurn(db, cfg.context, turn.session_id); // P17.3 D2: after the turn, before any queued message runs
   };
   /** Extends the lease. Returns whether the session is still running (stopping it cancels the turn). */
   const stillRunning = async () => {
@@ -145,13 +130,9 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
     // P9.1 D3: the sender's subscription pays when they have one, else the org's key, else the turn fails here.
     const payer = payerFor(await payers(db, turn.org_id, userId, proxied.provider));
     if (!payer) {
-      return await refusal(`no subscription or org key: run agentbase login claude, or ask an owner or admin to add the org's ${proxied.provider} key`);
+      return await refusal(noPayerReason(proxied.provider));
     }
     await audit(db, turn.org_id, userId, "turn.paid_by", turn.id, { payer });
-    // P12.1 D4, D5, P14.1 D5: the connections are chosen before any sandbox exists. One that is missing is skipped and named.
-    // A turn with no automation connectors takes the GitHub connection's own access (write when the connection is write).
-    const { planned: tools, notices } = await planTools(db, cfg.tools, turn.profile?.connectors ?? DEFAULT_CONNECTORS, turn.org_id, userId,
-      turn.shared, turn.profile?.connectors === undefined);
 
     const { sandbox, sandboxId } = await ensureMachine(db, adapters, cfg, turn,
       (reason) => emit({ kind: "session_status", payload: { status: "running", reason } }));
@@ -159,31 +140,26 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
     // D2, D3: the message row says whether the harness already started. A reattach reads the same log.
     let { process_id: pid, log_path: logPath } = turn;
     if (!pid || !logPath) {
+      // P18.1 D6: the launch is planned where the harness starts. A reattach mints no placeholders (L2).
+      const plan = await planLaunch(db, cfg, {
+        org: turn.org_id, session: turn.session_id, message: turn.id, user: turn.user_id, harness: turn.harness, model: turn.model,
+        bot: turn.bot_id, shared: turn.shared, text: turn.text, brief: turn.brief, harness_session_id: turn.harness_session_id,
+      });
       // P14.1 D5: the notice is posted once, when the harness starts, not again when a crashed turn is picked up.
-      if (notices.length > 0) await emit({ kind: "session_status", payload: { status: "running", reason: `connections: ${notices.join("; ")}` } });
-      // P10.1 D3: the sandbox gets a placeholder for this message and the proxy's address, never the credential.
-      // P10.1 D3, P12.1 D3: each connector gets its own placeholder for this message. The environment never holds a credential.
-      const vars: Record<string, string> = { ...proxied.env(cfg.modelProxyUrl, await mintPlaceholder(db, turn.id, userId, proxied.provider)) };
-      const servers: ToolServer[] = [];
-      for (const tool of tools) {
-        const placeholder = await mintPlaceholder(db, turn.id, userId, tool.name, tool.connection.id, tool.scope);
-        Object.assign(vars, toolEnv(tool, placeholder));
-        servers.push(...toolServers(tool, placeholder));
-      }
-      const run = withServers(spec, servers);
-      if (tools.length) {
-        await audit(db, turn.org_id, userId, "turn.connections", turn.id, {
-          connections: tools.map((t) => ({ connector: t.name, connection: t.connection.id, scope: t.connection.user_id ? "personal" : "org" })),
-        });
-      }
-      const env = Object.entries(vars).map(([name, value]) => `${name}=${quote(value)}`).join(" ");
-      ({ pid, logPath } = await sandbox.start(sandboxId, `${env} ${harness.command(run, turn.text, turn.harness_session_id)}`, turn.id));
-      await db.query("UPDATE messages SET process_id = $2, log_path = $3 WHERE id = $1 AND lease_owner = $4", [turn.id, pid, logPath, cfg.worker]);
+      if (plan.notices.length > 0) await emit({ kind: "session_status", payload: { status: "running", reason: `connections: ${plan.notices.join("; ")}` } });
+      // P12.1 D4, P14.1 D5: a turn takes the sender's connections, and each connection's own access (P17.1 D2).
+      if (plan.audit.connections.length) await audit(db, turn.org_id, userId, "turn.connections", turn.id, plan.audit);
+      ({ pid, logPath } = await sandbox.start(sandboxId,
+        launchCommand(harness, plan, { mode: "turn", prompt: plan.prompt, resumeId: turn.harness_session_id }), turn.id));
+      // The brief is sent once: it is cleared in the same statement that records the harness as started.
+      await db.query(`WITH m AS (UPDATE messages SET process_id = $2, log_path = $3 WHERE id = $1 AND lease_owner = $4 RETURNING session_id)
+        UPDATE sessions SET brief = NULL WHERE id IN (SELECT session_id FROM m)`, [turn.id, pid, logPath, cfg.worker]);
     }
 
     // The next byte to read is the end of the last line already stored.
     let offset = (await one(db, z.object({ n: z.number().int() }),
       "SELECT coalesce(max(log_end), 0)::int AS n FROM events WHERE message_id = $1", [turn.id])).n;
+    let context: number | undefined; // P17.3 D2: the input of the last model call in the log
     for (;;) {
       // The lease is renewed while the log is read, so the two calls overlap. Events are stored only after the lease held.
       const [running, { alive, chunk }] = await Promise.all([stillRunning(), sandbox.poll(sandboxId, pid, logPath, offset)]);
@@ -201,6 +177,7 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
         const line = maskKeys(chunk.toString("utf8", at, stop));
         at = stop + 1;
         if (!line.trim()) continue;
+        context = harness.contextTokens?.(line) ?? context;
         const parsed = harness.parse(line);
         if (!parsed) continue;
         batch.push({ message_id: turn.id, kind: parsed.kind, payload: parsed.payload, raw: line, log_end: offset + Math.min(at, usable) });
@@ -209,6 +186,7 @@ export async function runTurn(db: Db, adapters: Adapters, cfg: TurnConfig, turn:
         }
       }
       await appendEvents(db, turn.org_id, turn.session_id, batch);
+      if (context !== undefined) await db.query("UPDATE sessions SET context_tokens = $2 WHERE id = $1", [turn.session_id, context]);
       offset += usable;
       if (!alive) break;
       await sleep(cfg.pollMs);

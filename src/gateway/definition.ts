@@ -88,10 +88,10 @@ export interface ToolConnection { id: string; user_id: string | null; account: s
 export interface Hooks {
   /** Credential kind `minted`: a token for this caller, or a refusal. The vault key opens the caller's sealed secrets. */
   mint?(caller: Caller, secret: Buffer): Promise<Minted>;
-  /** The canonical form of the agent file's options for this connector (sorted lists, for example). */
+  /** The canonical form of the connector's options (sorted lists, for example). */
   options?(raw: unknown): unknown;
-  /** The narrowed scope when the connection covers the options, or the reason it does not. `inherit` takes the connection's access. */
-  covers?(connection: ToolConnection, options: unknown, inherit: boolean): Coverage;
+  /** The narrowed scope when the connection covers the options, or the reason it does not. A turn takes the connection's own access. */
+  covers?(connection: ToolConnection, options: unknown): Coverage;
   /** The sandbox's environment for one planned connector: its address and placeholder, never a credential (L1). */
   sandbox?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown }): Record<string, string>;
   /** The servers a harness is told about for one planned connection: the gateway address and the placeholder, never the upstream (P15.1 D6). */
@@ -136,15 +136,15 @@ export const ConnectorDefinition = z.object({
   input: z.custom<z.ZodType>((v) => v instanceof z.ZodType).optional(),
   /** For `upstream` connects: the fields a client asks for, in order. A `secret` field is typed hidden. The service lists them, so the CLI needs no list of its own. */
   fields: z.array(z.object({ name: z.string(), label: z.string(), secret: z.boolean().default(false) })).optional(),
-  /** The agent file's entry for this connector, parsed by its own schema. Absent: the agent file cannot name it. */
+  /** The connector's options, parsed by its own schema. Absent: the connector takes no options and is not wired by default. */
   options: z.custom<z.ZodType>((v) => v instanceof z.ZodType).optional(),
-  /** The options used when an agent file names nothing for this connector (D9). */
+  /** The options a turn wires the connector with (P17.1 D2). Absent: the connector is not wired by default. */
   defaults: z.unknown().optional(),
   /** The noun for one connection per turn, as the planner names a skipped one. */
   unit: z.string().optional(),
   /** `one` (default): a turn uses one connection of the connector, and names the others. `all`: every usable connection is wired (P15.1 D3). */
   perTurn: z.enum(["one", "all"]).default("one"),
-  /** Token shapes the agent-file scanner refuses (D2). */
+  /** Token shapes the credential scanner refuses (P17.2 D7). */
   secretPatterns: z.array(z.object({ kind: z.string(), re: z.instanceof(RegExp) })).default([]),
   hooks: fn<(env: Env) => Hooks>(),
 });

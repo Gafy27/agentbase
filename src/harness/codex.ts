@@ -75,7 +75,10 @@ const mcpOverride = ({ name, url, headers }: HarnessSpec["mcp_servers"][number])
 };
 
 export const codex: HarnessAdapter = {
-  command(spec, prompt, resumeId) {
+  command(spec, launch) {
+    // No interactive launch until B-122; the caller refuses one before it gets here (P18.1 non-goals).
+    if (launch.mode === "interactive") throw new Error("codex has no interactive launch (B-122)");
+    const { prompt, resumeId } = launch;
     const home = harnessHome("codex");
     return [
       `mkdir -p ${home} && printf %s ${quote(instructionText(spec))} >${home}/AGENTS.md &&`,

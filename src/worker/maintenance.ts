@@ -1,11 +1,12 @@
 // The two jobs that keep sandboxes honest. Both are safe to run in every worker at once.
 
 import { z } from "zod";
-import { PROVIDERS, type Provider } from "../agent-spec/index.ts";
+import { PROVIDERS, type Provider } from "../sandbox/record.ts";
 import { MachineState } from "../storage/entities.ts";
 import { allConnections, appendEvent, many, type Db } from "../storage/store.ts";
 import { resolveConnection } from "../session/resolve.ts";
 import { sandboxFor } from "./connections.ts";
+import { endTurn } from "./queue.ts";
 import type { Adapters } from "./ports.ts";
 
 const Machine = z.object({
@@ -33,6 +34,18 @@ export async function sweepIdle(db: Db, adapters: Adapters, secret: Buffer): Pro
     await (await sandboxFor(db, adapters, secret, m.org_id, m.provider, connection)).suspend(m.provider_sandbox_id);
   }
   return swept.length;
+}
+
+/**
+ * P18.2 D5: ends every interactive session whose lease ran out, so a lost CLI leaves no placeholder working (L1). The session goes
+ * idle, as it does when its CLI ends it. Returns how many sessions it ended.
+ */
+export async function sweepInteractive(db: Db): Promise<number> {
+  const lost = await many(db, z.object({ id: z.uuid(), owner: z.string() }),
+    "SELECT id, lease_owner AS owner FROM messages WHERE kind = 'interactive' AND state = 'running' AND lease_expires_at < now()", []);
+  let ended = 0;
+  for (const m of lost) if (await endTurn(db, m.id, m.owner, { message: "done", session: "idle" }, true)) ended++;
+  return ended;
 }
 
 const liveMachines = (db: Db, provider: Provider) => many(db, Machine,

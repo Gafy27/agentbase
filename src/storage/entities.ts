@@ -5,7 +5,8 @@
 
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { ConnectionName, HARNESSES, PROVIDERS, SandboxId } from "../agent-spec/schema.ts";
+import { ConnectionName, PROVIDERS, SandboxId } from "../sandbox/record.ts";
+import { HARNESSES } from "../harness/spec.ts";
 
 // A connector is named by its registry name (P15.2 D7): the storage layer does not know which connectors exist.
 export const ConnectorName = z.string().regex(/^[a-z][a-z0-9-]{0,30}$/);
@@ -37,12 +38,12 @@ export const timestamp = z.coerce.date().transform((d) => d.toISOString());
 
 export const Org = z.object({ id: z.uuid(), name: z.string().min(1), created_at: timestamp });
 
-// P14.1 D1, D3, D11: an automation is optional, and the session's model and sandbox are set when it is made. `provider` and
-// `connection` are null for a session on a named sandbox, whose record holds them.
+// P14.1 D1, D3, D11: the session's model and sandbox are set when it is made. `provider` and `connection` are null for a session on a
+// named sandbox, whose record holds them. P17.1 D4: a bot's session names its bot.
 export const Session = z.object({
   id: z.uuid(),
   org_id: z.uuid(),
-  agent_version_id: z.uuid().nullable(),
+  bot_id: z.uuid().nullable(),
   model: z.string(),
   provider: z.enum(PROVIDERS).nullable(),
   connection: ConnectionName.nullable(),
@@ -93,6 +94,20 @@ export type ToolConnectionView = z.output<typeof ToolConnectionView>;
 
 
 /** Text a user sends. L1 (P1.2): it is stored and echoed into an event, so it may not carry an API key. */
+/**
+ * P18.2 D1, D7: what starting an interactive session returns. `command` holds placeholders valid for one lease, so this is the only
+ * place they leave the server. `sandboxId` is the provider's id the CLI connects to.
+ */
+export const ClaudeSessionStart = z.object({
+  sessionId: z.uuid(),
+  messageId: z.uuid(),
+  command: z.string(),
+  leaseSeconds: z.number().positive(),
+  notices: z.array(z.string()),
+  sandboxId: z.string(),
+});
+export type ClaudeSessionStart = z.infer<typeof ClaudeSessionStart>;
+
 export const MessageText = z.string().min(1).refine(hasNoKey, "message contains an API key");
 
 export const Message = z.object({
@@ -100,7 +115,7 @@ export const Message = z.object({
   session_id: z.uuid(),
   author: z.enum(["user", "agent"]),
   text: z.string(),
-  state: z.enum(["pending", "running", "done", "failed"]),
+  state: z.enum(["queued", "pending", "running", "done", "failed", "dropped"]), // P17.3 D4: queued waits its turn; dropped never ran
   created_at: timestamp,
 });
 
@@ -147,14 +162,17 @@ export const TurnCompletedPayload = z.object({ denied: z.array(z.object({ name: 
 export const TurnFailedPayload = z.object({ reason: z.string() });
 export const SessionStatusPayload = z.object({ status: Session.shape.status, reason: z.string().optional() });
 
-export const AgentSummary = z.object({ name: z.string(), version: z.number().int(), version_id: z.string() });
+/** P17.1 D1, D4: a bot as its maker sees it. `session_id` is its one session, or null until its first chat makes it. */
+export const BotView = z.object({
+  name: z.string(), harness: z.enum(HARNESSES), model: z.string(), session_id: z.uuid().nullable(), created_at: timestamp,
+});
 
 // P13.1 D5: a row of the session list. The title is the first message, cut to its first line, and is only set for the person
 // who started the session (P9.1 D5). `mine` says whether that person is the caller.
 export const SESSION_PAGE_MAX = 100;
 export const SessionListing = z.object({
   id: z.uuid(),
-  agent: z.string().nullable(),
+  bot: z.string().nullable(),
   status: Session.shape.status,
   created_at: timestamp,
   last_activity: timestamp,
@@ -192,6 +210,14 @@ export type Sandbox = z.infer<typeof Sandbox>;
 export type ProviderConnection = z.infer<typeof ProviderConnection>;
 export type Message = z.infer<typeof Message>;
 export type EventInput = z.input<typeof EventInput>;
-export type AgentSummary = z.infer<typeof AgentSummary>;
+export const BotRow = BotView.extend({ id: z.uuid() });
+
+// P17.2 D1: a note as the person reads it in the API. `bot_id` is null for a person note.
+export const NoteView = z.object({
+  id: z.uuid(), bot_id: z.uuid().nullable(), text: z.string(), trusted: z.boolean(), created_at: timestamp,
+});
+export type NoteView = z.infer<typeof NoteView>;
+export type BotView = z.infer<typeof BotView>;
+export type BotRow = z.infer<typeof BotRow>;
 export type SessionListing = z.infer<typeof SessionListing>;
 export type Event = z.infer<typeof Event>;

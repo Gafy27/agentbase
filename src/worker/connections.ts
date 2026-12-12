@@ -2,7 +2,7 @@
 // The choice of connection is made where a session is made (src/session/resolve.ts).
 
 import { z } from "zod";
-import type { Provider } from "../agent-spec/index.ts";
+import type { Provider } from "../sandbox/record.ts";
 import { NoConnectionError } from "../session/resolve.ts";
 import { open } from "../credentials/vault.ts";
 import type { BuildLock } from "../sandbox/provision.ts";

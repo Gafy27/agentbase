@@ -6,9 +6,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { processEnv } from "../gateway/config.ts";
 import { registry } from "../gateway/registry.ts";
+import { MemoryConfig } from "../memory/memory.ts";
+import { EpochConfig } from "../memory/epochs.ts";
 import { VaultKey } from "../credentials/vault.ts";
 import type { Db } from "../storage/store.ts";
-import { reconcile, sweepIdle } from "./maintenance.ts";
+import { reconcile, sweepIdle, sweepInteractive } from "./maintenance.ts";
 import type { Adapters } from "./ports.ts";
 import { claimTurn } from "./queue.ts";
 import { runTurn } from "./turn.ts";
@@ -24,6 +26,8 @@ export const WorkerConfig = processEnv("worker", {
   AGENTBASE_SECRET_KEY: VaultKey,
   /** Claims of one turn before an unexpected error fails it, rather than another worker trying again. */
   AGENTBASE_TURN_ATTEMPTS: z.coerce.number().int().positive().default(3),
+  ...MemoryConfig.shape,
+  ...EpochConfig.shape,
 }, registry, (c, ctx) => {
   if (Number(c.leaseMs) < 3 * Number(c.pollMs)) ctx.addIssue({ code: "custom", message: "the lease must outlast a few polls, or a healthy turn loses it", path: ["leaseMs"] });
 });
@@ -32,7 +36,7 @@ export const WorkerConfig = processEnv("worker", {
 export function startWorker(db: Db, adapters: Adapters, input: unknown): () => Promise<void> {
   const cfg = WorkerConfig.parse(input);
   const turnCfg = { worker: randomUUID(), leaseMs: cfg.leaseMs, pollMs: cfg.pollMs, attempts: cfg.AGENTBASE_TURN_ATTEMPTS, secret: cfg.AGENTBASE_SECRET_KEY,
-    modelProxyUrl: String(cfg.AGENTBASE_MODEL_PROXY_URL), tools: { env: cfg } };
+    modelProxyUrl: String(cfg.AGENTBASE_MODEL_PROXY_URL), tools: { env: cfg }, memory: cfg, context: cfg };
   const stop = new AbortController();
 
   const every = async (wait: number, job: () => Promise<unknown>) => {
@@ -48,7 +52,7 @@ export function startWorker(db: Db, adapters: Adapters, input: unknown): () => P
         await runTurn(db, adapters, turnCfg, turn);
       }
     }),
-    every(cfg.sweepMs, () => sweepIdle(db, adapters, turnCfg.secret)),
+    every(cfg.sweepMs, () => Promise.all([sweepIdle(db, adapters, turnCfg.secret), sweepInteractive(db)])),
     every(cfg.reconcileMs, () => reconcile(db, adapters, turnCfg.secret)),
   ];
   return async () => { stop.abort(); await Promise.all(loops); };
