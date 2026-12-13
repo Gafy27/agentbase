@@ -11,15 +11,21 @@
     "serve": "node --env-file-if-exists=.env src/api/main.ts",
     "proxy": "node --env-file-if-exists=.env src/proxy/main.ts",
     "worker": "node --env-file-if-exists=.env src/worker/main.ts",
-    "cli": "node --env-file-if-exists=.env src/cli/main.ts",
-    "release-check": "node --env-file-if-exists=.env src/sandbox/release-check.ts"
+    "cli": "node --env-file-if-exists=.env src/cli/bin.ts",
+    "build:cli": "rm -rf packages/cli/dist && tsc -p packages/cli/tsconfig.json",
+    "release-check": "node --env-file-if-exists=.env src/sandbox/release-check.ts",
+    "panes": "node --env-file-if-exists=.env src/cli/panes.ts",
+    "claude": "node --env-file-if-exists=.env src/cli/claude-shell.ts"
   },
   "dependencies": {
     "@daytonaio/sdk": "^0.234.1",
     "@insforge/instabox-sdk": "^0.11.0",
+    "@xterm/headless": "^6.0.0",
     "e2b": "^2.67.1",
     "freestyle": "^0.2.24",
+    "ink": "^8.0.0",
     "pg": "^8.23.1",
+    "react": "^19.3.1",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
@@ -27,6 +33,7 @@
     "@electric-sql/pglite": "^0.6.1",
     "@types/node": "^22.20.7",
     "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.3",
     "typescript": "^5.9.3"
   }
 }
