@@ -24,6 +24,7 @@ import {
   listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, type Db,
 } from "../storage/store.ts";
 import { endClaudeSession, startClaudeSession, type SessionDeps } from "../session/interactive.ts";
+import { endSession } from "../gateway/sessions.ts";
 import { serveTerminal, sshAttach } from "../session/terminal.ts";
 import { RepoUrl } from "../session/workspace.ts";
 import { memoryBuildLock } from "../sandbox/provision.ts";
@@ -78,6 +79,9 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [created ? 201 : 200, machine];
   },
   "DELETE /machines/:id": async (c) => {
+    // Each session on the machine ends first: its tokens are revoked and its placeholders go (gateway/sessions.ts).
+    const machine = getMachine(c.db, c.user, c.id);
+    for (const session of listClaudeSessions(c.db, c.user, machine.id)) await endSession(c.db, session.id);
     destroyMachine(c.db, c.user, c.id);
     return [204, undefined];
   },

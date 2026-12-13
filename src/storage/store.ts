@@ -70,7 +70,12 @@ const SCHEMA = new URL("./schema.sql", import.meta.url);
 
 /** Runs schema.sql in one transaction. Every statement is CREATE ... IF NOT EXISTS, so this is safe on every start. */
 export function migrate(db: Db): void {
-  db.transaction(() => db.exec(readFileSync(SCHEMA, "utf8")));
+  db.transaction(() => {
+    db.exec(readFileSync(SCHEMA, "utf8"));
+    // CREATE TABLE IF NOT EXISTS does not add a column to a table an earlier start made, so a database from before sessions were recorded gets it here.
+    const columns = db.query("PRAGMA table_info(placeholders)") as { name: string }[];
+    if (!columns.some((c) => c.name === "session")) db.exec("ALTER TABLE placeholders ADD COLUMN session TEXT");
+  });
 }
 
 /** Migrates, then makes the one user row if there is none. Returns that user's id. A second call changes nothing. */
@@ -137,16 +142,21 @@ export function addClaudeSession(db: Db, user: string, machineId: string, id: st
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** Mints a placeholder for one machine and connector (P19.2 D1). Returns the placeholder; only its hash is stored. */
-export function mintPlaceholder(db: Db, user: string, machine: string, connector: string, connection: string | null, scope: unknown = null): string {
+export function mintPlaceholder(db: Db, user: string, machine: string, connector: string, connection: string | null, scope: unknown = null, session: string | null = null): string {
   const placeholder = `agb_${randomBytes(32).toString("base64url")}`;
-  db.query("INSERT INTO placeholders (hash, user_id, machine_id, connector, connection_id, scope) VALUES (?, ?, ?, ?, ?, ?)",
-    [sha256(placeholder), user, machine, connector, connection, scope === null ? null : JSON.stringify(scope)]);
+  db.query("INSERT INTO placeholders (hash, user_id, machine_id, connector, connection_id, scope, session) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [sha256(placeholder), user, machine, connector, connection, scope === null ? null : JSON.stringify(scope), session]);
   return placeholder;
+}
+
+/** Deletes the placeholders minted for one session, so the session's sandbox can no longer reach any connector (its session ended). */
+export function deleteSessionPlaceholders(db: Db, session: string): void {
+  db.query("DELETE FROM placeholders WHERE session = ?", [session]);
 }
 
 /** The caller a placeholder names, or null. A destroyed machine, or a broken connection, is seen on the next request. */
 export function placeholderCaller(db: Db, placeholder: string): Caller | null {
-  const [row] = many(db, Caller, `SELECT p.machine_id, p.user_id, p.connector, p.connection_id, c.sealed AS connection_sealed, c.details, p.scope
+  const [row] = many(db, Caller, `SELECT p.machine_id, p.user_id, p.connector, p.connection_id, c.sealed AS connection_sealed, c.details, p.scope, p.session
     FROM placeholders p
       JOIN machines m ON m.id = p.machine_id AND ${LIVE}
       LEFT JOIN connections c ON c.id = p.connection_id AND c.broken IS NULL

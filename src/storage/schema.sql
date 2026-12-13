@@ -73,7 +73,8 @@ CREATE TABLE IF NOT EXISTS claude_sessions (
 );
 
 -- A placeholder the sandbox presents to the gateway (P19.2 D1). Only its SHA-256 is stored. It is bound to one machine and, for a
--- connector with a key, to one connection, and it is deleted with its machine (destroyMachine). scope is the JSON the connector minted it with.
+-- connector with a key, to one connection, and it is deleted with its machine (destroyMachine) or its session (endSession). scope is the JSON the connector minted it with.
+-- session is the Claude Code session the placeholder was minted for (null for a placeholder minted before sessions were recorded).
 CREATE TABLE IF NOT EXISTS placeholders (
   hash          TEXT PRIMARY KEY,
   user_id       TEXT NOT NULL REFERENCES users,
@@ -81,5 +82,6 @@ CREATE TABLE IF NOT EXISTS placeholders (
   connector     TEXT NOT NULL,
   connection_id TEXT REFERENCES connections ON DELETE CASCADE,
   scope         TEXT,
+  session       TEXT,
   created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );

@@ -13,6 +13,7 @@ export function checkDefinition(def: Definition): void {
   const declared = (key: string | undefined) => key === undefined || key in def.env;
   if (!declared(def.host)) throw new Error(`${def.name}: host ${def.host} is not an env key`);
   for (const key of Object.values(def.upstreams)) if (!declared(key)) throw new Error(`${def.name}: upstream ${key} is not an env key`);
+  if (def.credential === "none" && def.routes.length > 0) throw new Error(`${def.name}: a connector with no key has no proxied route`);
   if (def.kind === "user-host") {
     // P15.1 D2: a user-host connector's upstream is the connection's own URL and header, so its routes name neither (D1, D4).
     if (Object.keys(def.upstreams).length > 0) throw new Error(`${def.name}: a user-host connector takes no upstream from env`);

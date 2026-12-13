@@ -78,6 +78,8 @@ export const Caller = z.object({
   connection_sealed: Sealed.nullable(),
   details: Json.nullable(),
   scope: Json.nullable(),
+  /** The Claude Code session the placeholder was minted for, or null. */
+  session: z.string().nullable(),
 });
 export type Caller = z.infer<typeof Caller>;
 

@@ -15,7 +15,8 @@ import type { MachineRow } from "../storage/entities.ts";
 import { addClaudeSession, clearMachineSandbox, connectionKey, ConflictError, getClaudeSession, getMachine, setMachineRunning, type Db } from "../storage/store.ts";
 import { SandboxGoneError, type Adapters, type SandboxAdapter } from "../ports.ts";
 import { AttachKind } from "../sandbox/attach.ts";
-import { launchCommand, planLaunch, type LaunchConfig } from "./launch.ts";
+import { launchCommand, placeFiles, planLaunch, type LaunchConfig } from "./launch.ts";
+import { endSession } from "../gateway/sessions.ts";
 
 export interface SessionDeps {
   /** The key that seals the user's secrets (VaultKey). */
@@ -101,7 +102,9 @@ export async function startClaudeSession(db: Db, deps: SessionDeps, user: string
     addClaudeSession(db, user, machine.id, session, repo);
   }
   const dir = sessionDir(session);
-  const placement = `${workspaceCommand(session, repo)} && ${placeLogin(login, dir)}`;
+  // The plan comes first: its helper files go into the sandbox with the workspace and the login.
+  const plan = await planLaunch(db, { tools: deps.tools }, { user, machine: machine.id, session, model: chosen, config_dir: dir });
+  const placement = [workspaceCommand(session, repo), placeLogin(login, dir), placeFiles(plan.files)].filter(Boolean).join(" && ");
   let target = sandboxId;
   try {
     await sandbox.run(target, placement);
@@ -115,7 +118,6 @@ export async function startClaudeSession(db: Db, deps: SessionDeps, user: string
     await sandbox.run(target, placement);
   }
 
-  const plan = await planLaunch(db, { tools: deps.tools }, { user, machine: machine.id, model: chosen, config_dir: dir });
   const launch = launchCommand(harnessAdapters["claude-code"], plan, { mode: "interactive", harnessSession: { id: session, resume: options.resume !== undefined }, configDir: dir });
   // Claude runs in a tmux session on the sandbox, so it keeps running when the ssh connection drops. A reconnect runs this same
   // command: `new-session -A` attaches to the running session instead of starting another (src/cli/claude-shell.ts).
@@ -128,6 +130,15 @@ export async function startClaudeSession(db: Db, deps: SessionDeps, user: string
  * A read-back that fails keeps the stored login as it was; the session has already ended, so this returns false rather than throwing.
  */
 export async function endClaudeSession(db: Db, deps: SessionDeps, user: string, name: string, session: string): Promise<boolean> {
+  try {
+    return await readBackLogin(db, deps, user, name, session);
+  } finally {
+    // The session's placeholders go and its GitHub tokens are revoked, so its sandbox can no longer reach a connector (gateway/sessions.ts).
+    await endSession(db, session);
+  }
+}
+
+async function readBackLogin(db: Db, deps: SessionDeps, user: string, name: string, session: string): Promise<boolean> {
   const machine = getMachine(db, user, name);
   const login = loginFor(db, deps.secret, user);
   const provider = machine.provider as KeyedProvider;

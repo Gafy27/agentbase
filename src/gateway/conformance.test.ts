@@ -29,12 +29,12 @@ test("no two routes of one connector share a method, path and query (D12.2)", ()
   }
 });
 
-test("a denied path is refused before any route can match it (D2, D3)", () => {
+test("a connector with no key proxies nothing: its only route is its internal path, which is never matched as a proxied route (docs/tokens-on-demand.md)", () => {
   const github = registry.find((d) => d.name === "github") as Definition;
-  const compiled = compileRoutes(github.routes, github.deny);
-  const denied = new URL("http://gateway/api/v3/app/installations/1/access_tokens");
-  assert.equal(findRoute(compiled, "POST", denied), null, "the catch-all would match it; the deny comes first");
-  assert.ok(findRoute(compiled, "GET", new URL("http://gateway/api/v3/repos/acme/web/pulls")), "an ordinary path still routes");
+  assert.equal(github.credential, "none");
+  assert.deepEqual(github.routes, [], "git and gh talk to the host directly, so no path is proxied");
+  assert.ok(github.internal?.startsWith("/"), "the token path is named");
+  assert.equal(findRoute(compileRoutes(github.routes, github.deny), "POST", new URL(`http://gateway${github.internal}`)), null);
 });
 
 test("every upstream and host is an env key the definition declares, and every refusal template renders (D6, D7, D12.2)", () => {

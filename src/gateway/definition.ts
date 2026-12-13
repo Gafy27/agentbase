@@ -49,8 +49,6 @@ export const EnvEntry = z.object({
 });
 export type EnvEntry = z.infer<typeof EnvEntry>;
 
-export interface Minted { token: string; slot: string; auth?: Auth }
-
 /** P15.1 D1: what a `user-host` connection seals: its upstream URL and one header, the value sealed with the URL. */
 export const UserHostStored = z.object({
   url: UserUrl,
@@ -69,6 +67,8 @@ export class ConnectorRefused extends Error {
 }
 
 export type Coverage = { scope: unknown } | { reason: string };
+/** A file a sandbox is given before its harness runs: an absolute path, its content and its mode (for example 755). */
+export interface SandboxFile { path: string; content: string; mode: string }
 /** A tool server a harness is given: its name, the gateway address it is reached at, and the headers that carry the placeholder (P15.1 D6). */
 export interface ToolServer { name: string; url: string; headers: Record<string, string> }
 export type Option = { id: number; name: string; items: { id: number; name: string }[] };
@@ -86,14 +86,19 @@ export interface ToolConnection { id: string; account: string; sealed: Uint8Arra
 
 /** The hooks of one connector, built for the process that runs them with that process's env (D5). A tool has `options`, `covers` and `sandbox`. */
 export interface Hooks {
-  /** Credential kind `minted`: a token for this caller, or a refusal. The vault key opens the caller's sealed secrets. */
-  mint?(caller: Caller, secret: Buffer): Promise<Minted>;
+  /**
+   * The answer to the definition's `internal` path: a POST from a sandbox that holds a placeholder for this connector, with the body it
+   * sent (parsed as JSON). It returns the JSON answer, or throws a ConnectorRefused. It is never proxied to an upstream.
+   */
+  issue?(caller: Caller, body: unknown): Promise<unknown>;
   /** The canonical form of the connector's options (sorted lists, for example). */
   options?(raw: unknown): unknown;
   /** The narrowed scope when the connection covers the options, or the reason it does not. A turn takes the connection's own access. */
   covers?(connection: ToolConnection, options: unknown): Coverage;
   /** The sandbox's environment for one planned connector: its address and placeholder, never a credential (L1). */
-  sandbox?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown }): Record<string, string>;
+  sandbox?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string }): Record<string, string>;
+  /** Files a sandbox needs for its tools, and the directories to put first on its PATH (a connector's helpers, such as a credential helper). */
+  sandboxFiles?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string }): { files: SandboxFile[]; path: string[] };
   /** The servers a harness is told about for one planned connection: the gateway address and the placeholder, never the upstream (P15.1 D6). */
   servers?(input: { address: string; placeholder: string; connection: ToolConnection }): ToolServer[];
   device?: Device;
@@ -114,9 +119,11 @@ export const ConnectorDefinition = z.object({
   upstreams: z.record(z.string(), z.string()),
   /** Path patterns refused before any route is matched, for paths that mint or manage credentials. */
   deny: z.array(z.string()).default([]),
+  /** A path the gateway answers itself, with the hook `issue`, and never proxies (docs/tokens-on-demand.md). */
+  internal: z.string().startsWith("/").optional(),
   routes: z.array(Route),
-  /** `sealed`: the connection's sealed key is used. `minted`: the hook mints the credential. */
-  credential: z.enum(["sealed", "minted"]),
+  /** `sealed`: the connection's sealed key is used for the proxied routes. `none`: there are no proxied routes, so no key is used. */
+  credential: z.enum(["sealed", "none"]),
   /** The headers a placeholder may arrive in. They are never forwarded. */
   presentedIn: z.array(z.string()).default(["x-api-key", "authorization"]),
   /** Headers whose upstream addresses are rewritten to public ones: each upstream name maps to the suffix its public address adds. */

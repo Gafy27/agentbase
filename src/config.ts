@@ -22,7 +22,6 @@ const Connectors = z.object({
   AGENTBASE_GITHUB_URL: z.url().optional(),
   AGENTBASE_GITHUB_UPSTREAM: z.url().default("https://github.com"),
   AGENTBASE_GITHUB_API_UPSTREAM: z.url().default("https://api.github.com"),
-  AGENTBASE_GITHUB_BRANCH_PREFIX: z.string().regex(/^[^\s]+\/$/).default("agentbase/"),
   AGENTBASE_GITHUB_APP_ID: z.string().min(1).optional(),
   AGENTBASE_GITHUB_APP_KEY: z.string().min(1).optional(),
   AGENTBASE_GITHUB_APP_SLUG: z.string().min(1).optional(),

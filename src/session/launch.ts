@@ -1,9 +1,9 @@
 // The launch planner (P18.1), for one user's machine. It wires the user's tool connections into the harness: a placeholder per connection
-// (minted for the machine, so the gateway knows the caller), the gateway addresses, and the permissions. The model login is not here:
+// (minted for the session, so the gateway knows the caller and which session it serves), the gateway addresses, and the permissions. The model login is not here:
 // it is placed in the sandbox by src/claude/login.ts, and the launch only names where Claude Code finds it.
 
 import { z } from "zod";
-import type { Hooks, ToolConnection, ToolServer } from "../gateway/definition.ts";
+import type { Hooks, SandboxFile, ToolConnection, ToolServer } from "../gateway/definition.ts";
 import { envOf } from "../gateway/config.ts";
 import { registry } from "../gateway/registry.ts";
 import { quote } from "../sandbox/adapter.ts";
@@ -18,6 +18,8 @@ export interface LaunchConfig { tools: { env: Record<string, unknown> } }
 export const LaunchInput = z.object({
   user: z.uuid(),
   machine: z.uuid(),
+  /** The Claude Code session the launch is for. Its placeholders are deleted when it ends (gateway/sessions.ts). */
+  session: z.uuid(),
   model: z.string().min(1),
   /** The directory the login is placed in, which the CLI reads from. */
   config_dir: z.string().min(1),
@@ -28,6 +30,9 @@ export interface LaunchPlan {
   /** Connector placeholders and gateway addresses. Never a credential (L1). */
   env: Record<string, string>;
   spec: HarnessSpec;
+  /** Files the sandbox needs before the harness runs (the GitHub helpers), and the directories to put first on its PATH. */
+  files: SandboxFile[];
+  path: string[];
   /** What was wired and what was skipped, for the CLI to show. */
   notices: string[];
 }
@@ -71,10 +76,18 @@ async function planTools(db: Db, cfg: LaunchConfig, user: string) {
 export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput): Promise<LaunchPlan> {
   const { planned, notices } = await planTools(db, cfg, input.user);
   const env: Record<string, string> = {};
+  const files: SandboxFile[] = [];
+  const path: string[] = [];
   const servers: ToolServer[] = [];
   for (const tool of planned) {
-    const placeholder = mintPlaceholder(db, input.user, input.machine, tool.name, tool.connection.id, tool.scope);
-    Object.assign(env, tool.hooks.sandbox?.({ address: tool.address, placeholder, connection: tool.connection, scope: tool.scope }) ?? {});
+    const placeholder = mintPlaceholder(db, input.user, input.machine, tool.name, tool.connection.id, tool.scope, input.session);
+    const given = { address: tool.address, placeholder, connection: tool.connection, scope: tool.scope, session: input.session };
+    Object.assign(env, tool.hooks.sandbox?.(given) ?? {});
+    const extra = tool.hooks.sandboxFiles?.(given);
+    if (extra) {
+      files.push(...extra.files);
+      path.push(...extra.path);
+    }
     servers.push(...(tool.hooks.servers?.({ address: tool.address, placeholder, connection: tool.connection }) ?? []));
   }
   const base: HarnessSpec = {
@@ -89,11 +102,20 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
     mcp_servers: servers,
     permissions: { ...base.permissions, allow: [...base.permissions.allow, ...servers.map((s) => ({ tool: `mcp__${s.name}`, match: null }))] },
   };
-  return { env, spec, notices };
+  return { env, spec, files, path, notices };
 }
 
 /** The command a sandbox runs: the plan's environment, then the adapter's command for the launch. */
 export const launchCommand = (adapter: HarnessAdapter, plan: LaunchPlan, launch: Launch): string => {
-  const env = Object.entries(plan.env).map(([name, value]) => `${name}=${quote(value)}`).join(" ");
-  return [env, adapter.command(plan.spec, launch)].filter(Boolean).join(" ");
+  const env = Object.entries(plan.env).map(([name, value]) => `${name}=${quote(value)}`);
+  // The directories a connector puts first on PATH are expanded by the shell that runs the command, so the existing PATH is kept.
+  if (plan.path.length > 0) env.push(`PATH=${plan.path.map((dir) => quote(dir)).join(":")}:"$PATH"`);
+  return [env.join(" "), adapter.command(plan.spec, launch)].filter(Boolean).join(" ");
 };
+
+/** The command that writes a plan's files into the sandbox, each with its mode. Content goes as base64, so no quoting can break it. */
+export const placeFiles = (files: SandboxFile[]): string => files.map((file) => {
+  const dir = file.path.slice(0, file.path.lastIndexOf("/"));
+  const content = Buffer.from(file.content).toString("base64");
+  return `mkdir -p ${quote(dir)} && printf %s ${quote(content)} | base64 -d > ${quote(file.path)} && chmod ${file.mode} ${quote(file.path)}`;
+}).join(" && ");

@@ -9,8 +9,6 @@ export type Fetch = typeof fetch;
 /** The App's JWT lives for this long, counted from a minute before now to allow for clock skew (GitHub's limit is ten minutes). */
 const JWT_SKEW_S = 60;
 const JWT_LIFE_S = 600;
-/** A cached token is replaced this long before GitHub says it expires. */
-const REFRESH_MS = 5 * 60_000;
 const API_VERSION = "2022-11-28";
 const USER_AGENT = "agentbase";
 /** The permissions a coding agent needs (D5): contents for git, pull requests and issues. */
@@ -38,7 +36,14 @@ export const Scope = z.object({
 });
 export type Scope = z.infer<typeof Scope>;
 
-const Minted = z.object({ token: z.string().min(1), expires_at: z.string() });
+const Minted = z.object({
+  token: z.string().min(1),
+  expires_at: z.string(),
+  /** What GitHub actually granted: its permissions, and the repositories it names (D6). */
+  permissions: z.record(z.string(), z.string()).default({}),
+  repositories: z.array(z.object({ full_name: z.string() })).default([]),
+});
+export type Minted = z.infer<typeof Minted>;
 export const Installation = z.object({ id: z.number().int(), app_id: z.number().int(), account: z.object({ login: z.string() }) });
 
 export interface AppConfig { appId: string; pem: string; api: string; fetch: Fetch }
@@ -49,23 +54,23 @@ export const headers = (token: string, extra: Record<string, string> = {}) => ({
 export const USER_AGENT_HEADER = { "user-agent": USER_AGENT };
 
 /**
- * Returns a function that mints an installation token for a scope, reusing a cached one until it nears its expiry. The cache lives
- * in memory only (D6, L5). A refusal throws GitHubRefused and nothing is cached.
+ * Mints an installation token narrowed to the named repositories and to one access level. GitHub does the narrowing: the request names
+ * the repositories and the permissions, and the answer says what was granted. The App's own permissions are the ceiling; a permission is
+ * only ever asked for at the access level, so nothing is added beyond the App's set. Tokens are not cached: each request mints one, so a
+ * session of any length gets a fresh token when it needs one (no renewal loop, and no long-lived secret on the box).
  */
-export function minter(app: AppConfig): (installation: number, scope: Scope) => Promise<string> {
-  const cache = new Map<string, { token: string; expires: number }>();
-  return async (installation, scope) => {
-    const key = `${installation}|${scope.access}|${scope.repositories.map((r) => r.id).sort((a, b) => a - b).join(",")}`;
-    const hit = cache.get(key);
-    if (hit && hit.expires - REFRESH_MS > Date.now()) return hit.token;
-    const res = await app.fetch(new URL(`/app/installations/${installation}/access_tokens`, app.api), {
-      method: "POST",
-      headers: headers(appJwt(app.appId, app.pem), { "content-type": "application/json" }),
-      body: JSON.stringify({ repository_ids: scope.repositories.map((r) => r.id), permissions: Object.fromEntries(PERMISSIONS.map((p) => [p, scope.access])) }),
-    });
-    if (!res.ok) throw new GitHubRefused(`GitHub refused installation ${installation} (${res.status})`);
-    const minted = Minted.parse(await res.json());
-    cache.set(key, { token: minted.token, expires: Date.parse(minted.expires_at) });
-    return minted.token;
-  };
+export async function mintToken(app: AppConfig, installation: number, scope: Scope, names: string[]): Promise<Minted> {
+  const res = await app.fetch(new URL(`/app/installations/${installation}/access_tokens`, app.api), {
+    method: "POST",
+    headers: headers(appJwt(app.appId, app.pem), { "content-type": "application/json" }),
+    body: JSON.stringify({ repositories: names, permissions: Object.fromEntries(PERMISSIONS.map((p) => [p, scope.access])) }),
+  });
+  if (!res.ok) throw new GitHubRefused(`GitHub refused installation ${installation} (${res.status})`);
+  return Minted.parse(await res.json());
+}
+
+/** Revokes an installation token, so a session's access ends with the session (the token authenticates its own revocation). */
+export async function revokeToken(app: AppConfig, token: string): Promise<void> {
+  const res = await app.fetch(new URL("/installation/token", app.api), { method: "DELETE", headers: headers(token) });
+  if (!res.ok && res.status !== 401) throw new GitHubRefused(`GitHub did not revoke the token (${res.status})`);
 }

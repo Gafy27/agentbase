@@ -7,6 +7,7 @@ import { seal } from "../credentials/vault.ts";
 import { createMachine, saveToolConnection } from "../storage/store.ts";
 import { tempDb } from "../test-db.ts";
 import { LaunchInput, planLaunch } from "./launch.ts";
+import { randomUUID } from "node:crypto";
 
 const KEY = randomBytes(32);
 const SANDBOX = { provider: "e2b", cpu: 2, memory_gib: 4, timeout_minutes: 10, image: null, connection: null } as const;
@@ -18,7 +19,7 @@ function setup(t: { after: (fn: () => void) => void }) {
   t.after(db.close);
   const { user } = db;
   const machine = createMachine(db, user, "dev", SANDBOX).machine.id;
-  const input = LaunchInput.parse({ user, machine, model: "claude-sonnet-5-5", config_dir: NATIVE_DIR });
+  const input = LaunchInput.parse({ user, machine, session: randomUUID(), model: "claude-sonnet-5-5", config_dir: NATIVE_DIR });
   return { db, user, machine, input };
 }
 
