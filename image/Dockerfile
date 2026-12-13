@@ -8,10 +8,13 @@ ARG CLAUDE_CODE_VERSION=2.1.334
 ARG CODEX_VERSION=0.173.0
 ARG GH_VERSION=2.83.1
 
-# procps (ps), util-linux (setsid), coreutils (tail, base64) and bash are what src/sandbox/adapter.ts runs.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends bash coreutils util-linux procps git ca-certificates curl jq ripgrep \
+# procps (ps), util-linux (setsid), coreutils (tail, base64) and bash are what src/sandbox/adapter.ts runs. tmux keeps an interactive
+# Claude Code session running when its ssh connection drops (src/session/interactive.ts). InstaBox runs these steps as a user with
+# passwordless sudo, not as root, so the root steps go through SUDO: empty when the build is already root (Docker), else sudo.
+RUN SUDO=$(test "$(id -u)" = 0 || echo sudo) \
+ && $SUDO apt-get update \
+ && $SUDO apt-get install -y --no-install-recommends bash coreutils util-linux procps git ca-certificates curl jq ripgrep tmux \
  && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.deb" -o /tmp/gh.deb \
- && apt-get install -y /tmp/gh.deb \
- && rm -rf /tmp/gh.deb /var/lib/apt/lists/* \
- && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}"
+ && $SUDO apt-get install -y --allow-downgrades /tmp/gh.deb \
+ && $SUDO rm -rf /tmp/gh.deb /var/lib/apt/lists/* \
+ && $SUDO npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}"

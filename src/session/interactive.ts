@@ -8,11 +8,13 @@ import { sessionDir, sessionWorkdir } from "../claude/native.ts";
 import { workspaceCommand } from "./workspace.ts";
 import { harnessAdapters } from "../harness/index.ts";
 import { open } from "../credentials/vault.ts";
-import { DEFAULT_CONNECTION, type KeyedProvider } from "../sandbox/record.ts";
+import { quote } from "../sandbox/adapter.ts";
+import { DEFAULT_CONNECTION, ProviderName, type KeyedProvider } from "../sandbox/record.ts";
 import type { BuildLock } from "../sandbox/provision.ts";
 import type { MachineRow } from "../storage/entities.ts";
-import { addClaudeSession, connectionKey, ConflictError, getClaudeSession, getMachine, setMachineRunning, type Db } from "../storage/store.ts";
+import { addClaudeSession, clearMachineSandbox, connectionKey, ConflictError, getClaudeSession, getMachine, setMachineRunning, type Db } from "../storage/store.ts";
 import { SandboxGoneError, type Adapters, type SandboxAdapter } from "../ports.ts";
+import { AttachKind } from "../sandbox/attach.ts";
 import { launchCommand, planLaunch, type LaunchConfig } from "./launch.ts";
 
 export interface SessionDeps {
@@ -34,8 +36,21 @@ export interface StartOptions {
   resume?: string;
 }
 
-export const SessionStart = z.object({ command: z.string(), sandboxId: z.string(), notices: z.array(z.string()), session: z.string() });
+export const SessionStart = z.object({
+  command: z.string(), sandboxId: z.string(), provider: ProviderName, notices: z.array(z.string()), session: z.string(), attach: AttachKind.nullable(),
+});
 export type SessionStart = z.infer<typeof SessionStart>;
+
+/** The running sandbox of a session's machine, the provider it is on, and the adapter that reaches it. A session not on this machine is not found. */
+export function sessionSandbox(db: Db, deps: SessionDeps, user: string, name: string, session: string): { provider: KeyedProvider; sandbox: SandboxAdapter; sandboxId: string } {
+  const machine = getMachine(db, user, name);
+  const provider = machine.provider as KeyedProvider;
+  const sealed = connectionKey(db, user, provider, machine.connection ?? DEFAULT_CONNECTION);
+  if (!sealed) throw new ConflictError(`no ${provider} connection for sandbox ${name}`);
+  getClaudeSession(db, user, machine.id, session);
+  if (machine.state !== "running" || machine.provider_sandbox_id === null) throw new SandboxGoneError(`the sandbox of ${name} is not running: start a session`);
+  return { provider, sandbox: deps.sandbox(provider, open(deps.secret, sealed)), sandboxId: machine.provider_sandbox_id };
+}
 
 /**
  * A new sandbox for a machine: the base image is built first when the connection has none (the adapter does nothing for a spec with its
@@ -55,13 +70,13 @@ async function runningSandbox(db: Db, deps: SessionDeps, sandbox: SandboxAdapter
 }
 
 /**
- * Starts a session on the named machine. The machine must be an InstaBox machine (the interactive shell is InstaBox only). A machine that is
- * not running is started here (runningSandbox). A new session gets its own conversation, login directory and working directory (a git
- * worktree of `repo` when one is named). A resumed session (`resume`, its id) gets its working directory and conversation back.
+ * Starts a session on the named machine, on any provider. A machine that is not running is started here (runningSandbox). A new session
+ * gets its own conversation, login directory and working directory (a git worktree of `repo` when one is named). A resumed session
+ * (`resume`, its id) gets its working directory and conversation back. The returned command runs in a tmux session on the sandbox; the
+ * attach path that runs it is provider-specific (src/cli/claude-shell.ts).
  */
 export async function startClaudeSession(db: Db, deps: SessionDeps, user: string, name: string, options: StartOptions = {}): Promise<SessionStart> {
   const machine = getMachine(db, user, name);
-  if (machine.provider !== "instabox") throw new ConflictError("the interactive shell is InstaBox only");
   const chosen = options.model ?? deps.models[0];
   if (chosen === undefined || !deps.models.includes(chosen)) throw new ConflictError(`${options.model ?? "no model"} is not a model this service runs`);
   if (options.resume !== undefined && options.repo !== undefined) throw new ConflictError("a repo is set when a session starts, not when it resumes");
@@ -92,7 +107,9 @@ export async function startClaudeSession(db: Db, deps: SessionDeps, user: string
     await sandbox.run(target, placement);
   } catch (err) {
     if (!(err instanceof SandboxGoneError)) throw err;
-    // The provider removed the recorded sandbox (its timeout passed). A resumed session's files and conversation were on it, so they are gone.
+    // The provider removed the recorded sandbox (its timeout passed). The record is cleared first, so a failure below does not leave it pointing at a sandbox that is gone.
+    clearMachineSandbox(db, user, name);
+    // A resumed session's files and conversation were on that sandbox, so they are gone.
     if (options.resume !== undefined) throw new ConflictError(`the sandbox of ${name} was removed, so this session's conversation is gone: start a new session`);
     target = await newSandbox(db, deps, sandbox, user, machine);
     await sandbox.run(target, placement);
@@ -100,7 +117,10 @@ export async function startClaudeSession(db: Db, deps: SessionDeps, user: string
 
   const plan = await planLaunch(db, { tools: deps.tools }, { user, machine: machine.id, model: chosen, config_dir: dir });
   const launch = launchCommand(harnessAdapters["claude-code"], plan, { mode: "interactive", harnessSession: { id: session, resume: options.resume !== undefined }, configDir: dir });
-  return { command: `cd ${sessionWorkdir(session)} && ${launch}`, sandboxId: target, notices: plan.notices, session };
+  // Claude runs in a tmux session on the sandbox, so it keeps running when the ssh connection drops. A reconnect runs this same
+  // command: `new-session -A` attaches to the running session instead of starting another (src/cli/claude-shell.ts).
+  const inner = `cd ${sessionWorkdir(session)} && ${launch}`;
+  return { command: `tmux new-session -A -s ${session} ${quote(inner)}`, sandboxId: target, provider: machine.provider, notices: plan.notices, session, attach: sandbox.attach ?? null };
 }
 
 /**

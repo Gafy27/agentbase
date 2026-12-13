@@ -45,6 +45,12 @@ export function instaboxDriver(cfg: Config, apiKey: string, base: string): Drive
       await box.commands.run(command, { onStdout: (chunk) => void (out += chunk) });
       return out;
     },
+    async sshCredentials(id, publicKey, ttlSeconds) {
+      // The ssh category: InstaBox has no pty API, so the CLI connects with these credentials (src/sandbox/attach.ts).
+      return (await attach(id, false).catch((err) => {
+        throw err instanceof InstaboxError && err.status === 404 ? new SandboxGoneError(`sandbox ${id} is gone`) : err;
+      })).sshCredentials(publicKey, { ttlSeconds });
+    },
     async suspend(id) {
       await (await attach(id, false)).pause();
     },

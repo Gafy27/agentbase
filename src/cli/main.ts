@@ -70,7 +70,7 @@ const MachineView = MachineRow.pick({ name: true, provider: true, cpu: true, mem
 /** What `sessions` shows: the session's id, its repo, and when it started. */
 const ClaudeSessionView = ClaudeSessionRow.pick({ id: true, repo: true, created_at: true });
 
-/** `machines create <name> --provider instabox [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`. */
+/** `machines create <name> --provider <e2b|daytona|instabox|freestyle> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`. */
 async function machinesCreate(args: string[]): Promise<void> {
   const spec = MachineFlags.parse({
     name: args[0], provider: flag(args, "--provider"), cpu: flag(args, "--cpu"), memory_gib: flag(args, "--memory-gib"),

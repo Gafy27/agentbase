@@ -7,15 +7,11 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test \"src/**/*.test.ts\"",
-    "bootstrap": "node --env-file-if-exists=.env src/storage/bootstrap.ts",
-    "serve": "node --env-file-if-exists=.env src/api/main.ts",
-    "proxy": "node --env-file-if-exists=.env src/proxy/main.ts",
-    "worker": "node --env-file-if-exists=.env src/worker/main.ts",
+    "start": "node --env-file-if-exists=.env src/serve/main.ts",
     "cli": "node --env-file-if-exists=.env src/cli/bin.ts",
+    "claude": "node --env-file-if-exists=.env src/cli/bin.ts claude",
     "build:cli": "rm -rf packages/cli/dist && tsc -p packages/cli/tsconfig.json",
-    "release-check": "node --env-file-if-exists=.env src/sandbox/release-check.ts",
-    "panes": "node --env-file-if-exists=.env src/cli/panes.ts",
-    "claude": "node --env-file-if-exists=.env src/cli/claude-shell.ts"
+    "release-check": "node --env-file-if-exists=.env src/sandbox/release-check.ts"
   },
   "dependencies": {
     "@daytonaio/sdk": "^0.234.1",
@@ -24,16 +20,17 @@
     "e2b": "^2.67.1",
     "freestyle": "^0.2.24",
     "ink": "^8.0.0",
-    "pg": "^8.23.1",
     "react": "^19.3.1",
-    "yaml": "^2.9.1",
+    "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.1",
     "@types/node": "^22.20.7",
-    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.3",
+    "@types/ws": "^8.18.2",
     "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=22.5"
   }
 }

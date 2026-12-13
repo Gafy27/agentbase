@@ -170,6 +170,14 @@ export function setMachineRunning(db: Db, user: string, name: string, providerSa
     [input.providerSandboxId, input.user, input.name]);
 }
 
+/**
+ * Forgets the provider sandbox a machine ran in, when the provider no longer has it. The machine stays live with no sandbox (state null, as a
+ * machine that was never started), so `machines list` shows what the provider really has.
+ */
+export function clearMachineSandbox(db: Db, user: string, name: string): void {
+  db.query(`UPDATE machines SET state = NULL, provider_sandbox_id = NULL WHERE user_id = ? AND name = ? AND ${LIVE}`, [user, name]);
+}
+
 // --- Sandbox provider connections (P8.1). The key is sealed by the caller; this file never sees it in clear. ---
 
 const timestampNow = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";

@@ -4,12 +4,15 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer as httpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { json } from "node:stream/consumers";
+import { WebSocketServer } from "ws";
 import { z } from "zod";
 import type { Config } from "../config.ts";
 import { parseCredentials } from "../claude/native.ts";
 import { scrub } from "../credentials/credentials.ts";
 import { seal } from "../credentials/vault.ts";
 import { checkKey, sandboxAdapters } from "../sandbox/index.ts";
+import type { Adapters } from "../ports.ts";
+import { SandboxGoneError } from "../ports.ts";
 import { ConnectionName, DEFAULT_CONNECTION, KeyedProvider, SandboxId, SandboxRecordSchema } from "../sandbox/record.ts";
 import { envOf } from "../gateway/config.ts";
 import { ConnectorRefused, UserHostStored, type Definition, type Device, type Env } from "../gateway/definition.ts";
@@ -21,6 +24,7 @@ import {
   listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, type Db,
 } from "../storage/store.ts";
 import { endClaudeSession, startClaudeSession, type SessionDeps } from "../session/interactive.ts";
+import { serveTerminal, sshAttach } from "../session/terminal.ts";
 import { RepoUrl } from "../session/workspace.ts";
 import { memoryBuildLock } from "../sandbox/provision.ts";
 
@@ -36,6 +40,7 @@ const ConnectionKey = z.strictObject({ key: z.string().min(1) });
 const ProviderQuery = z.strictObject({ name: ConnectionName.default(DEFAULT_CONNECTION) });
 const ClaudeSessionBody = z.strictObject({ name: SandboxId, model: z.string().min(1).optional(), repo: RepoUrl.optional(), resume: z.uuid().optional() });
 const ClaudeSessionEndBody = z.strictObject({ name: SandboxId, session: z.uuid() });
+const ClaudeSshBody = z.strictObject({ name: SandboxId, session: z.uuid(), publicKey: z.string().min(1) });
 /** What a device flow's choice names: one option of the poll's list, some of its items, and an access the device allows. */
 const FlowChoice = z.strictObject({ group: z.number().int(), items: z.array(z.number().int()).min(1), access: ConnectionAccess });
 /** Subscription lifetime: a stored login stays usable this long. Its access token expires sooner; the refresh token keeps it alive. */
@@ -55,6 +60,8 @@ class KeyRefusedError extends Error {}
 interface Ctx {
   db: Db; user: string; probe: Probe; env: Env; sendHttp: typeof fetch; resolve: Resolver; session: SessionDeps;
   flows: Map<string, Flow>; req: IncomingMessage; res: ServerResponse; url: URL; id: string; flow: string;
+  /** The start command of each session this process started (src/session/terminal.ts). */
+  commands: Map<string, string>; sshSeconds: number;
 }
 
 const body = <T extends z.ZodType>(c: Ctx, schema: T) => json(c.req).then((raw) => schema.parse(raw));
@@ -102,7 +109,14 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   // P18.2 D8: starts an interactive Claude Code session on a machine, and returns the command the CLI runs there.
   "POST /claude-session": async (c) => {
     const { name, ...options } = await body(c, ClaudeSessionBody);
-    return [201, await startClaudeSession(c.db, c.session, c.user, name, options)];
+    const start = await startClaudeSession(c.db, c.session, c.user, name, options);
+    c.commands.set(start.session, start.command);
+    return [201, start];
+  },
+  // The ssh attach category (src/session/terminal.ts): the CLI sends its own public key, and gets credentials for it.
+  "POST /claude-session/ssh": async (c) => {
+    const { name, session, publicKey } = await body(c, ClaudeSshBody);
+    return [201, await sshAttach(c.db, c.session, c.user, name, session, publicKey, c.sshSeconds, c.commands)];
   },
   // The session has ended: the login Claude Code may have refreshed in the sandbox is read back and stored.
   "POST /claude-session/end": async (c) => {
@@ -205,6 +219,7 @@ function statusOf(err: unknown): number {
   if (err instanceof NotFoundError) return 404;
   if (err instanceof ConflictError) return 409;
   if (err instanceof KeyRefusedError) return 422;
+  if (err instanceof SandboxGoneError) return 410;
   if (err instanceof AddressRefusedError) return 400;
   if (err instanceof ConnectorRefused) return err.status;
   return 500;
@@ -238,14 +253,16 @@ const tokenMatches = (given: string, token: string | undefined): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
-export function createServer(db: Db, { config, secret, probe = checkKey, fetch: sendHttp = fetch, resolve = systemResolver }:
-  { config: Config; secret: Buffer; probe?: Probe; fetch?: typeof fetch; resolve?: Resolver }): Server {
+export function createServer(db: Db, { config, secret, probe = checkKey, fetch: sendHttp = fetch, resolve = systemResolver, sandbox = sandboxAdapters(config) }:
+  { config: Config; secret: Buffer; probe?: Probe; fetch?: typeof fetch; resolve?: Resolver; sandbox?: Adapters["sandbox"] }): Server {
   const user = init(db);
   const session: SessionDeps = {
-    secret, tools: { env: config.connectors }, sandbox: sandboxAdapters(config), models: config.models, buildLock: memoryBuildLock(),
+    secret, tools: { env: config.connectors }, sandbox, models: config.models, buildLock: memoryBuildLock(),
   };
   const flows = new Map<string, Flow>();
-  return httpServer(async (req, res) => {
+  const commands = new Map<string, string>();
+  const terminals = new WebSocketServer({ noServer: true });
+  const server = httpServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       if (!tokenMatches(req.headers.authorization?.replace(/^Bearer /, "") ?? "", config.token)) return void res.writeHead(401).end();
@@ -255,6 +272,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, fetch: 
 
       const reply = await matched.handler({
         db, user, probe, env: config.connectors, sendHttp, resolve, session, flows, req, res, url, id: matched.id, flow: matched.flow,
+        commands, sshSeconds: config.timeouts.sshCertificateSeconds,
       });
       if (reply) send(res, ...reply);
     } catch (err) {
@@ -265,4 +283,14 @@ export function createServer(db: Db, { config, secret, probe = checkKey, fetch: 
         : { error: status === 500 ? "internal error" : (err as Error).message });
     }
   });
+  // The websocket terminal (src/session/terminal.ts). The token is checked before the upgrade, so a refused client gets a 401 and nothing else.
+  server.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname !== "/claude-session/terminal") return void socket.destroy();
+    if (!tokenMatches(req.headers.authorization?.replace(/^Bearer /, "") ?? "", config.token)) {
+      return void socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+    }
+    terminals.handleUpgrade(req, socket, head, (ws) => void serveTerminal(ws, db, session, user, Object.fromEntries(url.searchParams), commands));
+  });
+  return server;
 }

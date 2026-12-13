@@ -5,6 +5,8 @@ import type { Harness } from "./harness/spec.ts";
 import type { Provider, SandboxRecord } from "./sandbox/record.ts";
 import type { HarnessSpec, Launch } from "./harness/spec.ts";
 import type { BuildLock, BuildState } from "./sandbox/provision.ts";
+import type { OpenPty } from "./sandbox/pty.ts";
+import type { AttachKind, SshCredentials } from "./sandbox/attach.ts";
 
 /** The provider no longer has the sandbox. The session cannot continue (D5). */
 export class SandboxGoneError extends Error {}
@@ -34,6 +36,12 @@ export interface SandboxAdapter {
   /** Throws SandboxGoneError when the provider no longer has it. */
   resume(id: string): Promise<void>;
   destroy(id: string): Promise<void>;
+  /** How a terminal reaches the sandbox (src/sandbox/attach.ts). Absent for a provider in neither category: the attach path refuses it. */
+  readonly attach?: AttachKind;
+  /** A terminal in the sandbox with a tty (src/sandbox/pty.ts). The `pty` category. */
+  openPty?: OpenPty;
+  /** ssh credentials for the CLI's own public key, valid for `ttlSeconds`. The `ssh` category (InstaBox). */
+  sshCredentials?: (id: string, publicKey: string, ttlSeconds: number) => Promise<SshCredentials>;
 }
 
 export interface HarnessAdapter {

@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { Config } from "../config.ts";
 import type { SandboxRecord } from "./record.ts";
 import type { OpenPty } from "./pty.ts";
+import { attachKindOf, type SshCredentials } from "./attach.ts";
 import type { SandboxAdapter } from "../ports.ts";
 import { ensureImage, type ImageBuilder, type Recipe } from "./provision.ts";
 
@@ -19,8 +20,10 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
   list(): Promise<{ id: string; tags: Record<string, string> }[]>;
   /** Runs a shell command to completion and returns its stdout. Throws on a non-zero exit. */
   exec(id: string, command: string): Promise<string>;
-  /** A terminal in the sandbox, for the panes command. Optional: a provider without one has no panes. */
+  /** A terminal in the sandbox (the `pty` attach category). Optional: a provider without one is not in that category. */
   openPty?: OpenPty;
+  /** ssh credentials for a public key (the `ssh` attach category). Optional, as openPty is. */
+  sshCredentials?: (id: string, publicKey: string, ttlSeconds: number) => Promise<SshCredentials>;
 } &(ImageBuilder | { [K in keyof ImageBuilder]?: never }); // a provider with no Dockerfile build (E2B, Daytona) has neither member
 
 
@@ -97,5 +100,9 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
       await exec(id, `kill -- -${Pid.parse(pid)} 2>/dev/null; true`);
     },
     run: (id, command) => exec(id, command),
+    // Passed through unwrapped: a provider in neither attach category leaves them undefined, and the caller must say so rather than fall back.
+    attach: attachKindOf(raw),
+    ...(raw.openPty && { openPty: raw.openPty }),
+    ...(raw.sshCredentials && { sshCredentials: raw.sshCredentials }),
   };
 }

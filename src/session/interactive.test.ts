@@ -5,43 +5,14 @@ import { Config } from "../config.ts";
 import { seal } from "../credentials/vault.ts";
 import { memoryBuildLock } from "../sandbox/provision.ts";
 import type { SandboxRecord } from "../sandbox/record.ts";
-import { SandboxGoneError, type SandboxAdapter } from "../ports.ts";
 import { connectSubscription, ConflictError, createMachine, getMachine, NotFoundError, putConnection } from "../storage/store.ts";
 import { tempDb } from "../test-db.ts";
 import { startClaudeSession, type SessionDeps } from "./interactive.ts";
+import { fakeSandbox } from "./fake-sandbox.ts";
 
 const KEY = randomBytes(32);
 const SANDBOX: SandboxRecord = { provider: "instabox", cpu: 4, memory_gib: 8, timeout_minutes: 10, image: null, connection: null };
 const LOGIN = JSON.stringify({ claudeAiOauth: { accessToken: "a-token", refreshToken: "r-token", expiresAt: Date.now() + 3_600_000 } });
-
-/**
- * A sandbox adapter that records each call in order. Only the calls a session makes are implemented; the rest are not reached.
- * The build step is a no-op that records itself, so a test can see it ran before the create.
- */
-function fakeSandbox() {
-  const calls: string[] = [];
-  const commands: string[] = [];
-  const gone = new Set<string>();
-  let created = 0;
-  const adapter = {
-    imageTag: "agentbase-test",
-    async ensureImage() {
-      calls.push("ensureImage");
-    },
-    async create(spec: Pick<SandboxRecord, "cpu" | "memory_gib" | "image">, tag: string) {
-      created += 1;
-      calls.push(`create:${tag}:${spec.cpu}x${spec.memory_gib}`);
-      return `sbx-${created}`;
-    },
-    async run(id: string, command: string) {
-      calls.push(`run:${id}`);
-      if (gone.has(id)) throw new SandboxGoneError(`sandbox ${id} is gone`);
-      commands.push(command);
-      return "";
-    },
-  };
-  return { calls, commands, gone, adapter: adapter as unknown as SandboxAdapter, created: () => created };
-}
 
 /** One user with a live InstaBox machine named dev, a provider key and a Claude login. */
 function setup(t: { after: (fn: () => void) => void }) {
@@ -103,8 +74,8 @@ test("two sessions on one machine share the sandbox but get their own session id
 test("a session with a repo is resumed by its id: same conversation and working directory, and a repo cannot be named again (P21)", async (t) => {
   const { db, user, deps, fake } = setup(t);
   const first = await startClaudeSession(db, deps, user, "dev", { repo: "https://example.com/team/app.git" });
-  assert.match(first.command, /^cd /);
-  assert.match(first.command, /--session-id /);
+  assert.match(first.command, new RegExp(`^tmux new-session -A -s ${first.session} `));
+  assert.match(first.command, /cd .* && .*--session-id /);
   assert.ok(fake.commands.some((c) => c.includes("worktree add") && c.includes(first.session)), "a worktree of the repo for the session");
 
   const again = await startClaudeSession(db, deps, user, "dev", { resume: first.session });
