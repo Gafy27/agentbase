@@ -7,19 +7,20 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import { createPublicKey, generateKeyPairSync, randomBytes, randomUUID, verify } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { Config } from "../../config.ts";
 import { createGateway } from "../../gateway/core.ts";
 import { endSession } from "../../gateway/sessions.ts";
 import { listen, request } from "../../gateway/test-http.ts";
+import { placeFiles } from "../../session/launch.ts";
 import { createMachine, mintPlaceholder, saveToolConnection } from "../../storage/store.ts";
 import { tempDb } from "../../test-db.ts";
 import githubDefinition from "./definition.ts";
 import { githubHooks } from "./hooks.ts";
-import { GIT_HELPER_SOURCE, GH_WRAPPER_SOURCE, HELPER_DIR, TOKEN_PATH } from "./sandbox-files.ts";
+import { GIT_HELPER_SOURCE, GH_WRAPPER_SOURCE, HELPER_DIR, REFRESH_MS, TOKEN_PATH } from "./sandbox-files.ts";
 
 const SANDBOX = { provider: "e2b", cpu: 2, memory_gib: 4, timeout_minutes: 10, image: null, connection: null } as const;
 const SECRET = randomBytes(32);
@@ -199,12 +200,20 @@ async function world(t: TestContext) {
   writeFileSync(helper, GIT_HELPER_SOURCE);
   chmodSync(helper, 0o755);
   const hooks = githubHooks(cfg);
-  const sandboxEnv = (placeholder: string, session: string, access: "read" | "write") => {
+  // No test may reach a real gh (the machine has several on PATH, and they would call GitHub). A stand-in gh that refuses goes first, and the
+  // machine's own /tmp/agentbase/bin is kept off PATH. A test that needs gh puts its own first. The cache is in this test's home.
+  const noGh = mkdtempSync(join(tmpdir(), "agb-nogh-"));
+  writeFileSync(join(noGh, "gh"), "#!/bin/sh\necho 'gh is not used in this test' >&2\nexit 127\n");
+  chmodSync(join(noGh, "gh"), 0o755);
+  const PATH = [noGh, ...(process.env.PATH ?? "").split(":").filter((d) => d !== HELPER_DIR)].join(":");
+  const cache = join(home, "cache", "github-token.json");
+  // Each session is its own sandbox, so each has its own cache: a read session's token is never the write session's.
+  const sandboxEnv = (placeholder: string, session: string, access: "read" | "write", cachePath: string) => {
     const env = hooks.sandbox!({ address: gateway, placeholder, connection: {} as never, scope: bound(access), session }) as Record<string, string>;
     const host = `127.0.0.1:${Number(new URL(standin.gitUrl).port)}`;
     // The same settings the launch gives, plus the stand-in's host: its helper is found by git's URL section, the same way.
     return {
-      ...env, PATH: process.env.PATH!, HOME: home, GIT_CONFIG_NOSYSTEM: "1", AGENTBASE_GIT_HOST: host,
+      ...env, PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1", AGENTBASE_GIT_HOST: host, AGENTBASE_GITHUB_CACHE: cachePath,
       GIT_CONFIG_VALUE_1: helper, GIT_CONFIG_COUNT: "5",
       GIT_CONFIG_KEY_3: `credential.http://${host}.helper`, GIT_CONFIG_VALUE_3: helper,
       GIT_CONFIG_KEY_4: `credential.http://${host}.useHttpPath`, GIT_CONFIG_VALUE_4: "true",
@@ -213,8 +222,9 @@ async function world(t: TestContext) {
   const gitUrl = `${standin.gitUrl}/acme/web.git`;
   return {
     db, user, home, root, standin, gateway, server, stopGateway, readSession, writeSession, readPlaceholder, writePlaceholder,
-    readEnv: sandboxEnv(readPlaceholder, readSession, "read"), writeEnv: sandboxEnv(writePlaceholder, writeSession, "write"),
-    gitUrl, helper, helperDir,
+    readEnv: sandboxEnv(readPlaceholder, readSession, "read", join(home, "read-cache", "github-token.json")),
+    writeEnv: sandboxEnv(writePlaceholder, writeSession, "write", cache),
+    gitUrl, helper, helperDir, cache, hooks, PATH,
     host: `127.0.0.1:${gwPort}`,
   };
 }
@@ -318,23 +328,103 @@ test("real git: a read session cannot push; a write session pushes an agent bran
   assert.match(onMain.err, /main is protected|refused|403/);
 });
 
-test("real git, minute 89: a push a session makes at minute 89 succeeds with a token minted then, not the one from minute 0 (D6)", async (t) => {
+// The helper is its own process on the real clock, so the window is tested by moving the cache's expiry into it, not by mocking Date.
+const moveCacheExpiry = (cache: string, msFromNow: number) => {
+  const current = JSON.parse(readFileSync(cache, "utf8"));
+  writeFileSync(cache, JSON.stringify({ ...current, expires_at: new Date(Date.now() + msFromNow).toISOString() }));
+};
+const readCache = (cache: string) => JSON.parse(readFileSync(cache, "utf8")) as { token: string; expires_at: string; repositories: string[] };
+const seedWith = (w: Awaited<ReturnType<typeof world>>, env: Record<string, string>) => run("node", [w.helper, "seed"], env);
+
+test("real git: a push outside the refresh window uses the cached token and asks the gateway nothing; inside it, the helper mints and rewrites the cache (D6)", async (t) => {
   const w = await world(t);
-  const dest = join(w.root, "long");
-  const start = Date.now();
-  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const dest = join(w.root, "window");
+  assert.equal((await seedWith(w, w.writeEnv)).code, 0);
   assert.equal((await git(["clone", "-q", w.gitUrl, dest], w.writeEnv)).code, 0);
-  await git(["-C", dest, "checkout", "-q", "-b", "agentbase/long"], identity());
+  await git(["-C", dest, "checkout", "-q", "-b", "agentbase/window"], identity());
   writeFileSync(join(dest, "a"), "1\n");
   await git(["-C", dest, "add", "a"], identity());
   await git(["-C", dest, "commit", "-q", "-m", "one"], identity());
-  assert.equal((await git(["-C", dest, "push", "-q", "origin", "agentbase/long"], w.writeEnv)).code, 0);
-  t.mock.timers.setTime(start + 89 * 60_000);
+  const minted = w.standin.minted.length;
+  assert.equal((await git(["-C", dest, "push", "-q", "origin", "agentbase/window"], w.writeEnv)).code, 0);
+  assert.equal(w.standin.minted.length, minted, "a cached token with more than ten minutes left is used, and nothing is minted");
+  const before = readCache(w.cache).token;
+  moveCacheExpiry(w.cache, REFRESH_MS - 60_000);
   writeFileSync(join(dest, "a"), "2\n");
   await git(["-C", dest, "commit", "-q", "-am", "two"], identity());
-  const late = await git(["-C", dest, "push", "-q", "origin", "agentbase/long"], w.writeEnv);
-  assert.equal(late.code, 0, late.err);
-  assert.equal(w.standin.minted.length, 3, "clone, first push, and the push at minute 89 each minted a token");
+  assert.equal((await git(["-C", dest, "push", "-q", "origin", "agentbase/window"], w.writeEnv)).code, 0);
+  assert.equal(w.standin.minted.length, minted + 1, "inside the window, one token is minted");
+  const after = readCache(w.cache);
+  assert.notEqual(after.token, before, "the cache holds the new token");
+  assert.ok(Date.parse(after.expires_at) - Date.now() > 50 * 60_000, "and its new expiry");
+});
+
+test("the cached token keeps git working with the gateway down: clone and push a feature branch, with nothing minted (D6, gateway killed)", async (t) => {
+  const w = await world(t);
+  const dest = join(w.root, "offline");
+  assert.equal((await seedWith(w, w.writeEnv)).code, 0);
+  assert.equal((await git(["clone", "-q", w.gitUrl, dest], w.writeEnv)).code, 0);
+  await git(["-C", dest, "checkout", "-q", "-b", "agentbase/offline"], identity());
+  writeFileSync(join(dest, "a"), "1\n");
+  await git(["-C", dest, "add", "a"], identity());
+  await git(["-C", dest, "commit", "-q", "-m", "offline"], identity());
+  const minted = w.standin.minted.length;
+  w.stopGateway();
+  const pushed = await git(["-C", dest, "push", "-q", "origin", "agentbase/offline"], w.writeEnv);
+  assert.equal(pushed.code, 0, pushed.err);
+  assert.equal(w.standin.minted.length, minted, "no token was asked for while the gateway was down");
+});
+
+test("a failed seed leaves no cache, and with the gateway down git fails closed rather than using anything left behind", async (t) => {
+  const w = await world(t);
+  // A cache left by an earlier launch on the same image, with time to spare: the launch must remove it before anything reads it.
+  mkdirSync(dirname(w.cache), { recursive: true });
+  writeFileSync(w.cache, JSON.stringify({ token: "ghs_PREVIOUS", expires_at: new Date(Date.now() + HOUR_MS).toISOString(), repositories: ["acme/web"] }));
+  w.stopGateway();
+  const seeded = await seedWith(w, w.writeEnv);
+  assert.equal(seeded.code, 0, "a failed seed does not fail the launch");
+  assert.match(seeded.err, /no token seeded/);
+  assert.equal(existsSync(w.cache), false, "the old cache is gone");
+  const dest = join(w.root, "closed");
+  const clone = await git(["clone", "-q", w.gitUrl, dest], w.writeEnv);
+  assert.notEqual(clone.code, 0, "no credentials, and the gateway is down: git refuses");
+});
+
+test("two sessions get different tokens, each in its own cache, with their own expiries (D6)", async (t) => {
+  const w = await world(t);
+  const readCachePath = join(w.home, "read-cache.json"), writeCachePath = join(w.home, "write-cache.json");
+  assert.equal((await run("node", [w.helper, "seed"], { ...w.readEnv, AGENTBASE_GITHUB_CACHE: readCachePath })).code, 0);
+  assert.equal((await run("node", [w.helper, "seed"], { ...w.writeEnv, AGENTBASE_GITHUB_CACHE: writeCachePath })).code, 0);
+  const a = readCache(readCachePath), b = readCache(writeCachePath);
+  assert.notEqual(a.token, b.token);
+  assert.equal(w.standin.minted.length, 2);
+  const [first, second] = w.standin.minted;
+  assert.notEqual(first!.expires, second!.expires, "each token has its own expiry");
+});
+
+test("warm pool: a reused image gets the helpers and a new cache on every launch; nothing the image held survives into the next session", async (t) => {
+  const w = await world(t);
+  // The image as a previous session left it: an old helper, and a cache holding another session's token.
+  const tmp = mkdtempSync(join(tmpdir(), "agb-warm-"));
+  const rebase = (text: string) => text.replaceAll("/tmp/agentbase", tmp);
+  mkdirSync(join(tmp, "bin"), { recursive: true });
+  mkdirSync(join(tmp, "cache"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(tmp, "bin", "git-credential-agentbase"), "#!/bin/sh\necho old helper\n");
+  writeFileSync(join(tmp, "cache", "github-token.json"), JSON.stringify({ token: "ghs_PREVIOUS", expires_at: new Date(Date.now() + HOUR_MS).toISOString(), repositories: ["acme/web"] }));
+  // The launch's own steps, with the image's paths: the files it places, then the setup it runs (both from the GitHub hooks).
+  const given = { address: w.gateway, placeholder: w.writePlaceholder, connection: {} as never, scope: {}, session: w.writeSession };
+  const files = w.hooks.sandboxFiles!(given).files.map((f) => ({ ...f, path: rebase(f.path), content: rebase(f.content) }));
+  const setup = w.hooks.sandboxSetup!(given).map(rebase);
+  const env = { ...w.writeEnv, PATH: `${join(tmp, "bin")}:${w.PATH}` };
+  delete (env as Record<string, string | undefined>).AGENTBASE_GITHUB_CACHE; // the image's own path, as the launch leaves it
+  assert.equal((await run("sh", ["-c", placeFiles(files)], env)).code, 0);
+  assert.equal(readFileSync(join(tmp, "bin", "git-credential-agentbase"), "utf8"), rebase(GIT_HELPER_SOURCE), "the helper is rewritten, not kept");
+  assert.equal(statSync(join(tmp, "bin", "git-credential-agentbase")).mode & 0o777, 0o755);
+  assert.equal((await run("sh", ["-c", setup.join("; ")], env)).code, 0);
+  const cache = JSON.parse(readFileSync(join(tmp, "cache", "github-token.json"), "utf8")) as { token: string };
+  assert.match(cache.token, /^ghs_/);
+  assert.notEqual(cache.token, "ghs_PREVIOUS", "the previous session's token is gone");
+  assert.equal(statSync(join(tmp, "cache", "github-token.json")).mode & 0o777, 0o600);
 });
 
 test("real git: with the gateway stopped, git fails closed; it does not fall back to anonymous access (D7, fail-closed)", async (t) => {
@@ -355,15 +445,21 @@ test("real git: after a session ends, its helper gets no token and git fails", a
   assert.notEqual(after.code, 0);
 });
 
-test("after git operations the box holds no GitHub token: no token in its environment, and no credential file under its home (D7, L1)", async (t) => {
+const filesUnder = (dir: string): string[] => readdirSync(dir, { withFileTypes: true })
+  .flatMap((entry) => (entry.isDirectory() ? filesUnder(join(dir, entry.name)) : [join(dir, entry.name)]));
+
+test("the box holds at most one GitHub token, the seeded cache: none in its environment, no credential file, and that file is owner-only and expires within the hour (D7, L1)", async (t) => {
   const w = await world(t);
+  assert.equal((await seedWith(w, w.writeEnv)).code, 0);
   assert.equal((await git(["clone", "-q", w.gitUrl, join(w.root, "held")], w.writeEnv)).code, 0);
   const values = Object.values(w.writeEnv);
   assert.ok(values.every((v) => !v.includes("ghs_")), "no GitHub token in the environment");
-  assert.equal((w.writeEnv as Record<string, string>).AGENTBASE_GITHUB_PLACEHOLDER?.startsWith("agb_"), true, "the only credential is the session's placeholder, which the gateway checks");
+  assert.equal((w.writeEnv as Record<string, string>).AGENTBASE_GITHUB_PLACEHOLDER?.startsWith("agb_"), true, "the only credential in the environment is the session's placeholder");
   assert.equal(existsSync(join(w.home, ".git-credentials")), false);
-  const everything = readdirSync(w.home).map((name) => readFileSync(join(w.home, name), "utf8")).join("\n");
-  assert.equal(everything.includes("ghs_"), false, "no token was written to the home directory");
+  const holding = filesUnder(w.home).filter((file) => readFileSync(file, "utf8").includes("ghs_"));
+  assert.deepEqual(holding, [w.cache], "the one file holding a token is the cache");
+  assert.equal(statSync(w.cache).mode & 0o777, 0o600, "owner-only");
+  assert.ok(Date.parse(readCache(w.cache).expires_at) - Date.now() <= 60 * 60_000, "it expires within the hour");
 });
 
 test("the helper's store and erase do nothing, so a credential git hands them is never kept (D7)", async (t) => {
@@ -392,18 +488,22 @@ const fetchStandIn = (base: string, path: string, authorization: string) =>
     req.on("error", reject);
   });
 
-test("gh gets its token for one run, in GH_TOKEN only, and nothing is kept (D7, third bullet)", async (t) => {
+test("gh: the session's seed logs gh in with the token on stdin; gh itself runs with no GH_TOKEN (D7, third bullet)", async (t) => {
   const w = await world(t);
   // The wrapper lives in the helper directory, as the launch writes it, and skips that directory when it looks for the real gh.
   const bin = w.helperDir;
   writeFileSync(join(bin, "gh"), GH_WRAPPER_SOURCE.replaceAll(HELPER_DIR, bin));
   chmodSync(join(bin, "gh"), 0o755);
-  // A stand-in for the real gh: it prints the token it was given, so the test can see GH_TOKEN for its run only.
+  // A stand-in for the real gh: a login writes its stdin to a file; any other run prints GH_TOKEN, so the test can see it unset.
   const real = mkdtempSync(join(tmpdir(), "agb-real-"));
-  writeFileSync(join(real, "gh"), "#!/bin/sh\necho \"$GH_TOKEN\"\n");
+  const login = join(real, "login");
+  writeFileSync(join(real, "gh"), `#!/bin/sh\nif [ "$1" = auth ]; then cat > "${login}"; exit 0; fi\necho "GH_TOKEN=\${GH_TOKEN-unset}"\n`);
   chmodSync(join(real, "gh"), 0o755);
-  const gh = await run(join(bin, "gh"), ["api", "x"], { ...w.writeEnv, PATH: `${bin}:${real}:${process.env.PATH}` });
+  const env = { ...w.writeEnv, PATH: `${bin}:${real}:${w.PATH}` };
+  assert.equal((await seedWith(w, env)).code, 0);
+  assert.equal(readFileSync(login, "utf8"), readCache(w.cache).token, "gh was logged in with the seeded token, on stdin");
+  const gh = await run(join(bin, "gh"), ["api", "x"], env);
   assert.equal(gh.code, 0, gh.err);
-  assert.match(gh.out.trim(), /^ghs_/);
+  assert.equal(gh.out.trim(), "GH_TOKEN=unset", "gh gets no GH_TOKEN; its own login holds the token");
   assert.equal((w.writeEnv as Record<string, string | undefined>).GH_TOKEN, undefined, "the caller's environment never gets it");
 });

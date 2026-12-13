@@ -15,7 +15,7 @@ import type { MachineRow } from "../storage/entities.ts";
 import { addClaudeSession, clearMachineSandbox, connectionKey, ConflictError, getClaudeSession, getMachine, setMachineRunning, type Db } from "../storage/store.ts";
 import { SandboxGoneError, type Adapters, type SandboxAdapter } from "../ports.ts";
 import { AttachKind } from "../sandbox/attach.ts";
-import { launchCommand, placeFiles, planLaunch, type LaunchConfig } from "./launch.ts";
+import { launchCommand, placeFiles, planLaunch, setupCommand, type LaunchConfig } from "./launch.ts";
 import { endSession } from "../gateway/sessions.ts";
 
 export interface SessionDeps {
@@ -104,7 +104,8 @@ export async function startClaudeSession(db: Db, deps: SessionDeps, user: string
   const dir = sessionDir(session);
   // The plan comes first: its helper files go into the sandbox with the workspace and the login.
   const plan = await planLaunch(db, { tools: deps.tools }, { user, machine: machine.id, session, model: chosen, config_dir: dir });
-  const placement = [workspaceCommand(session, repo), placeLogin(login, dir), placeFiles(plan.files)].filter(Boolean).join(" && ");
+  // The files come before the setup, which seeds the GitHub token with the helpers it runs; the setup comes before the harness starts.
+  const placement = [workspaceCommand(session, repo), placeLogin(login, dir), placeFiles(plan.files), setupCommand(plan)].filter(Boolean).join(" && ");
   let target = sandboxId;
   try {
     await sandbox.run(target, placement);

@@ -8,7 +8,7 @@ import { onSessionEnd } from "../../gateway/sessions.ts";
 import type { Caller } from "../../storage/entities.ts";
 import { GitHubRefused, mintToken, revokeToken, RepositoryRef, Scope } from "./app.ts";
 import { deviceFlow } from "./device.ts";
-import { GH_WRAPPER, GH_WRAPPER_SOURCE, GIT_HELPER, GIT_HELPER_SOURCE, HELPER_DIR } from "./sandbox-files.ts";
+import { CACHE_FILE, GH_WRAPPER, GH_WRAPPER_SOURCE, GIT_HELPER, GIT_HELPER_SOURCE, HELPER_DIR } from "./sandbox-files.ts";
 
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 /** The repositories GitHub is wired for. A turn takes the connection's own access (P17.1 D2), so no access is asked for. */
@@ -98,6 +98,9 @@ export function githubHooks(env: Env): Hooks {
       ],
       path: [HELPER_DIR],
     }),
+
+    /** Session start: the old cache is removed, then one session-wide token is seeded and gh is logged in with it. A failed seed is not fatal: git and gh then fail closed on their own. */
+    sandboxSetup: () => [`rm -f ${CACHE_FILE}`, `${GIT_HELPER} seed || true`],
 
     // The API runs the device flow with the App's public identity only; it never holds the private key (D7).
     device: env.AGENTBASE_GITHUB_CLIENT_ID ? deviceFlow({

@@ -99,6 +99,8 @@ export interface Hooks {
   sandbox?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string }): Record<string, string>;
   /** Files a sandbox needs for its tools, and the directories to put first on its PATH (a connector's helpers, such as a credential helper). */
   sandboxFiles?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string }): { files: SandboxFile[]; path: string[] };
+  /** Commands run in the sandbox after its files are placed and before the harness starts, with the sandbox's environment (session start, such as a token seed). */
+  sandboxSetup?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string }): string[];
   /** The servers a harness is told about for one planned connection: the gateway address and the placeholder, never the upstream (P15.1 D6). */
   servers?(input: { address: string; placeholder: string; connection: ToolConnection }): ToolServer[];
   device?: Device;

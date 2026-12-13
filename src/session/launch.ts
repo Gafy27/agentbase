@@ -33,6 +33,8 @@ export interface LaunchPlan {
   /** Files the sandbox needs before the harness runs (the GitHub helpers), and the directories to put first on its PATH. */
   files: SandboxFile[];
   path: string[];
+  /** Commands run after the files are placed and before the harness, in the sandbox's environment (see the connector hook sandboxSetup). */
+  setup: string[];
   /** What was wired and what was skipped, for the CLI to show. */
   notices: string[];
 }
@@ -78,6 +80,7 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
   const env: Record<string, string> = {};
   const files: SandboxFile[] = [];
   const path: string[] = [];
+  const setup: string[] = [];
   const servers: ToolServer[] = [];
   for (const tool of planned) {
     const placeholder = mintPlaceholder(db, input.user, input.machine, tool.name, tool.connection.id, tool.scope, input.session);
@@ -88,6 +91,7 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
       files.push(...extra.files);
       path.push(...extra.path);
     }
+    setup.push(...(tool.hooks.sandboxSetup?.(given) ?? []));
     servers.push(...(tool.hooks.servers?.({ address: tool.address, placeholder, connection: tool.connection }) ?? []));
   }
   const base: HarnessSpec = {
@@ -102,16 +106,24 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
     mcp_servers: servers,
     permissions: { ...base.permissions, allow: [...base.permissions.allow, ...servers.map((s) => ({ tool: `mcp__${s.name}`, match: null }))] },
   };
-  return { env, spec, files, path, notices };
+  return { env, spec, files, path, setup, notices };
 }
 
-/** The command a sandbox runs: the plan's environment, then the adapter's command for the launch. */
-export const launchCommand = (adapter: HarnessAdapter, plan: LaunchPlan, launch: Launch): string => {
+/** The environment a plan's commands run with: the plan's variables, and its PATH directories first. */
+const envPrefix = (plan: LaunchPlan): string[] => {
   const env = Object.entries(plan.env).map(([name, value]) => `${name}=${quote(value)}`);
   // The directories a connector puts first on PATH are expanded by the shell that runs the command, so the existing PATH is kept.
   if (plan.path.length > 0) env.push(`PATH=${plan.path.map((dir) => quote(dir)).join(":")}:"$PATH"`);
-  return [env.join(" "), adapter.command(plan.spec, launch)].filter(Boolean).join(" ");
+  return env;
 };
+
+/** The command a sandbox runs: the plan's environment, then the adapter's command for the launch. */
+export const launchCommand = (adapter: HarnessAdapter, plan: LaunchPlan, launch: Launch): string =>
+  [envPrefix(plan).join(" "), adapter.command(plan.spec, launch)].filter(Boolean).join(" ");
+
+/** The setup commands, run with the plan's environment in one shell. Empty when the plan has none. */
+export const setupCommand = (plan: LaunchPlan): string =>
+  plan.setup.length === 0 ? "" : [envPrefix(plan).join(" "), "sh -c", quote(plan.setup.join("; "))].filter(Boolean).join(" ");
 
 /** The command that writes a plan's files into the sandbox, each with its mode. Content goes as base64, so no quoting can break it. */
 export const placeFiles = (files: SandboxFile[]): string => files.map((file) => {
