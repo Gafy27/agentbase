@@ -51,6 +51,25 @@ export interface BuildLock {
   release(image: string): Promise<void>;
 }
 
+/**
+ * A build lock for one process: the service runs in one process, so its connections' builds share this map. A claim older than
+ * staleMs is taken over, the same as a build that outlived its holder.
+ */
+export function memoryBuildLock(now: () => number = Date.now): BuildLock {
+  const since = new Map<string, number>();
+  return {
+    async claim(image, staleMs) {
+      const started = since.get(image);
+      if (started !== undefined && now() - started < staleMs) return false;
+      since.set(image, now());
+      return true;
+    },
+    async release(image) {
+      since.delete(image);
+    },
+  };
+}
+
 export interface ProvisionOptions {
   lock: BuildLock;
   /** A build that has run this long is dead: its holder stops waiting for it, and another worker may start one. */

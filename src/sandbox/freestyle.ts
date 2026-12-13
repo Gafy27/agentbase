@@ -5,8 +5,9 @@
 // size than the snapshot's is refused.
 
 import { Freestyle, FreestyleApiError, type FirewallSpec, type VmData } from "freestyle";
-import { SandboxGoneError } from "../worker/ports.ts";
-import { imageName, TAG, type Config, type Driver } from "./adapter.ts";
+import { SandboxGoneError } from "../ports.ts";
+import type { Config } from "../config.ts";
+import { imageName, TAG, type Driver } from "./adapter.ts";
 import { runSteps } from "./provision.ts";
 
 /** Freestyle refuses a VM without a firewall: this one lets it reach the public internet and nothing else. */
@@ -38,10 +39,10 @@ export function freestyleDriver(cfg: Config, apiKey: string, base: string): Driv
     hasImage,
     async buildImage(name, steps, log) {
       // ttlSeconds deletes a builder whose worker died, so it is not left running for good.
-      const { vm, vmId } = await freestyle.vms.create({ firewall: FIREWALL, ttlSeconds: cfg.AGENTBASE_IMAGE_BUILD_MINUTES * 60 });
+      const { vm, vmId } = await freestyle.vms.create({ firewall: FIREWALL, ttlSeconds: cfg.timeouts.imageBuildMinutes * 60 });
       try {
         await runSteps(async (command) => {
-          const { stderr, statusCode } = await vm.exec({ command, linuxUser: BUILD_USER, timeoutMs: cfg.AGENTBASE_IMAGE_STEP_MINUTES * 60_000 });
+          const { stderr, statusCode } = await vm.exec({ command, linuxUser: BUILD_USER, timeoutMs: cfg.timeouts.imageStepMinutes * 60_000 });
           if (statusCode !== 0) throw new Error(`exit ${statusCode}: ${stderr ?? ""}`);
         }, steps, log);
         if (await hasImage(name)) return;

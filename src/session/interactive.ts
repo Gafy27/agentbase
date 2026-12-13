@@ -1,66 +1,119 @@
-// An interactive Claude Code session on a named InstaBox sandbox (P18.2). The server checks, makes the session and its message, and plans
-// the launch. The CLI runs the returned command and renews the lease until it ends. A session's placeholders work only while its lease does.
+// An interactive Claude Code session on one of the user's machines (P18.2, D8). The server places the user's login in the machine's
+// sandbox through the provider adapter, then returns the command the CLI runs there. The login is never in the response, so the CLI never holds it.
 
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { payerFor } from "../credentials/credentials.ts";
+import { keepRefreshedLogin, loginFor, placeLogin } from "../claude/login.ts";
+import { sessionDir, sessionWorkdir } from "../claude/native.ts";
+import { workspaceCommand } from "./workspace.ts";
 import { harnessAdapters } from "../harness/index.ts";
-import { PROXIED } from "../harness/proxied.ts";
-import { ClaudeSessionStart } from "../storage/entities.ts";
-import { audit, ConflictError, createInteractiveSession, ForbiddenError, many, NotFoundError, one, payers, type Db } from "../storage/store.ts";
-import { endTurn, renewLease } from "../worker/queue.ts";
-import { launchCommand, noPayerReason, planLaunch, type LaunchConfig } from "./launch.ts";
-import { resolveModel } from "./resolve.ts";
+import { open } from "../credentials/vault.ts";
+import { DEFAULT_CONNECTION, type KeyedProvider } from "../sandbox/record.ts";
+import type { BuildLock } from "../sandbox/provision.ts";
+import type { MachineRow } from "../storage/entities.ts";
+import { addClaudeSession, connectionKey, ConflictError, getClaudeSession, getMachine, setMachineRunning, type Db } from "../storage/store.ts";
+import { SandboxGoneError, type Adapters, type SandboxAdapter } from "../ports.ts";
+import { launchCommand, planLaunch, type LaunchConfig } from "./launch.ts";
 
-export type InteractiveConfig = LaunchConfig & { leaseMs: number };
+export interface SessionDeps {
+  /** The key that seals the user's secrets (VaultKey). */
+  secret: Buffer;
+  tools: LaunchConfig["tools"];
+  /** The provider adapters, built from a key opened for one call. */
+  sandbox: Adapters["sandbox"];
+  /** The models this service runs. The first is the default. */
+  models: readonly string[];
+  /** Serialises the base-image build between sessions that start at once (src/sandbox/provision.ts). */
+  buildLock: BuildLock;
+}
 
-const Machine = z.object({ id: z.uuid(), provider: z.string(), state: z.string().nullable(), provider_sandbox_id: z.string().nullable() });
+/** What a session is started with: its model, the repo a new session works in, or the id of the session to resume. */
+export interface StartOptions {
+  model?: string;
+  repo?: string;
+  resume?: string;
+}
+
+export const SessionStart = z.object({ command: z.string(), sandboxId: z.string(), notices: z.array(z.string()), session: z.string() });
+export type SessionStart = z.infer<typeof SessionStart>;
 
 /**
- * P18.2 D1: starts a session on a named sandbox. Each refusal is checked before any row exists. The sandbox must be running, because
- * the server has no provider key to start it; a message to its session starts it.
+ * A new sandbox for a machine: the base image is built first when the connection has none (the adapter does nothing for a spec with its
+ * own image), then the sandbox is created and recorded as the machine's running sandbox.
  */
-export async function startClaudeSession(db: Db, cfg: InteractiveConfig, org: string, user: string, name: string, requested?: string): Promise<ClaudeSessionStart> {
-  const [machine] = await many(db, Machine,
-    "SELECT id, provider, state, provider_sandbox_id FROM machines WHERE org_id = $1 AND name = $2 AND state IS DISTINCT FROM 'destroyed'", [org, name]);
-  if (!machine) throw new NotFoundError(`no sandbox named ${name}: agentbase sandbox apply <file> first`);
+async function newSandbox(db: Db, deps: SessionDeps, sandbox: SandboxAdapter, user: string, machine: MachineRow): Promise<string> {
+  await sandbox.ensureImage?.({ image: machine.image }, deps.buildLock, () => undefined);
+  const id = await sandbox.create({ cpu: machine.cpu, memory_gib: machine.memory_gib, image: machine.image }, machine.id);
+  setMachineRunning(db, user, machine.name, id);
+  return id;
+}
+
+/** The sandbox a machine runs in: its recorded one when it is running, else a new one (newSandbox). */
+async function runningSandbox(db: Db, deps: SessionDeps, sandbox: SandboxAdapter, user: string, machine: MachineRow): Promise<string> {
+  if (machine.state === "running" && machine.provider_sandbox_id !== null) return machine.provider_sandbox_id;
+  return newSandbox(db, deps, sandbox, user, machine);
+}
+
+/**
+ * Starts a session on the named machine. The machine must be an InstaBox machine (the interactive shell is InstaBox only). A machine that is
+ * not running is started here (runningSandbox). A new session gets its own conversation, login directory and working directory (a git
+ * worktree of `repo` when one is named). A resumed session (`resume`, its id) gets its working directory and conversation back.
+ */
+export async function startClaudeSession(db: Db, deps: SessionDeps, user: string, name: string, options: StartOptions = {}): Promise<SessionStart> {
+  const machine = getMachine(db, user, name);
   if (machine.provider !== "instabox") throw new ConflictError("the interactive shell is InstaBox only");
-  if (machine.state !== "running" || !machine.provider_sandbox_id) {
-    throw new ConflictError(`sandbox ${name} is ${machine.state ?? "not started"}: send a message to a session on it first`);
+  const chosen = options.model ?? deps.models[0];
+  if (chosen === undefined || !deps.models.includes(chosen)) throw new ConflictError(`${options.model ?? "no model"} is not a model this service runs`);
+  if (options.resume !== undefined && options.repo !== undefined) throw new ConflictError("a repo is set when a session starts, not when it resumes");
+  const login = loginFor(db, deps.secret, user);
+  if (!login) throw new ConflictError("no Claude login: connect your subscription first");
+
+  const provider = machine.provider as KeyedProvider;
+  const sealed = connectionKey(db, user, provider, machine.connection ?? DEFAULT_CONNECTION);
+  if (!sealed) throw new ConflictError(`no ${provider} connection for sandbox ${name}`);
+  const sandbox = deps.sandbox(provider, open(deps.secret, sealed));
+  const sandboxId = await runningSandbox(db, deps, sandbox, user, machine);
+
+  let session: string;
+  let repo: string | null;
+  if (options.resume !== undefined) {
+    const old = getClaudeSession(db, user, machine.id, options.resume);
+    session = old.id;
+    repo = old.repo;
+  } else {
+    session = randomUUID();
+    repo = options.repo ?? null;
+    addClaudeSession(db, user, machine.id, session, repo);
   }
-  const proxied = PROXIED["claude-code"];
-  if (!proxied) throw new ConflictError("claude-code has no model credential");
-  if (!payerFor(await payers(db, org, user, proxied.provider))) throw new ForbiddenError(noPayerReason(proxied.provider));
-  const model = await resolveModel(db, requested);
-  if (model.harness !== "claude-code") throw new ConflictError(`${model.id} does not run Claude Code`);
+  const dir = sessionDir(session);
+  const placement = `${workspaceCommand(session, repo)} && ${placeLogin(login, dir)}`;
+  let target = sandboxId;
+  try {
+    await sandbox.run(target, placement);
+  } catch (err) {
+    if (!(err instanceof SandboxGoneError)) throw err;
+    // The provider removed the recorded sandbox (its timeout passed). A resumed session's files and conversation were on it, so they are gone.
+    if (options.resume !== undefined) throw new ConflictError(`the sandbox of ${name} was removed, so this session's conversation is gone: start a new session`);
+    target = await newSandbox(db, deps, sandbox, user, machine);
+    await sandbox.run(target, placement);
+  }
 
-  // D6: a new session has no conversation yet, so its id is minted here and stored with it, and the launch starts it under that id.
-  const harnessSession = randomUUID();
-  const { session_id: session, message_id: message } = await createInteractiveSession(db, org,
-    { user, model: model.id, machine: machine.id, harnessSession, leaseMs: cfg.leaseMs });
-  // The named sandbox is shared (P5.1 D1), so the launch takes org connections only (P14.1 D5), as a turn on it does.
-  const plan = await planLaunch(db, cfg, {
-    org, session, message, user, harness: "claude-code", model: model.id, bot: null, shared: true, text: null, brief: null, harness_session_id: harnessSession,
-  });
-  if (plan.audit.connections.length) await audit(db, org, user, "session.connections", session, plan.audit);
-  const command = launchCommand(harnessAdapters["claude-code"], plan, { mode: "interactive", harnessSession: { id: harnessSession, resume: false } });
-  return ClaudeSessionStart.parse({
-    sessionId: session, messageId: message, command, leaseSeconds: cfg.leaseMs / 1000, notices: plan.notices, sandboxId: machine.provider_sandbox_id,
-  });
+  const plan = await planLaunch(db, { tools: deps.tools }, { user, machine: machine.id, model: chosen, config_dir: dir });
+  const launch = launchCommand(harnessAdapters["claude-code"], plan, { mode: "interactive", harnessSession: { id: session, resume: options.resume !== undefined }, configDir: dir });
+  return { command: `cd ${sessionWorkdir(session)} && ${launch}`, sandboxId: target, notices: plan.notices, session };
 }
 
-/** D4: the person's own interactive message. Another person's, a turn's or an unknown one is not found. */
-const ownedMessage = (db: Db, id: string, user: string) =>
-  one(db, z.object({ id: z.uuid() }), "SELECT id FROM messages WHERE id = $1 AND kind = 'interactive' AND user_id = $2", [id, user]);
-
-/** D4: extends the lease. A session that has ended cannot renew it, so the CLI learns to stop. */
-export async function renewClaudeSession(db: Db, cfg: InteractiveConfig, id: string, user: string): Promise<void> {
-  await ownedMessage(db, id, user);
-  if ((await renewLease(db, id, user, cfg.leaseMs)) === null) throw new ConflictError("this session has ended: start it again");
-}
-
-/** D4: ends the session. Ending it again changes nothing, so a retried end is safe. */
-export async function endClaudeSession(db: Db, id: string, user: string): Promise<void> {
-  await ownedMessage(db, id, user);
-  await endTurn(db, id, user, { message: "done", session: "idle" });
+/**
+ * Reads the login back when the session ends, so a token Claude Code refreshed in the sandbox is the one stored (src/claude/login.ts).
+ * A read-back that fails keeps the stored login as it was; the session has already ended, so this returns false rather than throwing.
+ */
+export async function endClaudeSession(db: Db, deps: SessionDeps, user: string, name: string, session: string): Promise<boolean> {
+  const machine = getMachine(db, user, name);
+  const login = loginFor(db, deps.secret, user);
+  const provider = machine.provider as KeyedProvider;
+  const sealed = connectionKey(db, user, provider, machine.connection ?? DEFAULT_CONNECTION);
+  if (!login || !sealed || machine.provider_sandbox_id === null) return false;
+  const sandbox = deps.sandbox(provider, open(deps.secret, sealed));
+  const id = machine.provider_sandbox_id;
+  return keepRefreshedLogin(db, deps.secret, login, user, sessionDir(session), (command) => sandbox.run(id, command)).catch(() => false);
 }

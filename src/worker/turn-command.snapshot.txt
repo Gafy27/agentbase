@@ -1,5 +1,0 @@
-ANTHROPIC_BASE_URL='https://models.test' CLAUDE_CODE_OAUTH_TOKEN='<placeholder 1>' CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1' FIRECRAWL_API_KEY='<placeholder 2>' FIRECRAWL_API_URL='https://agentbase-firecrawl.test' CLAUDE_CONFIG_DIR="$HOME/.agentbase/claude-code" claude -p --output-format stream-json --verbose --include-partial-messages --model 'claude-sonnet-5-5' --permission-mode acceptEdits --append-system-prompt 'Memory: notes saved for this person and by this bot. Save with memory_update; look back with memory_search and session_search.
-About the person:
-(none)
-Saved by this bot:
-(none)' --mcp-config '{"mcpServers":{"docs-<id>":{"type":"http","url":"https://agentbase-mcp.test/mcp/<uuid>","headers":{"Authorization":"Bearer <placeholder 3>"}},"memory":{"type":"http","url":"https://agentbase-memory.test/mcp","headers":{"Authorization":"Bearer <placeholder 4>"}}}}' --settings '{"permissions":{"allow":["Read","Grep","Glob","Bash","mcp__docs-<id>","mcp__memory"],"deny":[]}}' --resume 's-1' -- 'BRIEF. hello'

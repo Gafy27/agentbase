@@ -2,9 +2,9 @@
 // memory, for the caller that needs it. Nothing here prints one (C3): `status` returns names, kinds and times.
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { configPath } from "../cli/config.ts";
 import { Credential } from "./proxy.ts";
 
 /** D1: the providers a sandbox can be paired with. */
@@ -51,7 +51,8 @@ export interface Ask {
 }
 
 /** The store's path, beside the CLI's config file: `~/.config/agentbase/store.json` (C2). */
-export const storePath = () => join(dirname(configPath()), "store.json");
+/** The store sits beside the CLI's settings, as it always has: under XDG_CONFIG_HOME, or ~/.config (P19.4). */
+export const storePath = () => join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "agentbase", "store.json");
 
 /** One key per slot: one model credential, one per provider, one per machine name. A new item replaces the old one. */
 const slot = (item: Item) => (item.type === "model" ? "model" : item.type === "machine" ? `machine:${item.name}` : `provider:${item.name}`);

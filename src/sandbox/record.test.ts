@@ -28,12 +28,6 @@ test("ranges and timeouts are checked per provider (P1.1 D7)", () => {
   assert.match(issues({ provider: "freestyle", cpu: 33, memory_gib: 64 }).join(), /Too big/);
 });
 
-test("a device is a computer the person has: it takes no size or image (P16.1 D1)", () => {
-  assert.deepEqual(SandboxRecordSchema.parse({ provider: "device" }).provider, "device");
-  assert.match(issues({ provider: "device", cpu: 2 }).join(), /Unrecognized key/);
-  assert.match(issues({ provider: "device", image: "x" }).join(), /own image/);
-});
-
 test("names and images have their shapes, and an unknown provider is refused (P5.1 D1, P8.1 D7)", () => {
   assert.match(issues({ provider: "e2b", connection: "Bad Name" }).join(), /lowercase letters/);
   assert.match(issues({ provider: "e2b", image: "bad image!" }).join(), /provider snapshot/);

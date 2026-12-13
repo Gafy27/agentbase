@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Config, shellAdapter, type Driver } from "./adapter.ts";
+import { Config } from "../config.ts";
+import { shellAdapter, type Driver } from "./adapter.ts";
 import { ensureImage, ImageBuildError, loadRecipe, parseRecipe, runSteps, Tool, type BuildLock, type BuildState, type ImageBuilder } from "./provision.ts";
 
 const recipe = parseRecipe("FROM x\nRUN apt-get update\nRUN npm i -g y\n");

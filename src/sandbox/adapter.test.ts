@@ -5,7 +5,8 @@ import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { Config, imageName, ProviderTimeoutError, shellAdapter, TAG, type Driver } from "./adapter.ts";
+import { Config } from "../config.ts";
+import { imageName, ProviderTimeoutError, shellAdapter, TAG, type Driver } from "./adapter.ts";
 import { parseRecipe } from "./provision.ts";
 
 const run = promisify(execFile);
@@ -58,9 +59,9 @@ test("a key or pid that is not plain is refused before it reaches a shell", asyn
 
 test("config defaults come from the schema, and the image is the spec's own or the recipe's", () => {
   const cfg = Config.parse({});
-  assert.deepEqual([cfg.AGENTBASE_SAFETY_NET_MINUTES, cfg.AGENTBASE_IMAGE_BUILD_MINUTES, cfg.AGENTBASE_IMAGE_STEP_MINUTES, cfg.AGENTBASE_IMAGE_POLL_SECONDS], [60, 30, 10, 15]);
-  assert.equal(Config.parse({ AGENTBASE_IMAGE_BUILD_MINUTES: "45" }).AGENTBASE_IMAGE_BUILD_MINUTES, 45);
-  assert.throws(() => Config.parse({ AGENTBASE_IMAGE_BUILD_MINUTES: "0" }));
+  assert.deepEqual([cfg.timeouts.safetyNetMinutes, cfg.timeouts.imageBuildMinutes, cfg.timeouts.imageStepMinutes, cfg.timeouts.imagePollSeconds], [60, 30, 10, 15]);
+  assert.equal(Config.parse({ timeouts: { imageBuildMinutes: 45 } }).timeouts.imageBuildMinutes, 45);
+  assert.throws(() => Config.parse({ timeouts: { imageBuildMinutes: 0 } }));
   const spec = { provider: "e2b", cpu: null, memory_gib: null, timeout_minutes: 10, image: null } as const;
   assert.equal(imageName(spec, recipe.image), recipe.image);
   assert.equal(imageName({ ...spec, image: "mine" }, recipe.image), "mine");
@@ -72,6 +73,6 @@ test("a provider with no build step has no ensureImage", () => {
 });
 
 test("a provider call that does not answer in time fails, so a worker is never held by it", async () => {
-  const hung = shellAdapter({ ...local, resume: () => new Promise<void>(() => {}) }, recipe, Config.parse({ AGENTBASE_PROVIDER_CALL_SECONDS: "1" }));
+  const hung = shellAdapter({ ...local, resume: () => new Promise<void>(() => {}) }, recipe, Config.parse({ timeouts: { providerCallSeconds: 1 } }));
   await assert.rejects(hung.resume("x"), ProviderTimeoutError);
 });

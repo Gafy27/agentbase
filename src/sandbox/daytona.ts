@@ -3,8 +3,9 @@
 
 import { randomUUID } from "node:crypto";
 import { Daytona, DaytonaNotFoundError } from "@daytonaio/sdk";
-import { SandboxGoneError } from "../worker/ports.ts";
-import { imageName, TAG, type Config, type Driver } from "./adapter.ts";
+import { SandboxGoneError } from "../ports.ts";
+import type { Config } from "../config.ts";
+import { imageName, TAG, type Driver } from "./adapter.ts";
 
 /** P8.1 D5: the client is built with the key the worker opened for it; nothing is read from the environment. */
 export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver {
@@ -14,7 +15,7 @@ export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver
       const box = await daytona.create({
         snapshot: imageName(spec, base),
         labels: { [TAG]: tag },
-        autoStopInterval: cfg.AGENTBASE_SAFETY_NET_MINUTES,
+        autoStopInterval: cfg.timeouts.safetyNetMinutes,
       });
       return box.id;
     },

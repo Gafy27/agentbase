@@ -1,3 +1,4 @@
+import { NATIVE_DIR } from "../claude/native.ts";
 // The harnesses a bot can run on (P3.2, P17.1 D5), and the part of a turn's harness setup an adapter reads (P3.2). The turn queue checks
 // the stored bot with these schemas, so an adapter never sees a field it does not use.
 
@@ -18,7 +19,8 @@ export const HarnessSpec = z.object({
 export type HarnessSpec = z.infer<typeof HarnessSpec>;
 
 /** Where a harness keeps its config and session files. Resume reads them, so they must outlive the process. */
-export const harnessHome = (harness: Harness) => `"$HOME/.agentbase/${harness}"`;
+/** Claude Code's config directory is the native one, where its sandbox login is placed (src/claude/native.ts). Codex keeps its own. */
+export const harnessHome = (harness: Harness) => harness === "claude-code" ? NATIVE_DIR : `"$HOME/.agentbase/${harness}"`;
 
 export const instructionText = (spec: HarnessSpec) => spec.instructions.map((i) => i.content.text).join("\n\n");
 
@@ -28,4 +30,5 @@ export const instructionText = (spec: HarnessSpec) => spec.instructions.map((i) 
  */
 export type Launch =
   | { mode: "turn"; prompt: string; resumeId: string | null }
-  | { mode: "interactive"; harnessSession: { id: string; resume: boolean } };
+  /** `configDir` is the shell word for the directory this session's login is in (src/claude/native.ts NATIVE_DIR). */
+  | { mode: "interactive"; harnessSession: { id: string; resume: boolean }; configDir: string };

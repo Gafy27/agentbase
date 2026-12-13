@@ -4,18 +4,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { randomBytes, randomUUID } from "node:crypto";
-import { PGlite } from "@electric-sql/pglite";
+import { randomBytes } from "node:crypto";
 import { seal } from "../../credentials/vault.ts";
 import { createGateway, type Seams } from "../../gateway/core.ts";
 import { checkDefinition } from "../../gateway/registry.ts";
 import type { Resolver } from "../../gateway/ssrf.ts";
-import { listen, request } from "../../proxy/test-http.ts";
-import { createOrg, migrate, mintPlaceholder, putConnection, saveToolConnection } from "../../storage/store.ts";
-import { startSession } from "../../session/start.ts";
-import { claimTurn } from "../../worker/queue.ts";
+import { listen, request } from "../../gateway/test-http.ts";
+import { createMachine, mintPlaceholder, saveToolConnection } from "../../storage/store.ts";
+import { tempDb } from "../../test-db.ts";
 import mcp from "./definition.ts";
 
+const SANDBOX = { provider: "e2b", cpu: 2, memory_gib: 4, timeout_minutes: 10, image: null, connection: null } as const;
 const KEY = randomBytes(32);
 const HOST = "agentbase-mcp.test";
 const SERVER = "https://mcp.example.test/mcp";
@@ -25,16 +24,9 @@ const STORED = { url: SERVER, header: { name: "X-Api-Key", value: SECRET } };
 interface Seen { method: string; url: string; headers: http.IncomingHttpHeaders }
 
 async function setup() {
-  const db = new PGlite();
-  await migrate(db);
-  const org = await createOrg(db, "acme");
-  await putConnection(db, org.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key"));
-  const user = randomUUID();
-  await db.query("INSERT INTO users (id, email, password_hash) VALUES ($1, 'owner@acme.test', 'x')", [user]);
-  await db.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')", [org.id, user]);
-  await startSession(db, org.id, { queueCap: 10, text: "hello", user });
-  const turn = await claimTurn(db, "w1", 30_000);
-  assert.ok(turn);
+  const db = tempDb();
+  const user = db.user;
+  const machine = createMachine(db, user, "dev", SANDBOX).machine.id;
 
   // The answers DNS gives, read at each request. A test changes them to model a later answer.
   let answers = ["93.184.216.34"];
@@ -65,12 +57,11 @@ async function setup() {
 
   const gateway = createGateway(db, { AGENTBASE_SECRET_KEY: KEY, AGENTBASE_MCP_URL: `https://${HOST}` }, [mcp], { resolve, opener });
   const url = await listen(gateway);
-  const connection = await saveToolConnection(db, org.id, null, { connector: "mcp", account: "docs", sealed: seal(KEY, JSON.stringify(STORED)), details: { host: "mcp.example.test" } });
-  const placeholder = await mintPlaceholder(db, turn.id, null, "mcp", connection);
-  const close = () => { for (const s of [gateway, server]) { s.close(); s.closeAllConnections(); } };
-  const usage = async () => { await new Promise((r) => setTimeout(r, 50)); return (await db.query("SELECT * FROM connector_usage")).rows; };
+  const connection = await saveToolConnection(db, user, { connector: "mcp", account: "docs", sealed: seal(KEY, JSON.stringify(STORED)), details: { host: "mcp.example.test" } });
+  const placeholder = await mintPlaceholder(db, user, machine, "mcp", connection);
+  const close = () => { for (const s of [gateway, server]) { s.close(); s.closeAllConnections(); } db.close(); };
   return {
-    db, org: org.id, turn: turn.id, url, connection, placeholder, seen, opened, dnsAsked, close, usage,
+    db, user, machine, url, connection, placeholder, seen, opened, dnsAsked, close,
     setReply: (r: typeof reply) => { reply = r; }, setAnswers: (a: string[]) => { answers = a; },
   };
 }
@@ -103,10 +94,10 @@ test("each request is checked after DNS: an answer that later points at a privat
 
 test("an IP literal stored for a connection is refused on the request, with no DNS lookup (G3, P15.1 D4)", async () => {
   const t = await setup();
-  const literal = await saveToolConnection(t.db, t.org, null, {
+  const literal = await saveToolConnection(t.db, t.user, {
     connector: "mcp", account: "literal", sealed: seal(KEY, JSON.stringify({ url: "https://10.0.0.5/mcp", header: { name: "X-Api-Key", value: SECRET } })), details: { host: "10.0.0.5" },
   });
-  const placeholder = await mintPlaceholder(t.db, t.turn, null, "mcp", literal);
+  const placeholder = await mintPlaceholder(t.db, t.user, t.machine, "mcp", literal);
   const before = t.dnsAsked.length;
   const res = await request(t.url, HOST, "POST", `/mcp/${literal}`, bearer(placeholder), "{}");
   assert.equal(res.status, 502);
@@ -122,7 +113,7 @@ test("a redirect from the server is a failure and is not followed (P15.1 D5, G3)
   assert.equal(res.status, 502);
   assert.equal(JSON.parse(res.text).error, "the MCP server could not be reached");
   assert.equal(t.seen.length, 1, "the redirect was not followed");
-  assert.equal(await t.db.query("SELECT broken FROM connections WHERE id = $1", [t.connection]).then((r) => (r.rows[0] as { broken: string | null }).broken), null, "a redirect does not break the connection");
+  assert.equal((t.db.query("SELECT broken FROM connections WHERE id = ?", [t.connection])[0] as { broken: string | null }).broken, null, "a redirect does not break the connection");
   t.close();
 });
 
@@ -143,7 +134,7 @@ test("a 401 refuses the request, marks the connection broken, and later turns sk
   const refused = await request(t.url, HOST, "POST", `/mcp/${t.connection}`, bearer(t.placeholder), "{}");
   assert.equal(refused.status, 401);
   assert.equal(JSON.parse(refused.text).error, "the MCP server refused the connection's token: run agentbase connect mcp again");
-  const broken = (await t.db.query("SELECT broken FROM connections WHERE id = $1", [t.connection])).rows[0] as { broken: string };
+  const broken = t.db.query("SELECT broken FROM connections WHERE id = ?", [t.connection])[0] as { broken: string };
   assert.equal(broken.broken, "the MCP server refused the connection's token: run agentbase connect mcp again");
 
   t.setReply(() => ({ status: 200, body: "ok" }));
@@ -159,9 +150,7 @@ test("usage and refusals hold no URL, header value, query string or token (L7)",
   await request(t.url, HOST, "POST", `/mcp/${t.connection}?token=q1-private`, bearer(t.placeholder), "{}");
   t.setReply(() => ({ status: 403, body: "no" }));
   const refused = await request(t.url, HOST, "POST", `/mcp/${t.connection}`, bearer(t.placeholder), "{}");
-  const rows = JSON.stringify(await t.usage());
-  for (const secret of [SECRET, "q1-private", "mcp.example.test", "/mcp", "token="]) {
-    assert.ok(!rows.includes(secret), `usage holds ${secret}`);
+    for (const secret of [SECRET, "q1-private", "mcp.example.test", "/mcp", "token="]) {
     assert.ok(!refused.text.includes(secret), `refusal holds ${secret}`);
   }
   t.close();
@@ -169,7 +158,7 @@ test("usage and refusals hold no URL, header value, query string or token (L7)",
 
 test("a placeholder works only on the connection its path names, and only GET, POST and DELETE are routed (P15.1 D2, L2)", async () => {
   const t = await setup();
-  const other = await saveToolConnection(t.db, t.org, null, { connector: "mcp", account: "other", sealed: seal(KEY, JSON.stringify(STORED)), details: { host: "mcp.example.test" } });
+  const other = await saveToolConnection(t.db, t.user, { connector: "mcp", account: "other", sealed: seal(KEY, JSON.stringify(STORED)), details: { host: "mcp.example.test" } });
   const wrong = await request(t.url, HOST, "POST", `/mcp/${other}`, bearer(t.placeholder), "{}");
   assert.equal(wrong.status, 401);
   assert.equal(JSON.parse(wrong.text).error, "this placeholder is not for that connection");

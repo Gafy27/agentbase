@@ -5,8 +5,8 @@
 import http from "node:http";
 import { z } from "zod";
 import { open } from "../credentials/vault.ts";
-import { breakToolConnection, placeholderCaller, recordConnectorUsage, recordModelUsage, type Caller, type Db } from "../storage/store.ts";
-import { Placeholder } from "../storage/entities.ts";
+import { breakToolConnection, placeholderCaller, type Db } from "../storage/store.ts";
+import { Caller, Placeholder } from "../storage/entities.ts";
 import { ConnectorRefused, UserHostStored, type Auth, type Definition, type Env, type Hooks, type Route } from "./definition.ts";
 import { envOf, served } from "./config.ts";
 import { compileRoutes, findRoute, fill, type Compiled } from "./match.ts";
@@ -14,8 +14,6 @@ import { PLAIN_REFUSAL, refuse, shapeOf, type Shape } from "./refuse.ts";
 import { defaultOpener, readBody, relay, Slots, type Opener, type Pin, type Refusal } from "./relay.ts";
 import { guard, systemResolver, type Resolver } from "./ssrf.ts";
 import { registry } from "./registry.ts";
-import { memoryEndpoint } from "../memory/endpoint.ts";
-import { MemoryConfig } from "../memory/memory.ts";
 
 /** The tuning knobs of the gateway as a whole (P12.1 D9, D7). Each process that serves connectors parses them. */
 export const GatewayTuning = z.object({
@@ -120,9 +118,6 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
     });
   }
   const slots = new Slots(knobs.AGENTBASE_PROXY_MAX_IN_FLIGHT);
-  // P17.2 D3: the memory tools are served on their own host, by the memory endpoint, with the same placeholder check (L2).
-  const memory = cfg.AGENTBASE_MEMORY_URL === undefined ? undefined
-    : { host: new URL(String(cfg.AGENTBASE_MEMORY_URL)).host, serve: memoryEndpoint(db, MemoryConfig.parse(cfg)) };
   const upstreamOf = (s: Served, name: string) => String(cfg[s.upstreams[name]!]);
 
   /** The credential a route uses (D4): a sealed one is the connection's key; a minted one comes from the hook, which may refuse. */
@@ -147,14 +142,13 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
   }
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const started = Date.now();
     const s = byHost.get(req.headers.host ?? "");
     if (!s) return refuse(res, shapeOf(PLAIN_REFUSAL), 404, "unknown host");
     const rawUrl = req.url ?? "/";
     if (unsafeTarget(rawUrl)) return refuse(res, s.shape, 400, "unsafe request path");
     const url = new URL(rawUrl, "http://gateway");
     const placeholder = presented(req.headers, s.def.presentedIn);
-    const caller = placeholder ? await placeholderCaller(db, placeholder) : null;
+    const caller = placeholder ? placeholderCaller(db, placeholder) : null;
     if (!caller) return refuse(res, s.shape, 401, "unknown placeholder, or its turn is over");
     // L2: a placeholder works only on the connector it was minted for, so a copy cannot reach another connector's host.
     if (caller.connector !== s.def.name) return refuse(res, s.shape, 401, "this placeholder belongs to another connector");
@@ -181,7 +175,7 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
 
     const cred = await credential(s, route, caller);
     if (cred instanceof ConnectorRefused) {
-      if (cred.breaks && caller.connection_id) await breakToolConnection(db, caller.connection_id, cred.breaks);
+      if (cred.breaks && caller.connection_id) await breakToolConnection(db, caller.user_id, caller.connection_id, cred.breaks);
       return refuse(res, s.shape, cred.status, cred.message);
     }
     // P15.1 D4, L3: a user-host address is checked on every request, after DNS and for an IP literal. The request then goes to the address
@@ -201,7 +195,7 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
     // A header the gateway sets is never taken from the client (P15.1 D5).
     const owned = typeof cred.auth === "object" && "header" in cred.auth ? [cred.auth.header.toLowerCase()] : [];
     relay({
-      req, res, started, read, requestMs: knobs.AGENTBASE_PROXY_REQUEST_MS, release: () => slots.release(cred.slot),
+      req, res, read, requestMs: knobs.AGENTBASE_PROXY_REQUEST_MS, release: () => slots.release(cred.slot),
       target: cred.target ?? new URL(path, upstreamOf(s, route.upstream!)),
       headers: applyAuth(forwarded(req, s.def, owned), cred.auth, cred.token),
       rewrite: (h) => withoutHeaders(s.def.rewrite ? rewriteAddresses(h, s.def.rewrite.headers, pairs) : h, s.def.stripResponse),
@@ -209,18 +203,14 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
       open: opener, pin,
       judge: cred.target ? (status) => judge(s.def, status) : undefined,
       refuse: async (r) => {
-        if (r.breaks && caller.connection_id) await breakToolConnection(db, caller.connection_id, r.breaks);
+        if (r.breaks && caller.connection_id) await breakToolConnection(db, caller.user_id, caller.connection_id, r.breaks);
         refuse(res, s.shape, r.status, r.message);
       },
-      record: (m) => (s.def.meter === "model"
-        ? recordModelUsage(db, { message_id: caller.message_id, provider: s.def.name, route: url.pathname, ...m })
-        : recordConnectorUsage(db, { message_id: caller.message_id, connector: s.def.name, operation: route.operation, resource: fill(route.resource, hit.params), ...m })),
     });
   }
 
   return http.createServer((req, res) => {
-    const work = memory && req.headers.host === memory.host ? memory.serve(req, res) : handle(req, res);
-    work.catch((err) => {
+    handle(req, res).catch((err) => {
       console.error(err);
       if (res.headersSent) res.destroy();
       else refuse(res, shapeOf(PLAIN_REFUSAL), 502, "proxy error");

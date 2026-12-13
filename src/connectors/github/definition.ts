@@ -68,10 +68,10 @@ export default defineConnector({
   messages: { missing: "the GitHub connection is missing or broken", unreachable: "github could not be reached" },
   env: {
     AGENTBASE_GITHUB_URL: { schema: z.url().optional(), roles: ["api", "worker", "proxy"] },
-    AGENTBASE_GITHUB_UPSTREAM: { schema: z.url().default("https://github.com"), roles: ["api", "worker", "proxy"] },
-    AGENTBASE_GITHUB_API_UPSTREAM: { schema: z.url().default("https://api.github.com"), roles: ["api", "proxy"] },
+    AGENTBASE_GITHUB_UPSTREAM: { schema: z.url(), roles: ["api", "worker", "proxy"] },
+    AGENTBASE_GITHUB_API_UPSTREAM: { schema: z.url(), roles: ["api", "proxy"] },
     /** The branches an agent may push to, as a name prefix ending in "/". Pushes anywhere else, main included, are refused. */
-    AGENTBASE_GITHUB_BRANCH_PREFIX: { schema: z.string().regex(/^[^\s]+\/$/).default("agentbase/"), roles: ["proxy"] },
+    AGENTBASE_GITHUB_BRANCH_PREFIX: { schema: z.string().regex(/^[^\s]+\/$/), roles: ["proxy"] },
     /** The agentbase GitHub App (D5, D6). Each process picks the keys it needs; only the proxy picks the private key. */
     AGENTBASE_GITHUB_APP_ID: { schema: z.string().min(1), roles: ["api", "proxy"], needed: true },
     AGENTBASE_GITHUB_APP_KEY: {

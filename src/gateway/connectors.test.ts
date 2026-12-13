@@ -1,17 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { createPublicKey, generateKeyPairSync, randomBytes, randomUUID, verify } from "node:crypto";
-import { PGlite } from "@electric-sql/pglite";
+import { createPublicKey, generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { seal } from "../credentials/vault.ts";
-import { createOrg, migrate, mintPlaceholder, putConnection, saveToolConnection } from "../storage/store.ts";
-import { startSession } from "../session/start.ts";
-import { claimTurn } from "../worker/queue.ts";
-import { createProxy, ProxyConfig } from "./proxy.ts";
+import { createMachine, mintPlaceholder, saveToolConnection } from "../storage/store.ts";
+import { tempDb } from "../test-db.ts";
+import { Config } from "../config.ts";
+import { createGateway } from "./core.ts";
+import firecrawlDefinition from "../connectors/firecrawl/definition.ts";
+import githubDefinition from "../connectors/github/definition.ts";
 import { listen, request, type Reply } from "./test-http.ts";
 
+const SANDBOX = { provider: "e2b", cpu: 2, memory_gib: 4, timeout_minutes: 10, image: null, connection: null } as const;
 const KEY = randomBytes(32);
-const USER = randomUUID();
 const FIRECRAWL_KEY = "fc-real-key";
 const FIRECRAWL_HOST = "agentbase-firecrawl.test";
 const GITHUB_HOST = "agentbase-github.test";
@@ -36,7 +37,7 @@ async function upstream(reply: (req: http.IncomingMessage, body: string) => { st
 }
 
 /** GitHub's installation-token endpoint: it checks the App's JWT, and refuses installation 999. */
-const mintReply = (req: http.IncomingMessage, body: string, minted: { n: number }) => {
+const mintReply = (req: http.IncomingMessage, minted: { n: number }) => {
   const [head, claims, sig] = (req.headers.authorization ?? "").replace("Bearer ", "").split(".");
   const signed = verify("RSA-SHA256", Buffer.from(`${head}.${claims}`), createPublicKey(publicKey), Buffer.from(sig ?? "", "base64url"));
   assert.ok(signed, "the App's JWT is signed with its key");
@@ -48,53 +49,46 @@ const mintReply = (req: http.IncomingMessage, body: string, minted: { n: number 
 };
 
 async function setup() {
-  const db = new PGlite();
-  await migrate(db);
-  const org = await createOrg(db, "acme");
-  await putConnection(db, org.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key")); // a session needs a sandbox connection (P14.1 D3)
-  await db.query("INSERT INTO users (id, email, password_hash) VALUES ($1, 'owner@acme.test', 'x')", [USER]);
-  await db.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')", [org.id, USER]);
-  const session = await startSession(db, org.id, { queueCap: 10, text: "hello", user: USER });
-  const turn = await claimTurn(db, "w1", 30_000);
-  assert.ok(turn && session);
+  const db = tempDb();
+  const user = db.user;
+  const machine = createMachine(db, user, "dev", SANDBOX).machine.id;
 
   const minted = { n: 0 };
   const firecrawlApi = await upstream(() => ({ status: 200, body: '{"success":true}' }));
-  const github = await upstream((req, body) => ({ status: 200, body: `${req.method} ${req.url} ${body}` }));
+  const github = await upstream((req) => ({ status: 200, body: `${req.method} ${req.url}` }));
   const api = await upstream((req, body) => {
-    if (req.url?.endsWith("/access_tokens")) return mintReply(req, body, minted);
+    if (req.url?.endsWith("/access_tokens")) return mintReply(req, minted);
     return { status: 200, headers: { link: `<${api.url}/repositories?page=2>; rel="next"` }, body: "[]" };
   });
-  const proxy = createProxy(db, ProxyConfig.parse({
-    AGENTBASE_SECRET_KEY: KEY.toString("base64"),
-    AGENTBASE_MODEL_PROXY_URL: "https://agentbase-model.test",
-    AGENTBASE_FIRECRAWL_URL: `https://${FIRECRAWL_HOST}`, AGENTBASE_FIRECRAWL_UPSTREAM: firecrawlApi.url,
-    AGENTBASE_GITHUB_URL: `https://${GITHUB_HOST}`, AGENTBASE_GITHUB_UPSTREAM: github.url, AGENTBASE_GITHUB_API_UPSTREAM: api.url,
-    AGENTBASE_GITHUB_APP_ID: "42", AGENTBASE_GITHUB_APP_KEY: privateKey,
-  }));
+  const connectors = Config.parse({
+    connectors: {
+      AGENTBASE_FIRECRAWL_URL: `https://${FIRECRAWL_HOST}`, AGENTBASE_FIRECRAWL_UPSTREAM: firecrawlApi.url,
+      AGENTBASE_GITHUB_URL: `https://${GITHUB_HOST}`, AGENTBASE_GITHUB_UPSTREAM: github.url, AGENTBASE_GITHUB_API_UPSTREAM: api.url,
+      AGENTBASE_GITHUB_APP_ID: "42", AGENTBASE_GITHUB_APP_KEY: privateKey,
+    },
+  }).connectors;
+  const proxy = createGateway(db, { AGENTBASE_SECRET_KEY: KEY, ...connectors }, [firecrawlDefinition, githubDefinition]);
   const url = await listen(proxy);
 
-  const personal = await saveToolConnection(db, org.id, USER, { connector: "firecrawl", account: "", sealed: seal(KEY, FIRECRAWL_KEY) });
-  const installed = await saveToolConnection(db, org.id, null, {
+  const personal = await saveToolConnection(db, user, { connector: "firecrawl", account: "", sealed: seal(KEY, FIRECRAWL_KEY) });
+  const installed = await saveToolConnection(db, user, {
     connector: "github", account: "acme", details: { installation_id: 123, repositories: [{ id: 1, full_name: "acme/web" }, { id: 2, full_name: "acme/api" }] },
   });
-  const gone = await saveToolConnection(db, org.id, null, { connector: "github", account: "gone", details: { installation_id: 999, repositories: [{ id: 3, full_name: "gone/repo" }] } });
+  const gone = await saveToolConnection(db, user, { connector: "github", account: "gone", details: { installation_id: 999, repositories: [{ id: 3, full_name: "gone/repo" }] } });
   const webOnly = [{ id: 1, full_name: "acme/web" }];
   // A connection chosen with write access (the access is set when it is connected).
-  const writer = await saveToolConnection(db, org.id, null, {
+  const writer = await saveToolConnection(db, user, {
     connector: "github", account: "writer", details: { installation_id: 123, repositories: webOnly }, access: "write",
   });
   const placeholders = {
-    firecrawl: await mintPlaceholder(db, turn.id, USER, "firecrawl", personal),
-    github: await mintPlaceholder(db, turn.id, null, "github", installed, { repositories: webOnly, access: "read" }),
-    push: await mintPlaceholder(db, turn.id, null, "github", writer, { repositories: webOnly, access: "write" }),
-    gone: await mintPlaceholder(db, turn.id, null, "github", gone, { repositories: [{ id: 3, full_name: "gone/repo" }], access: "read" }),
+    firecrawl: await mintPlaceholder(db, user, machine, "firecrawl", personal),
+    github: await mintPlaceholder(db, user, machine, "github", installed, { repositories: webOnly, access: "read" }),
+    push: await mintPlaceholder(db, user, machine, "github", writer, { repositories: webOnly, access: "write" }),
+    gone: await mintPlaceholder(db, user, machine, "github", gone, { repositories: [{ id: 3, full_name: "gone/repo" }], access: "read" }),
   };
-  const close = () => { for (const s of [proxy, firecrawlApi.server, github.server, api.server]) { s.close(); s.closeAllConnections(); } };
-  const usage = async () => { await new Promise((r) => setTimeout(r, 50)); return (await db.query("SELECT connector, operation, resource, status FROM connector_usage ORDER BY operation")).rows; };
-  return { db, org, turn, url, placeholders, firecrawlApi, github, api, minted, usage, close };
+  const close = () => { for (const s of [proxy, firecrawlApi.server, github.server, api.server]) { s.close(); s.closeAllConnections(); } db.close(); };
+  return { db, user, machine, url, placeholders, firecrawlApi, github, api, minted, close };
 }
-type Setup = Awaited<ReturnType<typeof setup>>;
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 const basic = (token: string) => ({ authorization: `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}` });
@@ -106,7 +100,6 @@ test("Firecrawl: the placeholder is swapped for the sealed key and the placehold
   assert.equal(res.status, 200);
   assert.equal(t.firecrawlApi.seen[0]!.headers.authorization, `Bearer ${FIRECRAWL_KEY}`);
   assert.equal(t.firecrawlApi.seen[0]!.headers["x-api-key"], undefined);
-  assert.deepEqual(await t.usage(), [{ connector: "firecrawl", operation: "scrape", resource: null, status: 200 }]);
   t.close();
 });
 
@@ -136,7 +129,6 @@ test("GitHub: a git fetch goes to github.com with a token limited to the placeho
     repository_ids: [1], permissions: { contents: "read", pull_requests: "read", issues: "read" },
   });
   assert.ok(!res.text.includes("ghs_1") && !JSON.stringify(t.github.seen).includes(t.placeholders.github));
-  assert.deepEqual(await t.usage(), [{ connector: "github", operation: "fetch", resource: "acme/web", status: 200 }]);
   t.close();
 });
 
@@ -151,7 +143,6 @@ test("GitHub: REST goes under /api/v3 to the API host with one reused token; app
   assert.equal((await request(t.url, GITHUB_HOST, "POST", "/api/v3/app/installations/123/access_tokens", { authorization: `token ${t.placeholders.github}` }, "{}")).status, 404);
   assert.equal((await request(t.url, GITHUB_HOST, "DELETE", "/api/v3/installation/token", { authorization: `token ${t.placeholders.github}` })).status, 404);
   assert.equal(t.minted.n, 1, "one token served the requests");
-  assert.deepEqual((await t.usage()).map((r) => (r as { operation: string }).operation), ["api_read", "graphql"]);
   t.close();
 });
 
@@ -167,21 +158,12 @@ test("an installation GitHub refuses breaks its connection, and the placeholder 
   const res = await request(t.url, GITHUB_HOST, "GET", "/gone/repo.git/info/refs?service=git-upload-pack", basic(t.placeholders.gone));
   assert.equal(res.status, 401);
   assert.match(json(res).message as string, /no longer available/);
-  const [row] = (await t.db.query("SELECT broken FROM connections WHERE account = 'gone'")).rows as { broken: string | null }[];
+  const [row] = t.db.query("SELECT broken FROM connections WHERE account = 'gone'") as { broken: string | null }[];
   assert.match(row!.broken ?? "", /404/);
   assert.equal((await request(t.url, GITHUB_HOST, "GET", "/gone/repo.git/info/refs?service=git-upload-pack", basic(t.placeholders.gone))).status, 401);
   t.close();
 });
 
-test("a removed member's personal connection stops at once, while the placeholder's turn is still running (D4, L6)", async () => {
-  const t = await setup();
-  assert.equal((await request(t.url, FIRECRAWL_HOST, "POST", "/v1/scrape", bearer(t.placeholders.firecrawl), "{}")).status, 200);
-  await t.db.query("UPDATE memberships SET status = 'removed', left_at = now() WHERE user_id = $1", [USER]);
-  assert.equal((await request(t.url, FIRECRAWL_HOST, "POST", "/v1/scrape", bearer(t.placeholders.firecrawl), "{}")).status, 401);
-  t.close();
-});
-
-/** One git pkt-line: four hex digits of length (counting themselves), then the payload. */
 const pkt = (text: string) => `${(text.length + 4).toString(16).padStart(4, "0")}${text}`;
 const pushBody = (ref: string) => `${pkt(`${"0".repeat(40)} ${"a".repeat(40)} ${ref}\0report-status`)}0000PACK-bytes`;
 const receivePack = { "content-type": "application/x-git-receive-pack-request" };

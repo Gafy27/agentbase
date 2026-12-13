@@ -4,7 +4,6 @@
 import http from "node:http";
 import https from "node:https";
 
-export interface Measure { status: number; ttfb_ms: number | null; total_ms: number; bytes_in: number; bytes_out: number }
 
 /** The requests in flight per slot (a credential, or a connection). A slot at its limit refuses the next request. */
 export class Slots {
@@ -66,11 +65,9 @@ export interface Pin { address: string; family: 4 | 6 }
 export interface RelayOptions {
   req: http.IncomingMessage;
   res: http.ServerResponse;
-  started: number;
   target: URL;
   headers: http.OutgoingHttpHeaders;
   rewrite: (h: http.IncomingHttpHeaders) => http.OutgoingHttpHeaders;
-  record: (m: Measure) => Promise<void>;
   fail: () => void;
   release: () => void;
   requestMs: number;
@@ -91,17 +88,15 @@ const pinnedLookup = (pin: Pin) => (_host: string, options: { all?: boolean }, c
   else callback(null, pin.address, pin.family);
 };
 
-/** Streams one request to its upstream and back. The numbers are recorded when the response closes (P10.1 D10, P12.1 D11). */
+/** Streams one request to its upstream and back. Usage is not metered here: the tables that held it are gone (phase-20 D7). */
 export function relay(o: RelayOptions): void {
-  const { req, res, started, read } = o;
-  let bytesIn = read?.head.length ?? 0, bytesOut = 0, ttfb: number | null = null, settled = false;
-  req.on("data", (chunk: Buffer) => { bytesIn += chunk.length; });
+  const { req, res, read } = o;
+  let settled = false;
   const options: http.RequestOptions = {
     method: req.method, headers: o.headers, signal: AbortSignal.timeout(o.requestMs),
     ...(o.pin ? { lookup: pinnedLookup(o.pin) as http.RequestOptions["lookup"] } : {}),
   };
   const upstream = (o.open ?? defaultOpener)(o.target, options, (answer) => {
-    ttfb = Date.now() - started;
     const refusal = o.judge?.(answer.statusCode ?? 502);
     if (refusal && o.refuse) {
       settled = true;
@@ -111,7 +106,6 @@ export function relay(o: RelayOptions): void {
       return;
     }
     res.writeHead(answer.statusCode ?? 502, o.rewrite(answer.headers));
-    answer.on("data", (chunk: Buffer) => { bytesOut += chunk.length; });
     answer.on("error", () => res.destroy());
     answer.pipe(res);
   });
@@ -127,6 +121,5 @@ export function relay(o: RelayOptions): void {
   res.on("close", () => {
     upstream.destroy();
     o.release();
-    o.record({ status: res.statusCode, ttfb_ms: ttfb, total_ms: Date.now() - started, bytes_in: bytesIn, bytes_out: bytesOut }).catch(console.error);
   });
 }

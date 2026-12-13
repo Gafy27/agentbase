@@ -2,12 +2,13 @@
 // Pausing keeps memory; every exec renews the timeout, so auto-pause fires only after the worker stops polling (B-9).
 
 import { NotFoundError, Sandbox } from "e2b";
-import { SandboxGoneError } from "../worker/ports.ts";
-import { imageName, TAG, type Config, type Driver } from "./adapter.ts";
+import { SandboxGoneError } from "../ports.ts";
+import type { Config } from "../config.ts";
+import { imageName, TAG, type Driver } from "./adapter.ts";
 
 /** P8.1 D5: every call takes the key the worker opened for it; nothing is read from the environment. */
 export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
-  const timeoutMs = cfg.AGENTBASE_SAFETY_NET_MINUTES * 60_000;
+  const timeoutMs = cfg.timeouts.safetyNetMinutes * 60_000;
   const connect = (id: string) => Sandbox.connect(id, { apiKey, timeoutMs });
   return {
     async create(spec, tag) {

@@ -3,11 +3,11 @@
 
 import { z } from "zod";
 
-export const PROVIDERS = ["e2b", "daytona", "instabox", "freestyle", "device"] as const;
+export const PROVIDERS = ["e2b", "daytona", "instabox", "freestyle"] as const;
 export const ProviderName = z.enum(PROVIDERS);
 export type Provider = z.infer<typeof ProviderName>;
-/** The providers whose connection holds a provider API key (P8.1). A device connection holds the device's id instead (P16.1 D2). */
-export const KeyedProvider = ProviderName.exclude(["device"]);
+/** The providers whose connection holds a provider API key (P8.1). */
+export const KeyedProvider = ProviderName;
 export type KeyedProvider = z.infer<typeof KeyedProvider>;
 
 /** A name a person chooses: 1 to 63 lowercase letters, digits or dashes, starting with a letter. Sandboxes, connections and bots use it. */
@@ -42,8 +42,6 @@ const LIMITS: Record<Provider, Limits> = {
   instabox: { sizes: { pairs: [[2, 4], [4, 8], [8, 16]] }, defaults: { cpu: 4, memory_gib: 8 }, timeout: { min: 5, max: 30 } },
   // Freestyle resizes a running VM to any size up to the Pro plan's per-VM maximum (32 vCPU, 64 GiB).
   freestyle: { sizes: { cpu: [1, 32], memory: [1, 64] }, defaults: { cpu: null, memory_gib: null }, timeout: { min: 1, max: null } },
-  // A device is a computer the person already has (P16.1): its size and software are its own.
-  device: { sizes: { fixed: true }, defaults: { cpu: null, memory_gib: null }, timeout: { min: 1, max: null } },
 };
 
 /** The fields a record may set, as written: sizes are checked per provider, the rest here. */
@@ -87,9 +85,8 @@ export interface SandboxRecord {
 
 /** P5.1 D1, D7: a sandbox record, checked against its provider's limits, with the defaults filled in. Unknown fields are refused. */
 export const SandboxRecordSchema = z
-  .discriminatedUnion("provider", [recordFor("e2b"), recordFor("daytona"), recordFor("instabox"), recordFor("freestyle"), recordFor("device")])
+  .discriminatedUnion("provider", [recordFor("e2b"), recordFor("daytona"), recordFor("instabox"), recordFor("freestyle")])
   .transform((v): SandboxRecord => {
-    // A device has no sizes of its own to read: the schema refused any it was given, so the defaults (null) apply.
     const sizes = v as { cpu?: number | null; memory_gib?: number | null };
     const limits = LIMITS[v.provider];
     return {

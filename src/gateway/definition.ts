@@ -2,7 +2,7 @@
 // ConnectorDefinition, and its hooks are the few functions data cannot express. Nothing else parses one.
 
 import { z } from "zod";
-import type { Caller } from "../storage/store.ts";
+import type { Caller } from "../storage/entities.ts";
 import { UserUrl } from "./ssrf.ts";
 
 export const Role = z.enum(["api", "worker", "proxy"]);
@@ -82,7 +82,7 @@ export interface Device {
   finish(state: unknown, choice: Choice): Promise<{ account: string; details: unknown; access: string }>;
 }
 /** The connection a turn may use, as the planner reads it. */
-export interface ToolConnection { id: string; user_id: string | null; account: string; sealed: Uint8Array | null; details: unknown; access: string }
+export interface ToolConnection { id: string; account: string; sealed: Uint8Array | null; details: unknown; access: string }
 
 /** The hooks of one connector, built for the process that runs them with that process's env (D5). A tool has `options`, `covers` and `sandbox`. */
 export interface Hooks {

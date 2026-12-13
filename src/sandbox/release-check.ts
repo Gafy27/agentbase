@@ -8,11 +8,12 @@
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { DEFAULT_TIMEOUT_MINUTES, KeyedProvider, type SandboxRecord } from "./record.ts";
-import { Config, imageName, type Driver } from "./adapter.ts";
+import { Config } from "../config.ts";
+import { imageName, type Driver } from "./adapter.ts";
 import { driverFor } from "./index.ts";
 import { loadRecipe, Tool } from "./provision.ts";
 
-/** Not a machine id, so the worker's sweep never destroys the check's sandbox (adapter.ts list). */
+/** Not a machine id, so a listing of machines never picks up the check's sandbox (adapter.ts list). */
 export const CHECK_TAG = "release-check";
 
 /** What the image must leave on the path: the recipe's installs (image/Dockerfile) and the adapter's shell lines. */
@@ -78,7 +79,7 @@ export async function checkProvider(driver: Driver, spec: SandboxRecord): Promis
 }
 
 async function main(): Promise<number> {
-  const cfg = Config.parse(process.env);
+  const cfg = Config.parse({});
   const recipe = loadRecipe();
   const keys = KeyedProvider.options.flatMap((p) => {
     const key = process.env[`${p.toUpperCase()}_API_KEY`];

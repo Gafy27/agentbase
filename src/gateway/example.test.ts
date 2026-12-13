@@ -4,17 +4,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { randomBytes, randomUUID } from "node:crypto";
-import { PGlite } from "@electric-sql/pglite";
+import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { seal } from "../credentials/vault.ts";
-import { createOrg, migrate, mintPlaceholder, putConnection, saveToolConnection } from "../storage/store.ts";
-import { startSession } from "../session/start.ts";
-import { claimTurn } from "../worker/queue.ts";
+import { createMachine, mintPlaceholder, saveToolConnection } from "../storage/store.ts";
+import { tempDb } from "../test-db.ts";
 import { createGateway } from "./core.ts";
 import { defineConnector } from "./definition.ts";
-import { listen, request } from "../proxy/test-http.ts";
+import { listen, request } from "./test-http.ts";
 
+const SANDBOX = { provider: "e2b", cpu: 2, memory_gib: 4, timeout_minutes: 10, image: null, connection: null } as const;
 const KEY = randomBytes(32);
 const HOST = "agentbase-example.test";
 const SECRET = "ex-real-key";
@@ -36,16 +35,9 @@ const example = defineConnector({
 });
 
 async function setup() {
-  const db = new PGlite();
-  await migrate(db);
-  const org = await createOrg(db, "acme");
-  await putConnection(db, org.id, "e2b", "default", seal(Buffer.alloc(32), "e2b-test-key"));
-  const user = randomUUID();
-  await db.query("INSERT INTO users (id, email, password_hash) VALUES ($1, 'owner@acme.test', 'x')", [user]);
-  await db.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')", [org.id, user]);
-  await startSession(db, org.id, { queueCap: 10, text: "hello", user });
-  const turn = await claimTurn(db, "w1", 30_000);
-  assert.ok(turn);
+  const db = tempDb();
+  const user = db.user;
+  const machine = createMachine(db, user, "dev", SANDBOX).machine.id;
 
   const seen: { url: string; authorization: string | undefined }[] = [];
   const upstream = http.createServer((req, res) => {
@@ -56,21 +48,17 @@ async function setup() {
   const proxy = createGateway(db, { AGENTBASE_SECRET_KEY: KEY, EXAMPLE_URL: `https://${HOST}`, EXAMPLE_UPSTREAM: upstreamUrl }, [example]);
   const url = await listen(proxy);
 
-  const connection = await saveToolConnection(db, org.id, null, { connector: "example", account: "", sealed: seal(KEY, SECRET) });
-  const placeholder = await mintPlaceholder(db, turn.id, null, "example", connection);
-  const close = () => { for (const s of [proxy, upstream]) { s.close(); s.closeAllConnections(); } };
-  return { db, url, placeholder, seen, close, org: org.id, turn: turn.id };
+  const connection = await saveToolConnection(db, user, { connector: "example", account: "", sealed: seal(KEY, SECRET) });
+  const placeholder = await mintPlaceholder(db, user, machine, "example", connection);
+  const close = () => { for (const s of [proxy, upstream]) { s.close(); s.closeAllConnections(); } db.close(); };
+  return { db, url, placeholder, seen, close, user, machine };
 }
 
-test("a test-only connector is served end to end: the placeholder is swapped for the sealed key, and the usage names its resource (D12.4)", async () => {
+test("a test-only connector is served end to end: the placeholder is swapped for the sealed key (D12.4)", async () => {
   const t = await setup();
   const res = await request(t.url, HOST, "POST", "/v1/echo/hello", { authorization: `Bearer ${t.placeholder}` }, "{}");
   assert.equal(res.status, 200);
   assert.deepEqual(t.seen, [{ url: "/v1/echo/hello", authorization: `Bearer ${SECRET}` }]);
-  await new Promise((r) => setTimeout(r, 50));
-  assert.deepEqual((await t.db.query("SELECT connector, operation, resource, status FROM connector_usage")).rows, [
-    { connector: "example", operation: "echo", resource: "hello", status: 200 },
-  ]);
   t.close();
 });
 
@@ -112,9 +100,9 @@ test("host-and-connection: the path names the connection, and only the placehold
   const upstreamUrl = await listen(upstream);
   const proxy = createGateway(t.db, { AGENTBASE_SECRET_KEY: KEY, SHARED_URL: `https://${SHARED_HOST}`, SHARED_UPSTREAM: upstreamUrl }, [shared]);
   const url = await listen(proxy);
-  const mine = await saveToolConnection(t.db, t.org, null, { connector: "shared", account: "one", sealed: seal(KEY, SECRET) });
-  const other = await saveToolConnection(t.db, t.org, null, { connector: "shared", account: "two", sealed: seal(KEY, SECRET) });
-  const placeholder = await mintPlaceholder(t.db, t.turn, null, "shared", mine);
+  const mine = await saveToolConnection(t.db, t.user, { connector: "shared", account: "one", sealed: seal(KEY, SECRET) });
+  const other = await saveToolConnection(t.db, t.user, { connector: "shared", account: "two", sealed: seal(KEY, SECRET) });
+  const placeholder = await mintPlaceholder(t.db, t.user, t.machine, "shared", mine);
 
   const ok = await request(url, SHARED_HOST, "POST", `/shared/${mine}`, { authorization: `Bearer ${placeholder}` }, "{}");
   assert.equal(ok.status, 200);

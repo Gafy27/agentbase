@@ -3,14 +3,15 @@
 // So a provider needs no process or file API of its own, and adding one means writing one Driver.
 
 import { z } from "zod";
+import type { Config } from "../config.ts";
 import type { SandboxRecord } from "./record.ts";
 import type { OpenPty } from "./pty.ts";
-import type { SandboxAdapter } from "../worker/ports.ts";
+import type { SandboxAdapter } from "../ports.ts";
 import { ensureImage, type ImageBuilder, type Recipe } from "./provision.ts";
 
 /** L1: the provider tag that carries the machine row id. */
 export const TAG = "agentbase_machine";
-/** A machine row id is a uuid, so a tag that is not one belongs to no machine (the sweep and adoption ignore it). */
+/** A machine row id is a uuid, so a tag that is not one belongs to no machine (a listing ignores it). */
 const MachineId = z.uuid();
 
 export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "destroy"> & {
@@ -22,25 +23,6 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
   openPty?: OpenPty;
 } &(ImageBuilder | { [K in keyof ImageBuilder]?: never }); // a provider with no Dockerfile build (E2B, Daytona) has neither member
 
-export const Config = z.object({
-  /** Provider-side safety net (P3.1 D4): the provider pauses or stops a sandbox nobody has touched for this long. */
-  AGENTBASE_SAFETY_NET_MINUTES: z.coerce.number().int().positive().default(60),
-  /** A base-image build that has run this long is dead: nobody waits for it and another may start. */
-  AGENTBASE_IMAGE_BUILD_MINUTES: z.coerce.number().int().positive().default(30),
-  /** The longest one step of a base-image build may run. */
-  AGENTBASE_IMAGE_STEP_MINUTES: z.coerce.number().int().positive().default(10),
-  /** How often a worker looks for another worker's build to finish. */
-  AGENTBASE_IMAGE_POLL_SECONDS: z.coerce.number().int().positive().default(15),
-  /** The longest one provider call may take (create, resume, list, a command). One that does not answer fails the turn. */
-  AGENTBASE_PROVIDER_CALL_SECONDS: z.coerce.number().int().positive().default(120),
-  /** The InstaBox template a base snapshot is built on. It must provide Node 22 and apt. */
-  INSTABOX_BASE_TEMPLATE: z.string().min(1).default("universal"),
-  /** P16.1 D4: how long a device's daemon may take to answer one command before the device counts as offline. */
-  AGENTBASE_DEVICE_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(30),
-  /** P16.1 D4: how often the driver reads a queued command's reply. */
-  AGENTBASE_DEVICE_POLL_MS: z.coerce.number().int().positive().default(200),
-});
-export type Config = z.infer<typeof Config>;
 
 /** The snapshot or template a sandbox starts from: the spec's own image, else the base image named by the recipe (P6.1 D3). */
 export const imageName = (spec: Pick<SandboxRecord, "image">, base: string) => spec.image ?? base;
@@ -66,8 +48,8 @@ const within = <A extends unknown[], R>(ms: number, name: string, fn: (...args: 
 };
 
 export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxAdapter {
-  const limit = cfg.AGENTBASE_PROVIDER_CALL_SECONDS * 1000;
-  // A build has its own deadline (AGENTBASE_IMAGE_BUILD_MINUTES), so buildImage is left as it is.
+  const limit = cfg.timeouts.providerCallSeconds * 1000;
+  // A build has its own deadline (timeouts.imageBuildMinutes), so buildImage is left as it is.
   const driver: Driver = {
     ...raw,
     create: within(limit, "create", raw.create),
@@ -85,7 +67,7 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
     ensureImage: driver.buildImage && (async (spec, lock, progress) => {
       if (spec.image !== null) return;
       await ensureImage(driver, recipe, {
-        lock, progress, log: console.log, timeoutMs: cfg.AGENTBASE_IMAGE_BUILD_MINUTES * 60_000, pollMs: cfg.AGENTBASE_IMAGE_POLL_SECONDS * 1000,
+        lock, progress, log: console.log, timeoutMs: cfg.timeouts.imageBuildMinutes * 60_000, pollMs: cfg.timeouts.imagePollSeconds * 1000,
       });
     }),
     create: driver.create,
@@ -114,5 +96,6 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
     async kill(id, pid) {
       await exec(id, `kill -- -${Pid.parse(pid)} 2>/dev/null; true`);
     },
+    run: (id, command) => exec(id, command),
   };
 }
