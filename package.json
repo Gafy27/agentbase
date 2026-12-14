@@ -1,17 +1,18 @@
 {
   "name": "agentbase",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "agentbase control plane. Phase 1: P1.1 agent spec, P1.2 storage and keys, P1.3 session API. Phase 2: P2.1 turn worker.",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
+    "prepack": "npm run build",
+    "init": "node src/cli/bin.ts init",
+    "start": "node src/serve/main.ts",
+    "cli": "node src/cli/bin.ts",
+    "claude": "node src/cli/bin.ts claude",
     "test": "node --test \"src/**/*.test.ts\"",
-    "start": "node --env-file-if-exists=.env src/serve/main.ts",
-    "cli": "node --env-file-if-exists=.env src/cli/bin.ts",
-    "claude": "node --env-file-if-exists=.env src/cli/bin.ts claude",
-    "build:cli": "rm -rf packages/cli/dist && tsc -p packages/cli/tsconfig.json",
-    "release-check": "node --env-file-if-exists=.env src/sandbox/release-check.ts"
+    "typecheck": "tsc -p tsconfig.json",
+    "release-check": "node --experimental-strip-types src/sandbox/release-check.ts"
   },
   "dependencies": {
     "@daytonaio/sdk": "^0.234.1",
@@ -31,6 +32,15 @@
     "typescript": "^5.9.3"
   },
   "engines": {
-    "node": ">=22.5"
-  }
+    "node": ">=22.18"
+  },
+  "bin": {
+    "agentbase": "dist/cli/bin.js"
+  },
+  "files": [
+    "dist",
+    "image",
+    "install.sh",
+    "README.md"
+  ]
 }

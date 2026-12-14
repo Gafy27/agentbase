@@ -12,8 +12,10 @@ export const NATIVE_DIR = `"$HOME/.agentbase/native/claude"`;
 
 /** The config directory of one interactive session on a shared machine: its own login and its own conversation files. `id` is a UUID the server made. */
 export const sessionDir = (id: string) => `"$HOME/.agentbase/sessions/${id}/claude"`;
+/** The OS-level home of one session: git config, gh and caches. It is set as HOME in the session's terminal, and the work dir is under it. */
+export const sessionHome = (id: string) => `"$HOME/.agentbase/sessions/${id}/home"`;
 /** The working directory of one session: its own git worktree, or an empty directory when no repo is named (src/session/workspace.ts). */
-export const sessionWorkdir = (id: string) => `"$HOME/.agentbase/sessions/${id}/work"`;
+export const sessionWorkdir = (id: string) => `"$HOME/.agentbase/sessions/${id}/home/work"`;
 
 
 /** The shape of Claude Code's own credentials file. The refresh token is what lets the sandbox refresh the login itself. */

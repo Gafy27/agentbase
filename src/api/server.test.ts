@@ -5,22 +5,24 @@ import { randomBytes } from "node:crypto";
 import { Config } from "../config.ts";
 import { tempDb } from "../test-db.ts";
 import { createServer } from "./server.ts";
+import { DeviceHub, hashToken } from "./device.ts";
 
 const TOKEN = randomBytes(32).toString("base64url");
 const probe = async (_provider: string, key: string) => { if (key !== "e2b-good-key") throw new Error(`unknown key ${key}`); };
 const CREDENTIALS = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-subscription-token", refreshToken: "sk-ant-ort01-refresh", expiresAt: Date.now() + 3_600_000 } });
 
-/** One server over a temporary SQLite file, listening on a free port. Closed when the test ends. */
-async function setup(t: { after: (fn: () => void) => void }) {
+/** One server over a temporary SQLite file, listening on a free port. Closed when the test ends. `db` and `hub` are the server's own. */
+async function setupWith(t: { after: (fn: () => void) => void }, timeouts: Record<string, number> = {}) {
   const db = tempDb();
-  const config = Config.parse({ dataDir: db.dir, token: TOKEN, sealKey: randomBytes(32).toString("base64") });
-  const server = createServer(db, { config, secret: Buffer.alloc(32, 1), probe }).listen(0);
+  const config = Config.parse({ dataDir: db.dir, token: TOKEN, sealKey: randomBytes(32).toString("base64"), timeouts });
+  const hub = new DeviceHub();
+  const server = createServer(db, { config, secret: Buffer.alloc(32, 1), probe, hub }).listen(0);
   t.after(() => {
     server.close();
     db.close();
   });
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return async (method: string, path: string, body?: unknown, token = TOKEN) => {
+  const call = async (method: string, path: string, body?: unknown, token = TOKEN) => {
     const res = await fetch(base + path, {
       method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -28,6 +30,11 @@ async function setup(t: { after: (fn: () => void) => void }) {
     const text = await res.text();
     return { status: res.status, text, body: text ? JSON.parse(text) as any : undefined };
   };
+  return { call, db, hub };
+}
+
+async function setup(t: { after: (fn: () => void) => void }) {
+  return (await setupWith(t)).call;
 }
 
 test("every call needs the config's token", async (t) => {
@@ -82,11 +89,10 @@ test("a connection's key is sealed on arrival and never returned; a private addr
   assert.equal((await call("GET", "/connections")).body.length, 1);
 });
 
-test("GitHub's device flow is not offered without its App; the connector list names the kinds (P15.2 D10)", async (t) => {
+test("GitHub is a token connection like Bitbucket; the connector list names the kinds (P15.2 D10)", async (t) => {
   const call = await setup(t);
-  assert.equal((await call("POST", "/connect/github", {})).status, 409);
   const kinds = (await call("GET", "/connectors")).body.map((c: { name: string; connect: string }) => [c.name, c.connect]);
-  assert.deepEqual(kinds, [["firecrawl", "secret"], ["github", "device"], ["mcp", "upstream"]]);
+  assert.deepEqual(kinds, [["firecrawl", "secret"], ["github", "secret"], ["mcp", "upstream"], ["bitbucket", "secret"]]);
 });
 
 test("a session needs an InstaBox machine that is running; ending a session with no login changes nothing (P18.2 D8)", async (t) => {
@@ -95,4 +101,48 @@ test("a session needs an InstaBox machine that is running; ending a session with
   assert.equal((await call("POST", "/claude-session", { name: "dev" })).status, 409);
   assert.equal((await call("POST", "/claude-session", { name: "missing" })).status, 404);
   assert.equal((await call("POST", "/claude-session/end", { name: "dev", session: "9b1e5a36-6f1d-4c1e-8a4f-2d7c1b0e5f10" })).status, 204);
+});
+
+test("a device machine's token is shown once, and only its hash is stored (docs/device-sandboxes.md, step 2)", async (t) => {
+  const { call, db } = await setupWith(t);
+  const made = await call("POST", "/machines", { name: "fitlet", provider: "device" });
+  assert.equal(made.status, 201);
+  assert.equal(made.body.provider, "device");
+  const token = made.body.token as string;
+  assert.ok(token.length >= 40);
+
+  const again = await call("POST", "/machines", { name: "fitlet", provider: "device" });
+  assert.equal(again.status, 409);
+  assert.equal(again.body.token, undefined);
+
+  assert.doesNotMatch((await call("GET", "/machines")).text, new RegExp(token));
+  const stored = db.query("SELECT * FROM machines WHERE name = 'fitlet'") as Record<string, unknown>[];
+  assert.doesNotMatch(JSON.stringify(stored), new RegExp(token));
+  assert.equal(stored[0]!.device_token_hash, hashToken(token));
+});
+
+test("a device polls with its own token; a command runs on it and its result comes back (docs/device-sandboxes.md, step 3)", async (t) => {
+  const { call, hub } = await setupWith(t, { devicePollSeconds: 1 });
+  const fitlet = (await call("POST", "/machines", { name: "fitlet", provider: "device" })).body;
+  const other = (await call("POST", "/machines", { name: "other", provider: "device" })).body;
+
+  assert.equal((await call("POST", "/device/poll", undefined, TOKEN)).status, 401);
+  assert.equal((await call("POST", "/device/poll", undefined, "wrong")).status, 401);
+  assert.equal((await call("POST", "/device/poll", undefined, fitlet.token)).status, 204);
+
+  const answer = hub.run(fitlet.id, "echo hi", 5_000);
+  const job = (await call("POST", "/device/poll", undefined, fitlet.token)).body;
+  assert.deepEqual(job.command, "echo hi");
+
+  // A result from another device does not answer this job.
+  assert.equal((await call("POST", "/device/result", { id: job.id, exit: 0, stdout: "x" }, other.token)).status, 404);
+  assert.equal((await call("POST", "/device/result", { id: job.id, exit: 0, stdout: "hi\n" }, fitlet.token)).status, 204);
+  assert.deepEqual(await answer, { exit: 0, stdout: "hi\n" });
+});
+
+test("removing a device machine revokes its token (docs/device-sandboxes.md, step 2)", async (t) => {
+  const { call } = await setupWith(t, { devicePollSeconds: 1 });
+  const fitlet = (await call("POST", "/machines", { name: "fitlet", provider: "device" })).body;
+  assert.equal((await call("DELETE", "/machines/fitlet")).status, 204);
+  assert.equal((await call("POST", "/device/poll", undefined, fitlet.token)).status, 401);
 });

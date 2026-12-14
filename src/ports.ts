@@ -2,7 +2,7 @@
 // one adapter of these shapes. The one process (src/serve/main.ts) has no worker; this file is only the shapes.
 
 import type { Harness } from "./harness/spec.ts";
-import type { Provider, SandboxRecord } from "./sandbox/record.ts";
+import type { KeyedProvider, SandboxRecord } from "./sandbox/record.ts";
 import type { HarnessSpec, Launch } from "./harness/spec.ts";
 import type { BuildLock, BuildState } from "./sandbox/provision.ts";
 import type { OpenPty } from "./sandbox/pty.ts";
@@ -51,6 +51,6 @@ export interface HarnessAdapter {
 
 export interface Adapters {
   /** The sandbox adapter for one provider, built from the key of one connection (P8.1 D5). Nothing here reads the environment. */
-  sandbox(provider: Provider, apiKey: string): SandboxAdapter;
+  sandbox(provider: KeyedProvider, apiKey: string): SandboxAdapter;
   harnesses: Record<Harness, HarnessAdapter>;
 }

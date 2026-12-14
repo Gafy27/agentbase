@@ -13,20 +13,13 @@ export const RANDOM_BYTES = 32;
 
 /**
  * The connector settings, named as the connector definitions name them (src/connectors/*\/definition.ts). A host left unset turns its
- * connector off, except firecrawl and mcp, whose hosts default to the gateway. GitHub needs its App's keys before its host is set.
+ * connector off, except firecrawl and mcp, whose hosts default to the gateway.
  */
 const Connectors = z.object({
   AGENTBASE_FIRECRAWL_URL: z.url().optional(),
   AGENTBASE_FIRECRAWL_UPSTREAM: z.url().default("https://api.firecrawl.dev"),
   AGENTBASE_MCP_URL: z.url().optional(),
-  AGENTBASE_GITHUB_URL: z.url().optional(),
-  AGENTBASE_GITHUB_UPSTREAM: z.url().default("https://github.com"),
-  AGENTBASE_GITHUB_API_UPSTREAM: z.url().default("https://api.github.com"),
-  AGENTBASE_GITHUB_APP_ID: z.string().min(1).optional(),
-  AGENTBASE_GITHUB_APP_KEY: z.string().min(1).optional(),
-  AGENTBASE_GITHUB_APP_SLUG: z.string().min(1).optional(),
-  AGENTBASE_GITHUB_BOT_ID: z.coerce.number().int().positive().optional(),
-  AGENTBASE_GITHUB_CLIENT_ID: z.string().min(1).optional(),
+  AGENTBASE_BITBUCKET_API: z.url().default("https://api.bitbucket.org/2.0"),
 });
 
 export const Config = z
@@ -60,6 +53,10 @@ export const Config = z
         proxyRequestMs: Positive.default(600_000),
         /** How long the one-hour SSH certificate the CLI asks for lasts (the session's length, not more). */
         sshCertificateSeconds: Positive.default(3600),
+        /** How long a device daemon's poll waits for a command before it is answered with none (src/api/device.ts). */
+        devicePollSeconds: Positive.default(25),
+        /** How long a command sent to a device may take before the caller gives up on it. */
+        deviceCommandSeconds: Positive.default(600),
       })
       .prefault({}),
     limits: z.object({ inFlight: Positive.default(8), retryAfterSeconds: Positive.default(1) }).prefault({}),

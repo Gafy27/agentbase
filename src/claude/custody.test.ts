@@ -22,12 +22,12 @@ import {
 
 /** Each test gets its own config directory, so the real ~/.config is never touched. */
 function isolate(): () => void {
-  const previous = process.env.XDG_CONFIG_HOME;
-  process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "agentbase-custody-"));
+  const previous = process.env.HOME;
+  process.env.HOME = mkdtempSync(join(tmpdir(), "agentbase-custody-"));
   return () => {
-    rmSync(process.env.XDG_CONFIG_HOME!, { recursive: true, force: true });
-    if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
-    else process.env.XDG_CONFIG_HOME = previous;
+    rmSync(process.env.HOME!, { recursive: true, force: true });
+    process.env.HOME = previous!;
+
   };
 }
 
@@ -128,7 +128,7 @@ test("a machine record keeps its name, provider and sandbox id, and is replaced 
 test("a store file that does not match the schema is refused, not guessed at", () => {
   const done = isolate();
   try {
-    mkdirSync(join(process.env.XDG_CONFIG_HOME!, "agentbase"), { recursive: true });
+    mkdirSync(join(process.env.HOME!, ".config", "agentbase"), { recursive: true });
     writeFileSync(storePath(), JSON.stringify([{ type: "provider", name: "unknown", secret: "x", added_at: "2026-12-12T00:00:00Z" }]));
     assert.throws(() => status());
   } finally {

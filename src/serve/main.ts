@@ -17,7 +17,7 @@ const secret = VaultKey.parse(config.sealKey);
 const db = open(config.dbFile);
 const api = createServer(db, { config, secret });
 const gateway = createGateway(db, {
-  AGENTBASE_SECRET_KEY: secret,
+  sealKey: secret,
   ...config.connectors,
   AGENTBASE_PROXY_MAX_IN_FLIGHT: config.limits.inFlight,
   AGENTBASE_PROXY_REQUEST_MS: config.timeouts.proxyRequestMs,

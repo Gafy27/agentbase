@@ -51,8 +51,8 @@ export interface Ask {
 }
 
 /** The store's path, beside the CLI's config file: `~/.config/agentbase/store.json` (C2). */
-/** The store sits beside the CLI's settings, as it always has: under XDG_CONFIG_HOME, or ~/.config (P19.4). */
-export const storePath = () => join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "agentbase", "store.json");
+/** The store sits beside the CLI's settings, as it always has: under ~/.config (P19.4). */
+export const storePath = () => join(homedir(), ".config", "agentbase", "store.json");
 
 /** One key per slot: one model credential, one per provider, one per machine name. A new item replaces the old one. */
 const slot = (item: Item) => (item.type === "model" ? "model" : item.type === "machine" ? `machine:${item.name}` : `provider:${item.name}`);
@@ -109,6 +109,9 @@ export function providerKey(name: PairableProvider): string | undefined {
   const item = readStore().find((i) => i.type === "provider" && i.name === name);
   return item && "secret" in item ? item.secret : undefined;
 }
+
+/** The providers paired in the store, in the order they were paired. A new machine is created on one of these. */
+export const pairedProviders = (): PairableProvider[] => readStore().flatMap((i) => (i.type === "provider" ? [i.name] : []));
 
 /** D3: the machines the store knows, by name. */
 export const machines = () => readStore().filter((i): i is z.infer<typeof MachineItem> => i.type === "machine");

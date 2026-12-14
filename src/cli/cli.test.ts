@@ -43,7 +43,16 @@ test("the command table is init, claude, machines, provider, connect and login c
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const usage = cli(home, "--help").stdout;
   assert.deepEqual(usage.split("\n").slice(1).filter(Boolean).map((l) => l.trim().replace(/^agentbase /, "")), [
-    "init", "claude", "sessions", "login claude", "machines create", "machines list", "machines delete",
+    "init", "claude", "daemon", "sessions", "login claude", "machines create", "machines list", "machines delete",
     "provider add", "provider list", "provider remove", "connect", "connect list", "disconnect",
   ]);
+});
+
+test("provider add takes no device: a device is a machine, and the key prompt is never reached (docs/device-sandboxes.md)", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "agentbase-device-provider-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const res = cli(home, "provider", "add", "device", "fitlet");
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /expected one of "e2b"\|"daytona"\|"instabox"\|"freestyle"/);
+  assert.doesNotMatch(res.stdout + res.stderr, /API key/);
 });

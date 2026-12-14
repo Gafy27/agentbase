@@ -2,15 +2,32 @@
 // CPU and memory can be set only when creating from an image, not from a snapshot (P1.1 B-14), so the snapshot's size applies.
 
 import { randomUUID } from "node:crypto";
-import { Daytona, DaytonaNotFoundError } from "@daytonaio/sdk";
+import { fileURLToPath } from "node:url";
+import { Daytona, DaytonaNotFoundError, Image } from "@daytonaio/sdk";
 import { SandboxGoneError } from "../ports.ts";
 import type { Config } from "../config.ts";
 import { imageName, TAG, type Driver } from "./adapter.ts";
+
+/** The base image's Dockerfile (image/Dockerfile). Daytona builds its snapshot from it under the name the recipe gives. */
+const DOCKERFILE = fileURLToPath(new URL("../../image/Dockerfile", import.meta.url));
 
 /** P8.1 D5: the client is built with the key the worker opened for it; nothing is read from the environment. */
 export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver {
   const daytona = new Daytona({ apiKey });
   return {
+    async hasImage(name) {
+      try {
+        await daytona.snapshot.get(name);
+        return true;
+      } catch (err) {
+        if (err instanceof DaytonaNotFoundError) return false;
+        throw err;
+      }
+    },
+    async buildImage(name, _steps, log) {
+      // Built from the same Dockerfile the other providers take their RUN steps from, so the snapshot holds the same tools.
+      await daytona.snapshot.create({ name, image: Image.fromDockerfile(DOCKERFILE) }, { onLogs: log });
+    },
     async create(spec, tag) {
       const box = await daytona.create({
         snapshot: imageName(spec, base),

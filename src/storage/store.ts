@@ -5,7 +5,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { Slug, type SandboxRecord } from "../sandbox/record.ts";
+import { DEFAULT_TIMEOUT_MINUTES, Slug, type SandboxRecord } from "../sandbox/record.ts";
 import {
   Caller, ClaudeSessionRow, ConnectionAccess, ConnectorName, MachineRow, ProviderConnection, SandboxKey, SubscriptionSealed, ToolConnection, ToolConnectionView, UserRow,
 } from "./entities.ts";
@@ -75,6 +75,9 @@ export function migrate(db: Db): void {
     // CREATE TABLE IF NOT EXISTS does not add a column to a table an earlier start made, so a database from before sessions were recorded gets it here.
     const columns = db.query("PRAGMA table_info(placeholders)") as { name: string }[];
     if (!columns.some((c) => c.name === "session")) db.exec("ALTER TABLE placeholders ADD COLUMN session TEXT");
+    // Same for the device token hash, on a database made before devices existed.
+    const machineColumns = db.query("PRAGMA table_info(machines)") as { name: string }[];
+    if (!machineColumns.some((c) => c.name === "device_token_hash")) db.exec("ALTER TABLE machines ADD COLUMN device_token_hash TEXT");
   });
 }
 
@@ -113,6 +116,28 @@ export function createMachine(db: Db, user: string, name: string, record: Sandbo
       [randomUUID(), user, name, record.provider, record.cpu, record.memory_gib, record.image, record.timeout_minutes, record.connection]);
     return { machine: getMachine(db, user, name), created: true };
   });
+}
+
+/**
+ * A device machine (docs/device-sandboxes.md): the computer the owner runs the daemon on. Only the token's hash is stored. A name that is
+ * already live is a conflict, so a second token is never issued for it; remove the machine to get a new one.
+ */
+export function createDeviceMachine(db: Db, user: string, name: string, tokenHash: string): MachineRow {
+  return db.transaction(() => {
+    const [existing] = many(db, MachineRow, `SELECT ${MACHINE_COLUMNS} FROM machines WHERE user_id = ? AND name = ? AND ${LIVE}`, [user, name]);
+    if (existing) throw new ConflictError(`${name} already exists; machines delete ${name} removes it, then create it again for a new token`);
+    db.query(
+      "INSERT INTO machines (id, user_id, name, provider, timeout_minutes, device_token_hash) VALUES (?, ?, ?, 'device', ?, ?)",
+      [randomUUID(), user, name, DEFAULT_TIMEOUT_MINUTES, tokenHash]);
+    return getMachine(db, user, name);
+  });
+}
+
+/** The live device machine a daemon's token belongs to, or null. The token itself never reaches the store: only its hash does. */
+export function deviceByToken(db: Db, tokenHash: string): { id: string; user_id: string } | null {
+  const [row] = many(db, z.object({ id: z.uuid(), user_id: z.uuid() }),
+    `SELECT id, user_id FROM machines WHERE device_token_hash = ? AND provider = 'device' AND ${LIVE}`, [tokenHash]);
+  return row ?? null;
 }
 
 /** Marks the machine destroyed and deletes its placeholders, so a copy taken from its sandbox stops working at once (P19.2 D1). */

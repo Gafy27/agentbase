@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 import type { Hooks, SandboxFile, ToolConnection, ToolServer } from "../gateway/definition.ts";
+import { open } from "../credentials/vault.ts";
 import { envOf } from "../gateway/config.ts";
 import { registry } from "../gateway/registry.ts";
 import { quote } from "../sandbox/adapter.ts";
@@ -13,7 +14,7 @@ import { mintPlaceholder, usableToolConnections, type Db } from "../storage/stor
 import { DEFAULT_PERMISSIONS } from "./defaults.ts";
 
 /** The settings the planner reads: the connector settings (the gateway addresses), as the gateway config names them. */
-export interface LaunchConfig { tools: { env: Record<string, unknown> } }
+export interface LaunchConfig { tools: { env: Record<string, unknown> }; secret: Buffer }
 
 export const LaunchInput = z.object({
   user: z.uuid(),
@@ -30,11 +31,9 @@ export interface LaunchPlan {
   /** Connector placeholders and gateway addresses. Never a credential (L1). */
   env: Record<string, string>;
   spec: HarnessSpec;
-  /** Files the sandbox needs before the harness runs (the GitHub helpers), and the directories to put first on its PATH. */
+  /** Files the sandbox needs before the harness runs (the GitHub helpers and token file), and the directories to put first on its PATH. */
   files: SandboxFile[];
   path: string[];
-  /** Commands run after the files are placed and before the harness, in the sandbox's environment (see the connector hook sandboxSetup). */
-  setup: string[];
   /** What was wired and what was skipped, for the CLI to show. */
   notices: string[];
 }
@@ -44,11 +43,12 @@ export interface LaunchPlan {
  * whose definition says `one` uses one connection; any other is named as skipped. A connector not enabled on this service is skipped and named.
  */
 async function planTools(db: Db, cfg: LaunchConfig, user: string) {
-  const planned: { name: string; address: string; connection: ToolConnection; scope: unknown; hooks: Hooks }[] = [];
+  const planned: { name: string; address: string; connection: ToolConnection; scope: unknown; hooks: Hooks; key?: string }[] = [];
   const notices: string[] = [];
   for (const def of registry) {
     if (!def.options || def.defaults === undefined) continue;
-    const address = def.host ? cfg.tools.env[def.host] : undefined;
+    // A connector with no host is given directly (no gateway address), so it is always enabled.
+    const address = def.host === undefined ? "" : cfg.tools.env[def.host];
     if (typeof address !== "string") {
       notices.push(`${def.name}: skipped, not enabled on this service`);
       continue;
@@ -68,7 +68,11 @@ async function planTools(db: Db, cfg: LaunchConfig, user: string) {
       notices.push(`${def.name}: skipped, ${candidates.length ? reasons[0] : "no connection"}`);
       continue;
     }
-    for (const c of chosen) planned.push({ name: def.name, address, connection: c.connection, scope: c.scope, hooks });
+    for (const c of chosen) {
+      // A direct connector's key is opened here, for the sandbox only; the gateway never sees it.
+      const key = def.credential === "direct" && c.connection.sealed ? open(cfg.secret, Buffer.from(c.connection.sealed)) : undefined;
+      planned.push({ name: def.name, address, connection: c.connection, scope: c.scope, hooks, key });
+    }
     notices.push(`${def.name}: connected, ${chosen.length} ${def.unit ?? "connection"}${chosen.length === 1 ? "" : "s"}`);
   }
   return { planned, notices };
@@ -80,18 +84,16 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
   const env: Record<string, string> = {};
   const files: SandboxFile[] = [];
   const path: string[] = [];
-  const setup: string[] = [];
   const servers: ToolServer[] = [];
   for (const tool of planned) {
     const placeholder = mintPlaceholder(db, input.user, input.machine, tool.name, tool.connection.id, tool.scope, input.session);
-    const given = { address: tool.address, placeholder, connection: tool.connection, scope: tool.scope, session: input.session };
+    const given = { address: tool.address, placeholder, connection: tool.connection, scope: tool.scope, session: input.session, key: tool.key };
     Object.assign(env, tool.hooks.sandbox?.(given) ?? {});
     const extra = tool.hooks.sandboxFiles?.(given);
     if (extra) {
       files.push(...extra.files);
       path.push(...extra.path);
     }
-    setup.push(...(tool.hooks.sandboxSetup?.(given) ?? []));
     servers.push(...(tool.hooks.servers?.({ address: tool.address, placeholder, connection: tool.connection }) ?? []));
   }
   const base: HarnessSpec = {
@@ -106,7 +108,7 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
     mcp_servers: servers,
     permissions: { ...base.permissions, allow: [...base.permissions.allow, ...servers.map((s) => ({ tool: `mcp__${s.name}`, match: null }))] },
   };
-  return { env, spec, files, path, setup, notices };
+  return { env, spec, files, path, notices };
 }
 
 /** The environment a plan's commands run with: the plan's variables, and its PATH directories first. */
@@ -120,10 +122,6 @@ const envPrefix = (plan: LaunchPlan): string[] => {
 /** The command a sandbox runs: the plan's environment, then the adapter's command for the launch. */
 export const launchCommand = (adapter: HarnessAdapter, plan: LaunchPlan, launch: Launch): string =>
   [envPrefix(plan).join(" "), adapter.command(plan.spec, launch)].filter(Boolean).join(" ");
-
-/** The setup commands, run with the plan's environment in one shell. Empty when the plan has none. */
-export const setupCommand = (plan: LaunchPlan): string =>
-  plan.setup.length === 0 ? "" : [envPrefix(plan).join(" "), "sh -c", quote(plan.setup.join("; "))].filter(Boolean).join(" ");
 
 /** The command that writes a plan's files into the sandbox, each with its mode. Content goes as base64, so no quoting can break it. */
 export const placeFiles = (files: SandboxFile[]): string => files.map((file) => {

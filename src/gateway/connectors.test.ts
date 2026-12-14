@@ -39,7 +39,7 @@ async function setup() {
   const connectors = Config.parse({
     connectors: { AGENTBASE_FIRECRAWL_URL: `https://${FIRECRAWL_HOST}`, AGENTBASE_FIRECRAWL_UPSTREAM: firecrawlApi.url },
   }).connectors;
-  const gateway = createGateway(db, { AGENTBASE_SECRET_KEY: KEY, ...connectors }, [firecrawlDefinition]);
+  const gateway = createGateway(db, { sealKey: KEY, ...connectors }, [firecrawlDefinition]);
   const url = await listen(gateway);
   const personal = await saveToolConnection(db, user, { connector: "firecrawl", account: "", sealed: seal(KEY, FIRECRAWL_KEY) });
   const placeholder = mintPlaceholder(db, user, machine, "firecrawl", personal);

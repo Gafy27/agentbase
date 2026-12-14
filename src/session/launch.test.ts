@@ -25,7 +25,7 @@ function setup(t: { after: (fn: () => void) => void }) {
 
 test("with no connections, every connector is named as skipped and none is wired (P18.1 L1)", async (t) => {
   const { db, input } = setup(t);
-  const plan = await planLaunch(db, { tools }, input);
+  const plan = await planLaunch(db, { tools, secret: KEY }, input);
   assert.deepEqual(plan.env, {});
   assert.deepEqual(plan.spec.mcp_servers, []);
   assert.ok(plan.notices.some((n) => n.startsWith("firecrawl: skipped")));
@@ -34,9 +34,24 @@ test("with no connections, every connector is named as skipped and none is wired
 test("a connection is wired as a placeholder bound to the machine, and its tool is allowed (P18.1 L1, P19.2 D1)", async (t) => {
   const { db, user, input } = setup(t);
   saveToolConnection(db, user, { connector: "firecrawl", account: "", sealed: seal(KEY, "fc-test-key") });
-  const plan = await planLaunch(db, { tools }, input);
+  const plan = await planLaunch(db, { tools, secret: KEY }, input);
   const values = Object.values(plan.env);
   assert.ok(values.some((v) => /^agb_[A-Za-z0-9_-]{43}$/.test(v)), "the environment carries a placeholder, never the key");
   assert.ok(!values.includes("fc-test-key"));
   assert.ok(plan.notices.includes("firecrawl: connected, 1 key"));
+});
+
+test("a Bitbucket key goes to the sandbox itself, never a placeholder or the gateway (direct credential)", async (t) => {
+  const { db, user, input } = setup(t);
+  saveToolConnection(db, user, { connector: "bitbucket", account: "", sealed: seal(KEY, "bb-test-key") });
+  const plan = await planLaunch(db, { tools, secret: KEY }, input);
+  assert.equal(plan.env.BITBUCKET_API_KEY, "bb-test-key");
+  assert.equal(plan.env.BITBUCKET_API_URL, Config.parse({}).connectors.AGENTBASE_BITBUCKET_API);
+  assert.ok(!Object.values(plan.env).some((v) => /^agb_/.test(v)), "no placeholder for a direct connector");
+});
+
+test("with no Bitbucket key, the connector is skipped and named", async (t) => {
+  const { db, input } = setup(t);
+  const plan = await planLaunch(db, { tools, secret: KEY }, input);
+  assert.ok(plan.notices.some((n) => n.startsWith("bitbucket: skipped")));
 });

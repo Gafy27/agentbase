@@ -1,7 +1,7 @@
 // The session API for one local user (P20.3.5, P20.4.3). Every call is the local user, who presents the token in the config.
 // Requests are parsed with zod, rows are zod-parsed by the store, and the only other input is the config.
 
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { createServer as httpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { json } from "node:stream/consumers";
 import { WebSocketServer } from "ws";
@@ -13,25 +13,26 @@ import { seal } from "../credentials/vault.ts";
 import { checkKey, sandboxAdapters } from "../sandbox/index.ts";
 import type { Adapters } from "../ports.ts";
 import { SandboxGoneError } from "../ports.ts";
-import { ConnectionName, DEFAULT_CONNECTION, KeyedProvider, SandboxId, SandboxRecordSchema } from "../sandbox/record.ts";
+import { ConnectionName, DEFAULT_CONNECTION, KeyedProvider, ProviderName, SandboxId, SandboxRecordSchema } from "../sandbox/record.ts";
 import { envOf } from "../gateway/config.ts";
-import { ConnectorRefused, UserHostStored, type Definition, type Device, type Env } from "../gateway/definition.ts";
+import { ConnectorRefused, UserHostStored, type Definition, type Env } from "../gateway/definition.ts";
 import { guard, systemResolver, type Resolver } from "../gateway/ssrf.ts";
 import { registry } from "../gateway/registry.ts";
-import { ConnectionAccess, ConnectorName } from "../storage/entities.ts";
+import { ConnectorName } from "../storage/entities.ts";
 import {
-  ConflictError, connectSubscription, createMachine, destroyMachine, getMachine, init, listClaudeSessions, listConnections, listMachines,
-  listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, type Db,
+  ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, getMachine, init, listClaudeSessions,
+  listConnections, listMachines, listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, type Db,
 } from "../storage/store.ts";
 import { endClaudeSession, startClaudeSession, type SessionDeps } from "../session/interactive.ts";
 import { endSession } from "../gateway/sessions.ts";
 import { serveTerminal, sshAttach } from "../session/terminal.ts";
 import { RepoUrl } from "../session/workspace.ts";
 import { memoryBuildLock } from "../sandbox/provision.ts";
+import { DeviceHub, DeviceResult, hashToken, newDeviceToken } from "./device.ts";
 
 // --- Request shapes ---
 
-const MachineCreate = z.looseObject({ name: SandboxId });
+const MachineCreate = z.looseObject({ name: SandboxId, provider: ProviderName.optional() });
 const SubscriptionAdd = z.strictObject({ provider: z.literal("anthropic"), credentials: z.string().min(1) });
 // P8.1 D2: the key arrives once, in this body, and is never returned. Its shape is checked by the provider.
 const ProviderAdd = z.strictObject({ provider: KeyedProvider, name: ConnectionName.default(DEFAULT_CONNECTION), key: z.string().min(1) });
@@ -42,16 +43,11 @@ const ProviderQuery = z.strictObject({ name: ConnectionName.default(DEFAULT_CONN
 const ClaudeSessionBody = z.strictObject({ name: SandboxId, model: z.string().min(1).optional(), repo: RepoUrl.optional(), resume: z.uuid().optional() });
 const ClaudeSessionEndBody = z.strictObject({ name: SandboxId, session: z.uuid() });
 const ClaudeSshBody = z.strictObject({ name: SandboxId, session: z.uuid(), publicKey: z.string().min(1) });
-/** What a device flow's choice names: one option of the poll's list, some of its items, and an access the device allows. */
-const FlowChoice = z.strictObject({ group: z.number().int(), items: z.array(z.number().int()).min(1), access: ConnectionAccess });
 /** Subscription lifetime: a stored login stays usable this long. Its access token expires sooner; the refresh token keeps it alive. */
 const SUBSCRIPTION_MS = 365 * 24 * 60 * 60 * 1000;
 
 type Probe = typeof checkKey;
 type Reply = [status: number, body: unknown];
-
-/** A device flow in progress. Its state keeps only what the choice needs; it lives in memory until chosen or expired. */
-interface Flow { connector: string; device: Device; state: unknown; access: string[]; expires: number }
 
 /** P15.1 D4: an address the guard refuses when a connection is added. The message names the class, never the address. */
 class AddressRefusedError extends Error {}
@@ -59,10 +55,12 @@ class AddressRefusedError extends Error {}
 class KeyRefusedError extends Error {}
 
 interface Ctx {
-  db: Db; user: string; probe: Probe; env: Env; sendHttp: typeof fetch; resolve: Resolver; session: SessionDeps;
-  flows: Map<string, Flow>; req: IncomingMessage; res: ServerResponse; url: URL; id: string; flow: string;
+  db: Db; user: string; probe: Probe; env: Env; resolve: Resolver; session: SessionDeps;
+  req: IncomingMessage; res: ServerResponse; url: URL; id: string;
   /** The start command of each session this process started (src/session/terminal.ts). */
   commands: Map<string, string>; sshSeconds: number;
+  /** A device call's machine id, set only when the device's own token was presented (src/api/device.ts). */
+  device: string | null; hub: DeviceHub; pollMs: number;
 }
 
 const body = <T extends z.ZodType>(c: Ctx, schema: T) => json(c.req).then((raw) => schema.parse(raw));
@@ -74,8 +72,9 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   "GET /machines/:id/sessions": async (c) => [200, listClaudeSessions(c.db, c.user, getMachine(c.db, c.user, c.id).id)],
   // P5.1 D7: the record's fields are checked by SandboxRecordSchema; the body only needs its name here.
   "POST /machines": async (c) => {
-    const { name, ...block } = await body(c, MachineCreate);
-    const { machine, created } = createMachine(c.db, c.user, name, SandboxRecordSchema.parse(block));
+    const { name, provider, ...block } = await body(c, MachineCreate);
+    if (provider === "device") return deviceMachine(c, name);
+    const { machine, created } = createMachine(c.db, c.user, name, SandboxRecordSchema.parse({ provider, ...block }));
     return [created ? 201 : 200, machine];
   },
   "DELETE /machines/:id": async (c) => {
@@ -129,6 +128,19 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [204, undefined];
   },
 
+  // The device side (docs/device-sandboxes.md). The device's own token is checked before these run (the handler below).
+  "POST /device/poll": async (c) => {
+    if (c.device === null) return [401, undefined];
+    const job = await c.hub.poll(c.device, c.pollMs);
+    return job ? [200, job] : [204, undefined];
+  },
+  "POST /device/result": async (c) => {
+    if (c.device === null) return [401, undefined];
+    const result = await body(c, DeviceResult);
+    if (!c.hub.report(c.device, result)) throw new NotFoundError("no command waits for this result");
+    return [204, undefined];
+  },
+
   "GET /connections": async (c) => [200, listToolConnections(c.db, c.user)],
   "GET /connectors": async () => [200, registry.filter((d) => d.connect !== "none").map((d) => ({ name: d.name, connect: d.connect, fields: d.fields }))],
   "POST /connections": async (c) => {
@@ -144,15 +156,14 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     removeToolConnection(c.db, c.user, c.id);
     return [204, undefined];
   },
-  // A device connector (GitHub): starts a flow the person authorizes, then posts the choice of what the connection covers to the same flow.
-  "POST /connect/:id": async (c) => startFlow(c, c.id),
-  "POST /connect/:id/:flow": async (c) => {
-    const raw = await json(c.req).catch(() => undefined);
-    const flow = flowOf(c, c.id, c.flow);
-    if (raw === undefined) return [200, await pollFlow(c, flow)];
-    return finishFlow(c, c.flow, flow, FlowChoice.parse(raw));
-  },
 };
+
+/** A device is a machine whose computer runs the daemon. Its token is returned here once; only its hash is stored. */
+function deviceMachine(c: Ctx, name: string): Reply {
+  const token = newDeviceToken();
+  const machine = createDeviceMachine(c.db, c.user, name, hashToken(token));
+  return [201, { ...machine, token }];
+}
 
 /** P15.1 D1, D4, D8: an upstream connection is checked by the guard at add time, sealed as one blob, and returned with its host. */
 async function addUpstream(c: Ctx, def: Definition, fields: Record<string, unknown>): Promise<Reply> {
@@ -166,53 +177,6 @@ async function addUpstream(c: Ctx, def: Definition, fields: Record<string, unkno
   const host = String(made.details.host);
   const id = saveToolConnection(c.db, c.user, { connector: def.name, account: made.account, sealed: seal(c.session.secret, JSON.stringify(stored)), details: made.details });
   return [201, { id, connector: def.name, account: made.account, host }];
-}
-
-/** A device connector is served only when this service has its App: otherwise its flow is not offered. */
-function deviceOf(c: Ctx, name: string): Device {
-  const def = registry.find((d) => d.name === name && d.connect === "device");
-  const device = def?.hooks(envOf(def, c.env)).device;
-  if (!device) throw new ConflictError(`${name} is not enabled on this service`);
-  return device;
-}
-
-/** A device flow another connector started, or one that expired, is not found. */
-function flowOf(c: Ctx, connector: string, id: string): Flow {
-  const flow = c.flows.get(id);
-  if (!flow || flow.connector !== connector || flow.expires < Date.now()) {
-    c.flows.delete(id);
-    throw new NotFoundError(`no ${connector} connection is in progress with that id: run agentbase connect ${connector} again`);
-  }
-  return flow;
-}
-
-/** Starts a device flow for a connector: the person is shown a code, and the flow waits in memory until it is chosen or expires. */
-async function startFlow(c: Ctx, connector: string): Promise<Reply> {
-  const device = deviceOf(c, connector);
-  const started = await device.start(c.sendHttp);
-  const id = randomUUID();
-  c.flows.set(id, { connector, device, state: started.state, access: [], expires: Date.now() + started.lifetime_ms });
-  return [201, { id, ...started.public }];
-}
-
-/** One poll asks the service once. `pending` until the person has authorized; then the options they may choose from are listed. */
-async function pollFlow(c: Ctx, flow: Flow): Promise<{ status: "pending" } | { status: "ready"; note: string | null; access: string[]; options: unknown[] }> {
-  const answer = await flow.device.poll(flow.state, c.sendHttp);
-  if (!answer.ready) return { status: "pending" };
-  flow.state = answer.state;
-  flow.access = answer.access;
-  return { status: "ready", note: answer.note, access: answer.access, options: answer.options };
-}
-
-/** The person's choice saves the connection with what the connector says it covers. The flow is spent once it is saved. */
-async function finishFlow(c: Ctx, id: string, flow: Flow, choice: z.infer<typeof FlowChoice>): Promise<Reply> {
-  if (!flow.access.includes(choice.access)) throw new ConflictError(`access is one of ${flow.access.join(", ")}`);
-  const saved = await flow.device.finish(flow.state, choice);
-  const connection = saveToolConnection(c.db, c.user, {
-    connector: flow.connector, account: saved.account, details: saved.details, access: ConnectionAccess.parse(saved.access),
-  });
-  c.flows.delete(id);
-  return [201, { id: connection, connector: flow.connector, account: saved.account, access: saved.access }];
 }
 
 const send = (res: ServerResponse, status: number, payload: unknown) =>
@@ -230,10 +194,10 @@ function statusOf(err: unknown): number {
 }
 
 /**
- * Matches a request to a route. A `:name` segment takes any value; the first one is the id and the second is the flow. A literal
- * segment must be equal. Returns the route's key and its values, or null when none matches.
+ * Matches a request to a route. A `:name` segment takes any value and is the id. A literal segment must be equal. Returns the route's
+ * handler and its id, or null when none matches.
  */
-function matchRoute(method: string, pathname: string): { handler: (typeof routes)[string]; id: string; flow: string } | null {
+function matchRoute(method: string, pathname: string): { handler: (typeof routes)[string]; id: string } | null {
   const parts = pathname.split("/");
   for (const [pattern, handler] of Object.entries(routes)) {
     const [verb, path] = [pattern.slice(0, pattern.indexOf(" ")), pattern.slice(pattern.indexOf(" ") + 1)];
@@ -244,7 +208,7 @@ function matchRoute(method: string, pathname: string): { handler: (typeof routes
       if (segment.startsWith(":")) return params.push(parts[i]!) > 0;
       return segment === parts[i];
     });
-    if (matched) return { handler, id: decodeURIComponent(params[0] ?? ""), flow: decodeURIComponent(params[1] ?? "") };
+    if (matched) return { handler, id: decodeURIComponent(params[0] ?? "") };
   }
   return null;
 }
@@ -257,26 +221,30 @@ const tokenMatches = (given: string, token: string | undefined): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
-export function createServer(db: Db, { config, secret, probe = checkKey, fetch: sendHttp = fetch, resolve = systemResolver, sandbox = sandboxAdapters(config) }:
-  { config: Config; secret: Buffer; probe?: Probe; fetch?: typeof fetch; resolve?: Resolver; sandbox?: Adapters["sandbox"] }): Server {
+export function createServer(db: Db, { config, secret, probe = checkKey, resolve = systemResolver, sandbox = sandboxAdapters(config), hub = new DeviceHub() }:
+  { config: Config; secret: Buffer; probe?: Probe; fetch?: typeof fetch; resolve?: Resolver; sandbox?: Adapters["sandbox"]; hub?: DeviceHub }): Server {
   const user = init(db);
   const session: SessionDeps = {
     secret, tools: { env: config.connectors }, sandbox, models: config.models, buildLock: memoryBuildLock(),
   };
-  const flows = new Map<string, Flow>();
   const commands = new Map<string, string>();
   const terminals = new WebSocketServer({ noServer: true });
   const server = httpServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
-      if (!tokenMatches(req.headers.authorization?.replace(/^Bearer /, "") ?? "", config.token)) return void res.writeHead(401).end();
+      const bearer = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
+      // A device call carries the device's own token; every other call carries the config's token.
+      const device = url.pathname.startsWith("/device/") ? deviceByToken(db, hashToken(bearer)) : null;
+      const allowed = url.pathname.startsWith("/device/") ? device !== null : tokenMatches(bearer, config.token);
+      if (!allowed) return void res.writeHead(401).end();
 
       const matched = matchRoute(req.method ?? "", url.pathname);
       if (!matched) return void send(res, 404, { error: "not found" });
 
       const reply = await matched.handler({
-        db, user, probe, env: config.connectors, sendHttp, resolve, session, flows, req, res, url, id: matched.id, flow: matched.flow,
+        db, user, probe, env: config.connectors, resolve, session, req, res, url, id: matched.id,
         commands, sshSeconds: config.timeouts.sshCertificateSeconds,
+        device: device?.id ?? null, hub, pollMs: config.timeouts.devicePollSeconds * 1000,
       });
       if (reply) send(res, ...reply);
     } catch (err) {

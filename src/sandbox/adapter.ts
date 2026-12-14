@@ -24,7 +24,7 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
   openPty?: OpenPty;
   /** ssh credentials for a public key (the `ssh` attach category). Optional, as openPty is. */
   sshCredentials?: (id: string, publicKey: string, ttlSeconds: number) => Promise<SshCredentials>;
-} &(ImageBuilder | { [K in keyof ImageBuilder]?: never }); // a provider with no Dockerfile build (E2B, Daytona) has neither member
+} &(ImageBuilder | { [K in keyof ImageBuilder]?: never }); // a provider whose image is built from image/Dockerfile has both members; one without has neither
 
 
 /** The snapshot or template a sandbox starts from: the spec's own image, else the base image named by the recipe (P6.1 D3). */

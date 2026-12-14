@@ -24,12 +24,9 @@ export const GatewayTuning = z.object({
   AGENTBASE_PROXY_RETRY_AFTER_S: z.coerce.number().int().positive().default(1),
 });
 
-/** The largest body an internal path reads: a request names a few repositories, so this is far more than it needs. */
-const INTERNAL_LIMIT = 16 * 1024;
-
 /** The keys the core itself reads, from the process's config. Everything else the core learns from the definitions. */
 /** The process has parsed the vault key already (VaultKey gives a Buffer), so the core checks that it holds one. */
-const GatewayKeys = GatewayTuning.extend({ AGENTBASE_SECRET_KEY: z.custom<Buffer>((v) => Buffer.isBuffer(v)) });
+const GatewayKeys = GatewayTuning.extend({ sealKey: z.custom<Buffer>((v) => Buffer.isBuffer(v)) });
 
 /** What the core holds for one served definition: its hooks, its routes and its refusal shape, all built once. */
 interface Served { def: Definition; hooks: Hooks; env: Env; compiled: Compiled; shape: Shape; upstreams: Record<string, string> }
@@ -126,32 +123,13 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
   /** The credential a proxied route uses (D4): the connection's sealed key. */
   async function credential(s: Served, route: Route, caller: Caller): Promise<Cred | ConnectorRefused> {
     if (!caller.connection_id || !caller.connection_sealed) return new ConnectorRefused(401, s.def.messages.missing);
-    const plain = open(knobs.AGENTBASE_SECRET_KEY, Buffer.from(caller.connection_sealed));
+    const plain = open(knobs.sealKey, Buffer.from(caller.connection_sealed));
     if (s.def.kind === "user-host") {
       const stored = storedOf(plain);
       if (!stored) return new ConnectorRefused(401, s.def.messages.missing);
       return { token: stored.header.value, slot: caller.connection_id, auth: { header: stored.header.name }, target: new URL(stored.url) };
     }
     return { token: plain, slot: caller.connection_id, auth: route.auth! };
-  }
-
-  /** The internal path: the hook reads the caller's placeholder and the body, and its JSON answer goes back. Nothing is proxied. */
-  async function answerInternal(req: http.IncomingMessage, res: http.ServerResponse, s: Served, caller: Caller): Promise<void> {
-    const raw = await readBody(req, (_head, ended) => (ended ? "ok" : "more"), INTERNAL_LIMIT);
-    if (!raw) return refuse(res, s.shape, 413, "the request body is too large");
-    let body: unknown;
-    try { body = JSON.parse(raw.head.toString("utf8") || "null"); } catch { return refuse(res, s.shape, 400, "the request body is not JSON"); }
-    try {
-      const answer = await s.hooks.issue!(caller, body);
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(answer));
-    } catch (err) {
-      if (err instanceof ConnectorRefused) {
-        if (err.breaks && caller.connection_id) await breakToolConnection(db, caller.user_id, caller.connection_id, err.breaks);
-        return refuse(res, s.shape, err.status, err.message);
-      }
-      throw err;
-    }
   }
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -165,10 +143,6 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
     if (!caller) return refuse(res, s.shape, 401, "unknown placeholder, or its turn is over");
     // L2: a placeholder works only on the connector it was minted for, so a copy cannot reach another connector's host.
     if (caller.connector !== s.def.name) return refuse(res, s.shape, 401, "this placeholder belongs to another connector");
-    if (s.def.internal !== undefined && url.pathname === s.def.internal) {
-      if (req.method !== "POST" || !s.hooks.issue) return refuse(res, s.shape, 405, "this path takes POST only");
-      return answerInternal(req, res, s, caller);
-    }
     const hit = findRoute(s.compiled, req.method ?? "", url);
     if (!hit) return refuse(res, s.shape, 404, "no such route");
     const { route } = hit;

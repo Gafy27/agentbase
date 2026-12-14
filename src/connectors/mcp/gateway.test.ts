@@ -55,7 +55,7 @@ async function setup() {
     return http.request({ host: "127.0.0.1", port: serverPort, path: target.pathname + target.search, method: options.method, headers: options.headers }, onAnswer);
   };
 
-  const gateway = createGateway(db, { AGENTBASE_SECRET_KEY: KEY, AGENTBASE_MCP_URL: `https://${HOST}` }, [mcp], { resolve, opener });
+  const gateway = createGateway(db, { sealKey: KEY, AGENTBASE_MCP_URL: `https://${HOST}` }, [mcp], { resolve, opener });
   const url = await listen(gateway);
   const connection = await saveToolConnection(db, user, { connector: "mcp", account: "docs", sealed: seal(KEY, JSON.stringify(STORED)), details: { host: "mcp.example.test" } });
   const placeholder = await mintPlaceholder(db, user, machine, "mcp", connection);

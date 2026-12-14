@@ -1,10 +1,11 @@
 // The release check (P6.1 D8). After a tag is published, it starts one sandbox per provider from the image the service would
 // use, runs the probes below, and destroys the sandbox. It sends no model request and uses no model key. Run it by hand:
 //   npm run release-check
-// It reads each provider's own key variable (E2B_API_KEY, DAYTONA_API_KEY, INSTABOX_API_KEY, FREESTYLE_API_KEY). The worker itself
+// It asks for each provider's key on the terminal, hidden; no environment variable is read. The worker itself
 // reads no key from the environment (P8.1 D5); this operator check is the one place that does. It prints the image name each
 // provider needs: E2B and Daytona have it published by hand under that name; InstaBox and Freestyle build it here if it is missing.
 
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { DEFAULT_TIMEOUT_MINUTES, KeyedProvider, type SandboxRecord } from "./record.ts";
@@ -78,17 +79,27 @@ export async function checkProvider(driver: Driver, spec: SandboxRecord): Promis
   }
 }
 
+/** Asks a question on the terminal and reads the answer without echoing it. */
+function hiddenAnswer(question: string): Promise<string> {
+  return new Promise((done) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+    const write = (rl as unknown as { _writeToOutput: (s: string) => void })._writeToOutput;
+    (rl as unknown as { _writeToOutput: (s: string) => void })._writeToOutput = (s) => { if (s.includes(question)) write.call(rl, s); };
+    rl.question(question, (answer) => { rl.close(); process.stdout.write("\n"); done(answer.trim()); });
+  });
+}
+
 async function main(): Promise<number> {
   const cfg = Config.parse({});
   const recipe = loadRecipe();
-  const keys = KeyedProvider.options.flatMap((p) => {
-    const key = process.env[`${p.toUpperCase()}_API_KEY`];
-    return key ? [{ provider: p, key }] : [];
-  });
-  if (keys.length === 0) {
-    console.error("no provider key is set; nothing to check");
+  // Keys are typed in, hidden, one per provider named on the command line: no environment variables are read.
+  const named = process.argv.slice(2).map((p) => KeyedProvider.parse(p));
+  if (named.length === 0) {
+    console.error(`usage: release-check <${KeyedProvider.options.join("|")}>...   (the key is asked for, hidden)`);
     return 1;
   }
+  const keys: { provider: (typeof named)[number]; key: string }[] = [];
+  for (const provider of named) keys.push({ provider, key: await hiddenAnswer(`${provider} API key: `) });
   let failed = 0;
   for (const { provider, key } of keys) {
     const spec: SandboxRecord = { provider, cpu: null, memory_gib: null, timeout_minutes: DEFAULT_TIMEOUT_MINUTES, image: null, connection: null };

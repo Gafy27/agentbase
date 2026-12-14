@@ -71,39 +71,21 @@ export type Coverage = { scope: unknown } | { reason: string };
 export interface SandboxFile { path: string; content: string; mode: string }
 /** A tool server a harness is given: its name, the gateway address it is reached at, and the headers that carry the placeholder (P15.1 D6). */
 export interface ToolServer { name: string; url: string; headers: Record<string, string> }
-export type Option = { id: number; name: string; items: { id: number; name: string }[] };
-export interface Choice { group: number; items: number[]; access: string }
-/** Sends one request to the connector's own service. Injected, so tests can stand in for the service. */
-export type Send = typeof fetch;
-/** A device flow (D10): start shows a code; poll says whether the person has authorized and what they may choose; finish saves the choice. */
-export interface Device {
-  start(send: Send): Promise<{ public: Record<string, unknown>; state: unknown; lifetime_ms: number }>;
-  poll(state: unknown, send: Send): Promise<{ ready: false } | { ready: true; options: Option[]; access: string[]; note: string | null; state: unknown }>;
-  finish(state: unknown, choice: Choice): Promise<{ account: string; details: unknown; access: string }>;
-}
 /** The connection a turn may use, as the planner reads it. */
 export interface ToolConnection { id: string; account: string; sealed: Uint8Array | null; details: unknown; access: string }
 
 /** The hooks of one connector, built for the process that runs them with that process's env (D5). A tool has `options`, `covers` and `sandbox`. */
 export interface Hooks {
-  /**
-   * The answer to the definition's `internal` path: a POST from a sandbox that holds a placeholder for this connector, with the body it
-   * sent (parsed as JSON). It returns the JSON answer, or throws a ConnectorRefused. It is never proxied to an upstream.
-   */
-  issue?(caller: Caller, body: unknown): Promise<unknown>;
   /** The canonical form of the connector's options (sorted lists, for example). */
   options?(raw: unknown): unknown;
   /** The narrowed scope when the connection covers the options, or the reason it does not. A turn takes the connection's own access. */
   covers?(connection: ToolConnection, options: unknown): Coverage;
   /** The sandbox's environment for one planned connector: its address and placeholder, never a credential (L1). */
-  sandbox?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string }): Record<string, string>;
+  sandbox?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string; key?: string }): Record<string, string>;
   /** Files a sandbox needs for its tools, and the directories to put first on its PATH (a connector's helpers, such as a credential helper). */
-  sandboxFiles?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string }): { files: SandboxFile[]; path: string[] };
-  /** Commands run in the sandbox after its files are placed and before the harness starts, with the sandbox's environment (session start, such as a token seed). */
-  sandboxSetup?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string }): string[];
+  sandboxFiles?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string; key?: string }): { files: SandboxFile[]; path: string[] };
   /** The servers a harness is told about for one planned connection: the gateway address and the placeholder, never the upstream (P15.1 D6). */
   servers?(input: { address: string; placeholder: string; connection: ToolConnection }): ToolServer[];
-  device?: Device;
   /** For `upstream` connects: the account name, the stored upstream and the details to list, from the parsed input (P15.1 D1, D8). */
   store?(input: unknown): { account: string; stored: UserHostStored; details: Record<string, unknown> };
 }
@@ -121,11 +103,10 @@ export const ConnectorDefinition = z.object({
   upstreams: z.record(z.string(), z.string()),
   /** Path patterns refused before any route is matched, for paths that mint or manage credentials. */
   deny: z.array(z.string()).default([]),
-  /** A path the gateway answers itself, with the hook `issue`, and never proxies (docs/tokens-on-demand.md). */
-  internal: z.string().startsWith("/").optional(),
   routes: z.array(Route),
-  /** `sealed`: the connection's sealed key is used for the proxied routes. `none`: there are no proxied routes, so no key is used. */
-  credential: z.enum(["sealed", "none"]),
+  /** `sealed`: the connection's sealed key is used for the proxied routes. `none`: there are no proxied routes, so no key is used. `direct`: no
+   * proxied routes, and the key goes to the sandbox itself (the sandbox hook's `key`), never through the gateway. */
+  credential: z.enum(["sealed", "none", "direct"]),
   /** The headers a placeholder may arrive in. They are never forwarded. */
   presentedIn: z.array(z.string()).default(["x-api-key", "authorization"]),
   /** Headers whose upstream addresses are rewritten to public ones: each upstream name maps to the suffix its public address adds. */
@@ -139,8 +120,8 @@ export const ConnectorDefinition = z.object({
   env: z.record(z.string(), EnvEntry),
   /** Whether a model connector's usage is metered as model usage; every other connector's as connector usage (P10.1 D10, P12.1 D11). */
   meter: z.enum(["model", "connector"]).default("connector"),
-  /** How a connection is made: none, a hidden key, or a device flow (D10). */
-  connect: z.enum(["none", "secret", "device", "upstream"]),
+  /** How a connection is made: none, a hidden key, or fields the person types. */
+  connect: z.enum(["none", "secret", "upstream"]),
   /** For `upstream` connects (P15.1 D8): the fields the API takes for a connection, parsed by the connector. */
   input: z.custom<z.ZodType>((v) => v instanceof z.ZodType).optional(),
   /** For `upstream` connects: the fields a client asks for, in order. A `secret` field is typed hidden. The service lists them, so the CLI needs no list of its own. */

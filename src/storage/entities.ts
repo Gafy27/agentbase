@@ -1,7 +1,7 @@
 // One zod schema per table (P20.1.6). Every row read from SQLite passes through one of these. A row that fails throws; nothing is coerced.
 
 import { z } from "zod";
-import { ConnectionName, PROVIDERS, SandboxId } from "../sandbox/record.ts";
+import { ConnectionName, ProviderName, SandboxId, SandboxProviderName } from "../sandbox/record.ts";
 
 const Id = z.uuid();
 /** ISO-8601 text as strftime writes it. Read as text: no coercion. */
@@ -31,7 +31,7 @@ export const MachineRow = z.object({
   id: Id,
   user_id: Id,
   name: SandboxId,
-  provider: z.enum(PROVIDERS),
+  provider: ProviderName,
   provider_sandbox_id: z.string().nullable(),
   connection: ConnectionName.nullable(),
   base_image_tag: z.string().nullable(),
@@ -48,7 +48,7 @@ export const MachineRow = z.object({
 export type MachineRow = z.infer<typeof MachineRow>;
 
 /** A provider connection as the API shows it: its metadata, never the key. */
-export const ProviderConnection = z.object({ provider: z.enum(PROVIDERS), name: ConnectionName, updated_at: Timestamp });
+export const ProviderConnection = z.object({ provider: SandboxProviderName, name: ConnectionName, updated_at: Timestamp });
 export const SandboxKey = z.object({ sealed: Sealed });
 
 export const SubscriptionSealed = z.object({ sealed: Sealed });

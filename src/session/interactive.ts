@@ -4,18 +4,19 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { keepRefreshedLogin, loginFor, placeLogin } from "../claude/login.ts";
-import { sessionDir, sessionWorkdir } from "../claude/native.ts";
+import { sessionDir, sessionHome, sessionWorkdir } from "../claude/native.ts";
+import { seedCommand } from "../harness/claude-seed.ts";
 import { workspaceCommand } from "./workspace.ts";
 import { harnessAdapters } from "../harness/index.ts";
 import { open } from "../credentials/vault.ts";
 import { quote } from "../sandbox/adapter.ts";
-import { DEFAULT_CONNECTION, ProviderName, type KeyedProvider } from "../sandbox/record.ts";
+import { DEFAULT_CONNECTION, ProviderName, type KeyedProvider, type Provider } from "../sandbox/record.ts";
 import type { BuildLock } from "../sandbox/provision.ts";
 import type { MachineRow } from "../storage/entities.ts";
 import { addClaudeSession, clearMachineSandbox, connectionKey, ConflictError, getClaudeSession, getMachine, setMachineRunning, type Db } from "../storage/store.ts";
 import { SandboxGoneError, type Adapters, type SandboxAdapter } from "../ports.ts";
 import { AttachKind } from "../sandbox/attach.ts";
-import { launchCommand, placeFiles, planLaunch, setupCommand, type LaunchConfig } from "./launch.ts";
+import { launchCommand, placeFiles, planLaunch, type LaunchConfig } from "./launch.ts";
 import { endSession } from "../gateway/sessions.ts";
 
 export interface SessionDeps {
@@ -37,6 +38,12 @@ export interface StartOptions {
   resume?: string;
 }
 
+/** A device machine has no sandbox provider: its sessions would go through its daemon, which is not wired to sessions yet. */
+function sandboxProviderOf(provider: Provider): KeyedProvider {
+  if (provider === "device") throw new ConflictError("a device machine runs no sandbox yet: its sessions are not wired to the daemon");
+  return provider;
+}
+
 export const SessionStart = z.object({
   command: z.string(), sandboxId: z.string(), provider: ProviderName, notices: z.array(z.string()), session: z.string(), attach: AttachKind.nullable(),
 });
@@ -45,7 +52,7 @@ export type SessionStart = z.infer<typeof SessionStart>;
 /** The running sandbox of a session's machine, the provider it is on, and the adapter that reaches it. A session not on this machine is not found. */
 export function sessionSandbox(db: Db, deps: SessionDeps, user: string, name: string, session: string): { provider: KeyedProvider; sandbox: SandboxAdapter; sandboxId: string } {
   const machine = getMachine(db, user, name);
-  const provider = machine.provider as KeyedProvider;
+  const provider = sandboxProviderOf(machine.provider);
   const sealed = connectionKey(db, user, provider, machine.connection ?? DEFAULT_CONNECTION);
   if (!sealed) throw new ConflictError(`no ${provider} connection for sandbox ${name}`);
   getClaudeSession(db, user, machine.id, session);
@@ -84,7 +91,7 @@ export async function startClaudeSession(db: Db, deps: SessionDeps, user: string
   const login = loginFor(db, deps.secret, user);
   if (!login) throw new ConflictError("no Claude login: connect your subscription first");
 
-  const provider = machine.provider as KeyedProvider;
+  const provider = sandboxProviderOf(machine.provider);
   const sealed = connectionKey(db, user, provider, machine.connection ?? DEFAULT_CONNECTION);
   if (!sealed) throw new ConflictError(`no ${provider} connection for sandbox ${name}`);
   const sandbox = deps.sandbox(provider, open(deps.secret, sealed));
@@ -103,9 +110,12 @@ export async function startClaudeSession(db: Db, deps: SessionDeps, user: string
   }
   const dir = sessionDir(session);
   // The plan comes first: its helper files go into the sandbox with the workspace and the login.
-  const plan = await planLaunch(db, { tools: deps.tools }, { user, machine: machine.id, session, model: chosen, config_dir: dir });
+  const plan = await planLaunch(db, { tools: deps.tools, secret: deps.secret }, { user, machine: machine.id, session, model: chosen, config_dir: dir });
   // The files come before the setup, which seeds the GitHub token with the helpers it runs; the setup comes before the harness starts.
-  const placement = [workspaceCommand(session, repo), placeLogin(login, dir), placeFiles(plan.files), setupCommand(plan)].filter(Boolean).join(" && ");
+  // The seed goes into the config dir (CLAUDE_CONFIG_DIR), once: a start later keeps the files the session already has.
+  const placement = [workspaceCommand(session, repo), seedCommand(dir), placeLogin(login, dir), placeFiles(plan.files)]
+    .filter(Boolean)
+    .join(" && ");
   let target = sandboxId;
   try {
     await sandbox.run(target, placement);
@@ -119,11 +129,14 @@ export async function startClaudeSession(db: Db, deps: SessionDeps, user: string
     await sandbox.run(target, placement);
   }
 
-  const launch = launchCommand(harnessAdapters["claude-code"], plan, { mode: "interactive", harnessSession: { id: session, resume: options.resume !== undefined }, configDir: dir });
+  // The config dir and the work dir are written with the sandbox's own HOME, so they are set before HOME moves to the session's home.
+  // After that, Claude Code reads its config through CLAUDE_CONFIG_DIR, which the shell set above.
+  const launch = launchCommand(harnessAdapters["claude-code"], plan, { mode: "interactive", harnessSession: { id: session, resume: options.resume !== undefined }, configDir: '"$CLAUDE_CONFIG_DIR"' });
   // Claude runs in a tmux session on the sandbox, so it keeps running when the ssh connection drops. A reconnect runs this same
   // command: `new-session -A` attaches to the running session instead of starting another (src/cli/claude-shell.ts).
-  const inner = `cd ${sessionWorkdir(session)} && ${launch}`;
-  return { command: `tmux new-session -A -s ${session} ${quote(inner)}`, sandboxId: target, provider: machine.provider, notices: plan.notices, session, attach: sandbox.attach ?? null };
+  const inner = `export CLAUDE_CONFIG_DIR=${dir} && cd ${sessionWorkdir(session)} && export HOME=${sessionHome(session)} && ${launch}`;
+  // `; exit` ends the shell once tmux returns, so the connection closes when Claude finishes or the user detaches.
+  return { command: `tmux new-session -A -s ${session} ${quote(inner)}; exit`, sandboxId: target, provider: machine.provider, notices: plan.notices, session, attach: sandbox.attach ?? null };
 }
 
 /**
@@ -134,7 +147,7 @@ export async function endClaudeSession(db: Db, deps: SessionDeps, user: string, 
   try {
     return await readBackLogin(db, deps, user, name, session);
   } finally {
-    // The session's placeholders go and its GitHub tokens are revoked, so its sandbox can no longer reach a connector (gateway/sessions.ts).
+    // The session's placeholders go, so its sandbox can no longer reach a connector (gateway/sessions.ts).
     await endSession(db, session);
   }
 }
@@ -142,7 +155,7 @@ export async function endClaudeSession(db: Db, deps: SessionDeps, user: string, 
 async function readBackLogin(db: Db, deps: SessionDeps, user: string, name: string, session: string): Promise<boolean> {
   const machine = getMachine(db, user, name);
   const login = loginFor(db, deps.secret, user);
-  const provider = machine.provider as KeyedProvider;
+  const provider = sandboxProviderOf(machine.provider);
   const sealed = connectionKey(db, user, provider, machine.connection ?? DEFAULT_CONNECTION);
   if (!login || !sealed || machine.provider_sandbox_id === null) return false;
   const sandbox = deps.sandbox(provider, open(deps.secret, sealed));

@@ -5,9 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { ConnectorDefinition, type Definition } from "./definition.ts";
-import { envRules } from "./config.ts";
 import { checkDefinition, registry } from "./registry.ts";
-import { compileRoutes, findRoute } from "./match.ts";
 import { checkShape } from "./refuse.ts";
 import { createGateway } from "./core.ts";
 import { defineConnector } from "./definition.ts";
@@ -29,12 +27,12 @@ test("no two routes of one connector share a method, path and query (D12.2)", ()
   }
 });
 
-test("a connector with no key proxies nothing: its only route is its internal path, which is never matched as a proxied route (docs/tokens-on-demand.md)", () => {
+test("GitHub is a direct connector with no gateway route and no internal path: the host mints its grant, and the sandbox never calls the gateway (docs/tokens-on-demand.md)", () => {
   const github = registry.find((d) => d.name === "github") as Definition;
-  assert.equal(github.credential, "none");
+  assert.equal(github.credential, "direct");
+  assert.equal(github.host, undefined, "a direct connector has no gateway address");
   assert.deepEqual(github.routes, [], "git and gh talk to the host directly, so no path is proxied");
-  assert.ok(github.internal?.startsWith("/"), "the token path is named");
-  assert.equal(findRoute(compileRoutes(github.routes, github.deny), "POST", new URL(`http://gateway${github.internal}`)), null);
+  assert.equal("internal" in github, false, "there is no token path on the gateway");
 });
 
 test("every upstream and host is an env key the definition declares, and every refusal template renders (D6, D7, D12.2)", () => {
@@ -42,22 +40,6 @@ test("every upstream and host is an env key the definition declares, and every r
     for (const key of Object.values(def.upstreams)) assert.ok(key in def.env, `${def.name}: ${key}`);
     if (def.host) assert.ok(def.host in def.env, `${def.name}: ${def.host}`);
     assert.doesNotThrow(() => checkShape({ template: JSON.stringify(def.refusal.body), types: def.refusal.types }), def.name);
-  }
-});
-
-test("a host's needed keys must be set when the host is, for every role that reads them (D7)", () => {
-  const github = registry.find((d) => d.name === "github") as Definition;
-  const rules = envRules("proxy", [github]);
-  const issues: string[] = [];
-  const ctx = { addIssue: (issue: { path?: PropertyKey[] }) => issues.push(String(issue.path?.[0])) } as never;
-  rules({ AGENTBASE_GITHUB_URL: "https://github.test" }, ctx);
-  assert.deepEqual(issues, ["AGENTBASE_GITHUB_APP_ID", "AGENTBASE_GITHUB_APP_KEY"], "the proxy needs the App's id and key, and no other role's");
-});
-
-test("the App's private key is read by the proxy role only (D7, L1)", () => {
-  for (const def of registry) {
-    const key = def.env.AGENTBASE_GITHUB_APP_KEY;
-    if (key) assert.deepEqual(key.roles, ["proxy"]);
   }
 });
 
@@ -92,6 +74,6 @@ test("a host-and-connection definition names :connection in every route, and a s
   const ok = defineConnector({ ...base, routes: [{ ...base.routes[0]!, path: "/shared/:connection" }] });
   assert.doesNotThrow(() => checkDefinition(ok));
   const twin = defineConnector({ ...ok, name: "twin", env: ok.env, upstreams: ok.upstreams });
-  const cfg = { SHARED_URL: "https://shared.test", SHARED_UPSTREAM: "https://up.test", AGENTBASE_SECRET_KEY: Buffer.alloc(32) };
+  const cfg = { SHARED_URL: "https://shared.test", SHARED_UPSTREAM: "https://up.test", sealKey: Buffer.alloc(32) };
   assert.throws(() => createGateway(undefined as never, cfg, [ok, twin]), /both name the host/);
 });

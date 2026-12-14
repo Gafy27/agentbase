@@ -3,12 +3,17 @@
 
 import { z } from "zod";
 
-export const PROVIDERS = ["e2b", "daytona", "instabox", "freestyle"] as const;
+/** The sandbox providers: each has a driver, sizes, and a connection that holds its API key (P8.1). */
+export const SANDBOX_PROVIDERS = ["e2b", "daytona", "instabox", "freestyle"] as const;
+export const SandboxProviderName = z.enum(SANDBOX_PROVIDERS);
+export type SandboxProvider = z.infer<typeof SandboxProviderName>;
+/** The providers whose connection holds a provider API key (P8.1). */
+export const KeyedProvider = SandboxProviderName;
+export type KeyedProvider = z.infer<typeof KeyedProvider>;
+/** A device is a computer the owner runs the daemon on (docs/device-sandboxes.md). It is a machine, not a sandbox provider: no driver, sizes or key. */
+export const PROVIDERS = [...SANDBOX_PROVIDERS, "device"] as const;
 export const ProviderName = z.enum(PROVIDERS);
 export type Provider = z.infer<typeof ProviderName>;
-/** The providers whose connection holds a provider API key (P8.1). */
-export const KeyedProvider = ProviderName;
-export type KeyedProvider = z.infer<typeof KeyedProvider>;
 
 /** A name a person chooses: 1 to 63 lowercase letters, digits or dashes, starting with a letter. Sandboxes, connections and bots use it. */
 export const Slug = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, "must be 1 to 63 lowercase letters, digits or dashes, starting with a letter");
@@ -36,7 +41,7 @@ interface Limits {
 }
 
 /** The limits each provider is held to. E2B fixes CPU and memory per template build (Q4). InstaBox pairs are read as a 2:1 ratio (README). */
-const LIMITS: Record<Provider, Limits> = {
+const LIMITS: Record<SandboxProvider, Limits> = {
   e2b: { sizes: { pairs: [[2, 4], [4, 8]] }, defaults: { cpu: null, memory_gib: null }, timeout: { min: 1, max: 1440 } },
   daytona: { sizes: { cpu: [1, 4], memory: [1, 8] }, defaults: { cpu: 1, memory_gib: 1 }, timeout: { min: 1, max: null } },
   instabox: { sizes: { pairs: [[2, 4], [4, 8], [8, 16]] }, defaults: { cpu: 4, memory_gib: 8 }, timeout: { min: 5, max: 30 } },
@@ -48,7 +53,7 @@ const LIMITS: Record<Provider, Limits> = {
 const Shared = { timeout_minutes: z.number().int().optional(), image: Image.nullish(), connection: ConnectionName.nullish() };
 
 /** One provider's record as written. Its sizes are checked against its own limits; the defaults are filled after the union. */
-function recordFor(provider: Provider) {
+function recordFor(provider: SandboxProvider) {
   const { sizes, timeout } = LIMITS[provider];
   const timeoutRange = z.number().int().min(timeout.min).max(timeout.max ?? Number.MAX_SAFE_INTEGER).optional();
   const base = { provider: z.literal(provider), ...Shared, timeout_minutes: timeoutRange };
@@ -73,7 +78,7 @@ function recordFor(provider: Provider) {
 }
 
 export interface SandboxRecord {
-  provider: Provider;
+  provider: SandboxProvider;
   /** E2B and Freestyle: null means the base image's own size. */
   cpu: number | null;
   memory_gib: number | null;
@@ -100,7 +105,7 @@ export const SandboxRecordSchema = z
   });
 
 /** A sandbox's size when its record or session names none: the provider's defaults (P5.1 D7). */
-export const defaultSize = (provider: Provider) => ({
+export const defaultSize = (provider: SandboxProvider) => ({
   cpu: LIMITS[provider].defaults.cpu,
   memory_gib: LIMITS[provider].defaults.memory_gib,
   timeout_minutes: DEFAULT_TIMEOUT_MINUTES,

@@ -45,7 +45,7 @@ async function setup() {
     res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
   });
   const upstreamUrl = await listen(upstream);
-  const proxy = createGateway(db, { AGENTBASE_SECRET_KEY: KEY, EXAMPLE_URL: `https://${HOST}`, EXAMPLE_UPSTREAM: upstreamUrl }, [example]);
+  const proxy = createGateway(db, { sealKey: KEY, EXAMPLE_URL: `https://${HOST}`, EXAMPLE_UPSTREAM: upstreamUrl }, [example]);
   const url = await listen(proxy);
 
   const connection = await saveToolConnection(db, user, { connector: "example", account: "", sealed: seal(KEY, SECRET) });
@@ -98,7 +98,7 @@ test("host-and-connection: the path names the connection, and only the placehold
     res.writeHead(200).end("ok");
   });
   const upstreamUrl = await listen(upstream);
-  const proxy = createGateway(t.db, { AGENTBASE_SECRET_KEY: KEY, SHARED_URL: `https://${SHARED_HOST}`, SHARED_UPSTREAM: upstreamUrl }, [shared]);
+  const proxy = createGateway(t.db, { sealKey: KEY, SHARED_URL: `https://${SHARED_HOST}`, SHARED_UPSTREAM: upstreamUrl }, [shared]);
   const url = await listen(proxy);
   const mine = await saveToolConnection(t.db, t.user, { connector: "shared", account: "one", sealed: seal(KEY, SECRET) });
   const other = await saveToolConnection(t.db, t.user, { connector: "shared", account: "two", sealed: seal(KEY, SECRET) });

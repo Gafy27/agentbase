@@ -1,22 +1,22 @@
 // The `agentbase` CLI (P20.1, P20.3.1): init, claude (attach) and machines, plus the provider keys and connections a session needs. A
 // thin client of the local API: one command table, and each command is a few lines.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { parseCredentials } from "../claude/native.ts";
-import { loadConfig, RANDOM_BYTES } from "../config.ts";
-import { ConnectionName, DEFAULT_CONNECTION, PROVIDERS } from "../sandbox/record.ts";
+import { Config, loadConfig, RANDOM_BYTES } from "../config.ts";
+import { ConnectionName, DEFAULT_CONNECTION, ProviderName, SandboxProviderName } from "../sandbox/record.ts";
 import { ClaudeSessionRow, ConnectionAccess, MachineRow, ProviderConnection, ToolConnectionView } from "../storage/entities.ts";
 import { init as initStore, open } from "../storage/store.ts";
 import { api } from "./api.ts";
 import { attach } from "./claude-shell.ts";
-import { CliError, configPath } from "./config.ts";
+import { CliError, configPath, settings } from "./config.ts";
+import { serveDevice } from "./daemon.ts";
 
 type Command = (args: string[]) => Promise<void>;
 
@@ -26,9 +26,7 @@ const need = (value: string | undefined, name: string): string => {
 };
 const columns = (cells: (string | number | null)[]) => cells.map((c) => String(c ?? "-").padEnd(26)).join("").trimEnd();
 
-const OPEN = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
 /** Opens a page in the browser. Best effort: when no browser opens, the address was already printed. */
-const openPage = (url: string) => spawn(OPEN, [url], { stdio: "ignore", detached: true }).on("error", () => {}).unref();
 
 /** A flag's value, as in `--cpu 2`, or undefined. */
 const flag = (args: string[], name: string) => { const at = args.indexOf(name); return at >= 0 ? args[at + 1] : undefined; };
@@ -58,7 +56,7 @@ async function init(): Promise<void> {
  */
 const MachineFlags = z.object({
   name: z.string().min(1),
-  provider: z.enum(PROVIDERS),
+  provider: ProviderName,
   cpu: z.coerce.number().int().positive().optional(),
   memory_gib: z.coerce.number().int().positive().optional(),
   timeout_minutes: z.coerce.number().int().positive().optional(),
@@ -70,12 +68,27 @@ const MachineView = MachineRow.pick({ name: true, provider: true, cpu: true, mem
 /** What `sessions` shows: the session's id, its repo, and when it started. */
 const ClaudeSessionView = ClaudeSessionRow.pick({ id: true, repo: true, created_at: true });
 
-/** `machines create <name> --provider <e2b|daytona|instabox|freestyle> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`. */
+/** The one-time reply of `machines create --provider device`: the machine, and the token the daemon on the computer presents. */
+const DeviceMade = MachineView.extend({ token: z.string().min(1) });
+
+/**
+ * `machines create <name> --provider <e2b|daytona|instabox|freestyle> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`,
+ * or `machines create <name> --provider device` (docs/device-sandboxes.md): a computer the owner runs the daemon on, whose token is shown once.
+ */
 async function machinesCreate(args: string[]): Promise<void> {
   const spec = MachineFlags.parse({
     name: args[0], provider: flag(args, "--provider"), cpu: flag(args, "--cpu"), memory_gib: flag(args, "--memory-gib"),
     timeout_minutes: flag(args, "--timeout-minutes"), image: flag(args, "--image"), connection: flag(args, "--connection"),
   });
+  if (spec.provider === "device") {
+    if (Object.entries(spec).some(([key, v]) => !["name", "provider"].includes(key) && v !== undefined)) {
+      throw new CliError("a device has its computer's own size, image and connection: remove those flags");
+    }
+    const made = await api("POST", "/machines", DeviceMade, { body: { name: spec.name, provider: "device" } });
+    console.log(`device ${made.name} registered. Its token is shown once; copy it now:\n${made.token}`);
+    console.log(`run this on the computer: agentbase daemon --token ${made.token}`);
+    return;
+  }
   const machine = await api("POST", "/machines", MachineView, { body: Object.fromEntries(Object.entries(spec).filter(([, v]) => v !== undefined)) });
   console.log(columns([machine.name, machine.provider, machine.state ?? "not started"]));
 }
@@ -123,7 +136,7 @@ function hiddenLine(question: string): Promise<string> {
 
 /** P8.1: the key is sent once, checked by the server, sealed and never printed or saved here. */
 async function providerAdd([provider, name]: string[]): Promise<void> {
-  const p = z.enum(PROVIDERS).parse(need(provider, "provider"));
+  const p = SandboxProviderName.parse(need(provider, "provider"));
   const key = await hiddenLine(`${p} API key: `);
   const saved = await api("POST", "/providers", ProviderConnection, { body: { provider: p, name: name ?? DEFAULT_CONNECTION, key } });
   console.log(`${saved.provider} connection ${saved.name} saved`);
@@ -136,29 +149,22 @@ async function providerList(): Promise<void> {
 }
 
 async function providerRemove([provider, name]: string[]): Promise<void> {
-  const p = z.enum(PROVIDERS).parse(need(provider, "provider"));
+  const p = SandboxProviderName.parse(need(provider, "provider"));
   const connection = ConnectionName.parse(name ?? DEFAULT_CONNECTION);
   await api("DELETE", `/providers/${p}?name=${encodeURIComponent(connection)}`, z.unknown());
   console.log(`removed ${p} connection ${connection}`);
 }
 
-// --- Connections (P12.1 D5, D12; P15.2 D10). A connector that takes a key reads it hidden; a device connector shows a code, then the choice
-// the service offers. Which connectors exist, and how each connects, is the service's answer (GET /connectors), not a list here. ---
+// --- Connections (P12.1 D5, D12). A connector that takes a key reads it hidden. Which connectors exist, and how each connects, is the
+// service's answer (GET /connectors), not a list here. ---
 
 const ConnectorList = z.array(z.object({
-  name: z.string(), connect: z.enum(["secret", "device", "upstream"]),
+  name: z.string(), connect: z.enum(["secret", "upstream"]),
   fields: z.array(z.object({ name: z.string(), label: z.string(), secret: z.boolean().default(false) })).optional(),
 }));
 const ToolSaved = z.object({ id: z.uuid(), connector: z.string(), account: z.string().optional(), access: ConnectionAccess.optional(), host: z.string().nullish() });
-const Started = z.object({ id: z.uuid(), user_code: z.string(), verification_uri: z.string(), interval: z.number().int(), install_url: z.string().optional() });
-const Choices = z.array(z.object({ id: z.number().int(), name: z.string(), items: z.array(z.object({ id: z.number().int(), name: z.string() })) }));
-const Poll = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("pending") }),
-  z.object({ status: z.literal("ready"), note: z.string().nullable(), access: z.array(z.string()).min(1), options: Choices }),
-]);
-const POLL_MS = 5_000;
 
-/** `connect <connector>`: a key is typed once, or a device flow runs. The connector's kind comes from the service. */
+/** `connect <connector>`: a key (or token) is typed once, hidden. The connector's kind comes from the service. */
 async function connect([name]: string[]): Promise<void> {
   const connector = need(name, "connector");
   const found = (await api("GET", "/connectors", ConnectorList)).find((c) => c.name === connector);
@@ -169,8 +175,7 @@ async function connect([name]: string[]): Promise<void> {
     console.log(`${connector} connection saved`);
     return;
   }
-  if (found.connect === "upstream") return connectUpstream(connector, found.fields ?? []);
-  await connectDevice(connector);
+  return connectUpstream(connector, found.fields ?? []);
 }
 
 /**
@@ -189,46 +194,6 @@ async function connectUpstream(name: string, fields: { name: string; label: stri
   for (const field of fields.filter((f) => f.secret)) values[field.name] = await hiddenLine(`${field.label}: `);
   const saved = await api("POST", "/connections", ToolSaved, { body: { connector: name, ...values } });
   console.log(`${name} connection ${saved.account ?? ""} saved${saved.host ? ` (${saved.host})` : ""}`);
-}
-
-/** The code is shown here; the person authorizes at the service, then picks what the connection covers and at what access. */
-async function connectDevice(name: string): Promise<void> {
-  const started = await api("POST", `/connect/${name}`, Started);
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    if (started.install_url) {
-      console.log(`1. install the App first, if you have not yet: ${started.install_url}`);
-      openPage(started.install_url);
-      await rl.question("press Enter once it is installed: ");
-    }
-    console.log(`${started.install_url ? "2" : "1"}. open ${started.verification_uri} and enter the code ${started.user_code}`);
-    openPage(started.verification_uri);
-    let poll = await api("POST", `/connect/${name}/${started.id}`, Poll);
-    while (poll.status === "pending") {
-      await sleep(Math.max(started.interval * 1000, POLL_MS));
-      poll = await api("POST", `/connect/${name}/${started.id}`, Poll);
-    }
-    if (poll.options.length === 0) {
-      throw new CliError(`nothing is reachable by you for ${name}${poll.note ? `: install it at ${poll.note}, then run connect ${name} again` : ""}`);
-    }
-    poll.options.forEach((o, n) => console.log(`${n + 1}. ${o.name} (${o.items.length} items)`));
-    const chosen = poll.options[Number(await rl.question("option number: ")) - 1];
-    if (!chosen) throw new CliError("no option with that number");
-    chosen.items.forEach((item, n) => console.log(`${n + 1}. ${item.name}`));
-    const picks = (await rl.question("item numbers, comma-separated, or all: ")).trim();
-    const items = picks === "all" ? chosen.items : picks.split(",").map((p) => chosen.items[Number(p) - 1]).filter((item) => item !== undefined);
-    if (items.length === 0) throw new CliError("nothing chosen");
-    // The first access listed is the default; agents get the narrower one unless the person types the other.
-    const [fallback] = poll.access;
-    const access = (await rl.question(`access, ${poll.access.join(" or ")} [${fallback}]: `)).trim() || fallback;
-    if (!poll.access.includes(access)) throw new CliError(`access is ${poll.access.join(" or ")}`);
-    const saved = await api("POST", `/connect/${name}/${started.id}`, ToolSaved, {
-      body: { group: chosen.id, items: items.map((item) => item.id), access },
-    });
-    console.log(`${name} connection for ${saved.account ?? ""} saved (${saved.access ?? access}, ${items.length} items)`);
-  } finally {
-    rl.close();
-  }
 }
 
 async function connectList(): Promise<void> {
@@ -289,9 +254,27 @@ async function sessions([name]: string[]): Promise<void> {
   for (const r of rows) console.log(columns([r.id, r.repo ?? "-", r.created_at]));
 }
 
+/**
+ * `daemon --token <token>` (docs/device-sandboxes.md, step 3): runs on the computer that is a device. The token comes from --token or
+ * AGENTBASE_DEVICE_TOKEN. It is never printed.
+ */
+async function daemon(args: string[]): Promise<void> {
+  const token = flag(args, "--token") ?? process.env.AGENTBASE_DEVICE_TOKEN;
+  if (!token) throw new CliError("device token: --token or AGENTBASE_DEVICE_TOKEN");
+  // --server names the service (for example a tunnel's https address). Without it, the address the config names is used; a computer with no config
+  // dials the address the config schema defaults to.
+  const defaults = Config.parse({});
+  const base = flag(args, "--server") ?? (existsSync(configPath()) ? settings().url : `http://${defaults.host}:${defaults.port}`);
+  const stop = new AbortController();
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => stop.abort());
+  console.log(`device daemon serving ${base}`);
+  await serveDevice(base, token, stop.signal);
+}
+
 const commands = new Map<string, Command>([
   ["init", init],
   ["claude", claude],
+  ["daemon", daemon],
   ["sessions", sessions],
   ["login claude", loginClaude],
   ["machines create", machinesCreate],

@@ -26,11 +26,12 @@ Check it with `agentbase --version`. If another `agentbase` comes first on `PATH
 
 ```
 agentbase login
-agentbase provider add device <name>
+agentbase machines create <name> --provider device
 ```
 
-The command prints a token once. Copy it now. The service keeps only its hash, so it cannot be shown again. To get a new token,
-remove the device with `agentbase provider remove device <name>` and add it again.
+The command prints a token once. Copy it now. The service keeps only its hash, so it cannot be shown again. The device is a machine:
+one device per computer, and its sessions run on it through its daemon. To get a new token, remove the machine with
+`agentbase machines delete <name>` and create it again.
 
 ## 3. Start the daemon on the computer
 
@@ -77,6 +78,6 @@ Each device gets its own folder, `~/.agentbase/machines/<id>`, which is the `HOM
 | Message | Cause and fix |
 |---|---|
 | `device <name> is offline` | The daemon is not running or cannot reach the service. Start it, or check the network. The session stays usable; send the message again. |
-| `device's token was refused` | The token was removed or mistyped. Remove the device and add it again. |
+| `device's token was refused` | The token was removed or mistyped. Run `agentbase machines delete <name>`, then create the machine again. |
 | `invalid request ... provider: Invalid option` | The service runs an old build. Ask the operator to deploy the release with device support. |
 | `Claude Code is not installed: install it, then run login claude again` | The `claude` command is not on the computer's `PATH`. Install the Claude Code CLI there. This message comes from `agentbase login claude`. |

@@ -24,7 +24,6 @@ test("an empty object parses to the defaults", () => {
   assert.equal(cfg.dbFile, join(cfg.dataDir, "agentbase.db"));
   assert.equal(cfg.token, undefined);
   assert.equal(cfg.connectors.AGENTBASE_FIRECRAWL_URL, "http://firecrawl.localhost:3001", "firecrawl is served by the gateway by default");
-  assert.equal(cfg.connectors.AGENTBASE_GITHUB_URL, undefined, "GitHub is off until its App is configured");
   assert.deepEqual(cfg.ssrf.suffixes, [".localhost", ".internal"]);
   assert.equal(cfg.models.length, 3);
 });

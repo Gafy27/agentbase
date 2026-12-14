@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SandboxRecordSchema } from "./record.ts";
+import { PROVIDERS, ProviderName, SandboxRecordSchema } from "./record.ts";
 
 const issues = (value: unknown) => {
   const r = SandboxRecordSchema.safeParse(value);
@@ -33,4 +33,10 @@ test("names and images have their shapes, and an unknown provider is refused (P5
   assert.match(issues({ provider: "e2b", image: "bad image!" }).join(), /provider snapshot/);
   assert.match(issues({ provider: "nope" }).join(), /Invalid discriminator/);
   assert.match(issues({ provider: "e2b", unknown: 1 }).join(), /Unrecognized key/);
+});
+
+test("device is a machine provider, not a sandbox provider: it has no sizes, driver or key (docs/device-sandboxes.md)", () => {
+  assert.ok(PROVIDERS.includes("device"));
+  assert.equal(ProviderName.safeParse("device").success, true);
+  assert.equal(SandboxRecordSchema.safeParse({ provider: "device" }).success, false);
 });
