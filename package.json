@@ -9,7 +9,6 @@
     "init": "node src/cli/bin.ts init",
     "start": "node src/serve/main.ts",
     "cli": "node src/cli/bin.ts",
-    "claude": "node src/cli/bin.ts claude",
     "test": "node --test \"src/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json",
     "release-check": "node --experimental-strip-types src/sandbox/release-check.ts"

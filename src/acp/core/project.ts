@@ -62,7 +62,8 @@ export async function resolveProject(cwd: string): Promise<ProjectInfo> {
       throw failure(Cause.enum.not_in_repo, cwd);
     },
   );
-  const changed = (await git(root, ["status", "--porcelain"])).split("\n").filter((line) => line !== "").length;
+  // Only changes to tracked files count: the sandbox gets HEAD, and untracked files are never sent, so they do not block a session.
+  const changed = (await git(root, ["status", "--porcelain", "--untracked-files=no"])).split("\n").filter((line) => line !== "").length;
   if (changed > 0) throw failure(Cause.enum.dirty, String(changed));
 
   const base_sha = (await git(root, ["rev-parse", "HEAD"])).trim();

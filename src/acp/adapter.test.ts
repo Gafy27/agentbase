@@ -229,11 +229,18 @@ test("an origin the sandbox cannot clone is not used: the commit goes as a bundl
   assert.ok("bundle" in source, "a URL that carries a password is never sent to the server, so it is not used");
 });
 
-test("uncommitted files are refused, with their count", async (t) => {
+test("uncommitted changes to tracked files are refused, with their count", async (t) => {
+  const dir = makeRepo(t);
+  pushed(dir);
+  writeFileSync(join(dir, "README"), "changed\n");
+  await assert.rejects(resolveProject(dir), refusal("You have uncommitted changes in 1 file(s). Commit them, then start the thread again."));
+});
+
+test("untracked files do not block a session: they are never sent", async (t) => {
   const dir = makeRepo(t);
   pushed(dir);
   writeFileSync(join(dir, "scratch.txt"), "draft\n");
-  await assert.rejects(resolveProject(dir), refusal("You have uncommitted changes in 1 file(s). Commit them, then start the thread again."));
+  assert.deepEqual((await resolveProject(dir)).source, { repo: ORIGIN });
 });
 
 test("a clean, pushed repository resolves to its origin and the cwd inside it", async (t) => {
