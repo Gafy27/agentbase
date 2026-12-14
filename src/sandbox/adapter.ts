@@ -9,6 +9,7 @@ import type { OpenPty } from "./pty.ts";
 import { attachKindOf, type SshCredentials } from "./attach.ts";
 import type { SandboxAdapter } from "../ports.ts";
 import { ensureImage, type ImageBuilder, type Recipe } from "./provision.ts";
+import { quote } from "./shell.ts";
 
 /** L1: the provider tag that carries the machine row id. */
 export const TAG = "agentbase_machine";
@@ -32,7 +33,7 @@ export const imageName = (spec: Pick<SandboxRecord, "image">, base: string) => s
 
 const Key = z.string().regex(/^[\w-]+$/); // it becomes part of a path in a shell command
 const Pid = z.coerce.number().int().positive();
-export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+export { quote } from "./shell.ts";
 
 /** A provider call that did not answer in time. The SDKs set no deadline of their own, and a call left waiting holds a worker for good. */
 export class ProviderTimeoutError extends Error {}

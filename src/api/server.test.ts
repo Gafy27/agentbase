@@ -98,9 +98,9 @@ test("GitHub is a token connection like Bitbucket; the connector list names the 
 test("a session needs an InstaBox machine that is running; ending a session with no login changes nothing (P18.2 D8)", async (t) => {
   const call = await setup(t);
   await call("POST", "/machines", { name: "dev", provider: "e2b" });
-  assert.equal((await call("POST", "/claude-session", { name: "dev" })).status, 409);
-  assert.equal((await call("POST", "/claude-session", { name: "missing" })).status, 404);
-  assert.equal((await call("POST", "/claude-session/end", { name: "dev", session: "9b1e5a36-6f1d-4c1e-8a4f-2d7c1b0e5f10" })).status, 204);
+  assert.equal((await call("POST", "/agent-session", { name: "dev" })).status, 409);
+  assert.equal((await call("POST", "/agent-session", { name: "missing" })).status, 404);
+  assert.equal((await call("POST", "/agent-session/end", { name: "dev", session: "9b1e5a36-6f1d-4c1e-8a4f-2d7c1b0e5f10" })).status, 204);
 });
 
 test("a device machine's token is shown once, and only its hash is stored (docs/device-sandboxes.md, step 2)", async (t) => {

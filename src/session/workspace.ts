@@ -1,10 +1,10 @@
-// The working directory of a Claude Code session on a sandbox (P21). With a repo, the sandbox keeps one clone of it, and each session
+// The working directory of an agent session on a sandbox (P21). With a repo, the sandbox keeps one clone of it, and each session
 // gets its own git worktree on its own branch, so sessions on one machine do not edit the same files. Without a repo, a session gets an
-// empty directory. The shell command returned here runs in the sandbox before the session's login is placed and Claude Code starts.
+// empty directory. The shell command returned here runs in the sandbox before the session's login is placed and the agent starts.
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { sessionWorkdir } from "../claude/native.ts";
+import { sessionRoot, sessionWorkdir } from "../agents/paths.ts";
 import { quote } from "../sandbox/adapter.ts";
 
 /** A git URL the sandbox may clone: https, ssh or git@host:path. The URL goes into a shell, so anything else is refused. */
@@ -12,6 +12,32 @@ export const RepoUrl = z.string().max(300).regex(/^(https:\/\/|ssh:\/\/|git@)[A-
 
 /** Where the sandbox keeps the clone of one repo: a hash of its URL, so two URLs never share a directory. */
 const cloneDir = (repo: string) => `"$HOME/.agentbase/repos/${createHash("sha256").update(repo).digest("hex").slice(0, 16)}"`;
+
+/** Each chunk of a bundle's base64 text is sent in its own command, so no single command is long (a shell argument has a size limit). */
+const UPLOAD_CHUNK = 60_000;
+
+/** Where a session's bundle is in the sandbox, once it is uploaded. */
+export const bundlePath = (id: string) => `${sessionRoot(id)}/repo.bundle`;
+
+/**
+ * The commands that put a bundle into the sandbox from its base64 text, one command per chunk, and then decode it. They run one by one, so
+ * a bundle of any size goes through the same single-command interface as the login (src/agents/files.ts).
+ */
+export function bundleUpload(id: string, base64: string): string[] {
+  const part = `${bundlePath(id)}.b64`;
+  const chunks = base64.match(new RegExp(`.{1,${UPLOAD_CHUNK}}`, "g")) ?? [];
+  return [
+    `mkdir -p ${sessionRoot(id)} && : > ${part}`,
+    ...chunks.map((chunk) => `printf %s ${quote(chunk)} >> ${part}`),
+    `base64 -d ${part} > ${bundlePath(id)} && rm ${part}`,
+  ];
+}
+
+/** The shell command that makes the session's working directory from an uploaded bundle: a branch at the bundle's commit. */
+export function bundleWorkspaceCommand(id: string, base_sha: string): string {
+  const work = sessionWorkdir(id);
+  return `if [ ! -d ${work} ]; then git clone --quiet --no-checkout ${bundlePath(id)} ${work} && git -C ${work} checkout --quiet -b agentbase/${id} ${quote(base_sha)}; fi`;
+}
 
 /** The shell command that makes the session's working directory: a worktree of the repo's latest default branch, or an empty directory. */
 export function workspaceCommand(id: string, repo: string | null): string {

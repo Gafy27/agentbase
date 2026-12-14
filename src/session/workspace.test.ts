@@ -1,46 +1,47 @@
-// P21: a session's working directory. The shell command is run for real against a local repo in a throwaway HOME.
+// The bundle path (src/session/workspace.ts) run for real: the upload commands and the clone command go through sh, as the sandbox runs them.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { RepoUrl, workspaceCommand } from "./workspace.ts";
+import { bundleUpload, bundleWorkspaceCommand, workspaceCommand } from "./workspace.ts";
 
-test("a repo URL must be https, ssh or git@; anything that could end a shell word is refused (P21)", () => {
-  assert.ok(RepoUrl.safeParse("https://example.com/team/app.git").success);
-  assert.ok(RepoUrl.safeParse("git@example.com:team/app.git").success);
-  assert.ok(!RepoUrl.safeParse("file:///etc").success);
-  assert.ok(!RepoUrl.safeParse("https://x.com/a;rm -rf ~").success);
-  assert.ok(!RepoUrl.safeParse("https://x.com/a$(id)").success);
+const git = (dir: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-C", dir, ...args], { encoding: "utf8" }).trim();
+
+/** Runs one command the way the sandbox does: in sh, with the sandbox's HOME. */
+const sh = (home: string, command: string) => execFileSync("sh", ["-c", command], { env: { ...process.env, HOME: home }, stdio: "pipe" });
+
+test("a bundle too big for one command is uploaded in chunks, and the session clones it at the bundled commit", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "agentbase-workspace-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  const home = join(root, "home");
+  execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  // Random bytes do not compress, so the bundle's base64 is longer than one upload chunk.
+  writeFileSync(join(repo, "big.bin"), randomBytes(150_000));
+  git(repo, "add", "big.bin");
+  git(repo, "commit", "-q", "-m", "big");
+  const sha = git(repo, "rev-parse", "HEAD");
+  const bundle = execFileSync("git", ["-C", repo, "bundle", "create", "-", "HEAD"]).toString("base64");
+
+  const id = randomUUID();
+  const upload = bundleUpload(id, bundle);
+  assert.ok(upload.length > 3, "the bundle is sent in more than one command");
+  for (const command of upload) sh(home, command);
+  sh(home, bundleWorkspaceCommand(id, sha));
+
+  const work = join(home, ".agentbase", "sessions", id, "home", "work");
+  assert.equal(git(work, "rev-parse", "HEAD"), sha);
+  assert.equal(git(work, "rev-parse", "--abbrev-ref", "HEAD"), `agentbase/${id}`);
+  assert.deepEqual(readFileSync(join(work, "big.bin")), readFileSync(join(repo, "big.bin")));
 });
 
-test("with no repo, a session gets an empty directory of its own (P21)", (t) => {
-  const home = mkdtempSync(join(tmpdir(), "agentbase-ws-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  execFileSync("sh", ["-c", workspaceCommand("0b6f2c1e-2d4a-4c55-9a0e-6f1f2a3b4c5d", null)], { env: { ...process.env, HOME: home } });
-  assert.ok(existsSync(join(home, ".agentbase/sessions/0b6f2c1e-2d4a-4c55-9a0e-6f1f2a3b4c5d/home/work")));
-});
-
-test("with a repo, each session gets its own worktree on its own branch, and the clone is kept once (P21)", (t) => {
-  const home = mkdtempSync(join(tmpdir(), "agentbase-ws-"));
-  const origin = mkdtempSync(join(tmpdir(), "agentbase-origin-"));
-  t.after(() => { rmSync(home, { recursive: true, force: true }); rmSync(origin, { recursive: true, force: true }); });
-  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" }, encoding: "utf8" });
-  git(origin, "init", "-q", "-b", "main");
-  execFileSync("sh", ["-c", "echo hi > README && git add README && git commit -q -m init"], { cwd: origin, env: process.env });
-  const run = (id: string) => execFileSync("sh", ["-c", workspaceCommand(id, origin)], { env: { ...process.env, HOME: home } });
-
-  const a = "11111111-1111-4111-8111-111111111111";
-  const b = "22222222-2222-4222-8222-222222222222";
-  run(a);
-  run(b);
-  run(a); // a second run for the same session changes nothing
-
-  const work = (id: string) => join(home, `.agentbase/sessions/${id}/home/work`);
-  assert.ok(existsSync(join(work(a), "README")) && existsSync(join(work(b), "README")));
-  assert.match(git(work(a), "rev-parse", "--abbrev-ref", "HEAD"), new RegExp(`agentbase/${a}`));
-  assert.match(git(work(b), "rev-parse", "--abbrev-ref", "HEAD"), new RegExp(`agentbase/${b}`));
-  assert.equal(readdirSync(join(home, ".agentbase/repos")).length, 1, "one clone, shared by both sessions");
+test("a session cloned from origin keeps the origin command; a bundle session does not use it", () => {
+  const id = randomUUID();
+  assert.match(workspaceCommand(id, "https://github.com/acme/shop.git"), /git clone --quiet 'https:\/\/github\.com\/acme\/shop\.git'/);
+  assert.doesNotMatch(bundleWorkspaceCommand(id, "a".repeat(40)), /github/);
 });

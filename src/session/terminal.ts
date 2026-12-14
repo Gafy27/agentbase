@@ -34,7 +34,7 @@ export const commandFor = (commands: Map<string, string>, session: string): stri
 
 /**
  * Runs the session's command in a pty opened by `open`, and relays it over `socket`: binary frames are input, text frames are resizes,
- * and output goes back as binary. Closing the socket closes only this client of the pty; the tmux session keeps Claude running.
+ * and output goes back as binary. Closing the socket closes only this client of the pty; the tmux session keeps the agent running.
  */
 export async function relayPty(
   socket: WebSocket,

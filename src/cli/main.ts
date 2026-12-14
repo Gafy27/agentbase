@@ -1,4 +1,4 @@
-// The `agentbase` CLI (P20.1, P20.3.1): init, claude (attach) and machines, plus the provider keys and connections a session needs. A
+// The `agentbase` CLI (P20.1, P20.3.1): init, run (attach) and machines, plus the provider keys and connections a session needs. A
 // thin client of the local API: one command table, and each command is a few lines.
 
 import { spawnSync } from "node:child_process";
@@ -8,15 +8,18 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { z } from "zod";
-import { parseCredentials } from "../claude/native.ts";
+import { agentNamed } from "../agents/registry.ts";
 import { Config, loadConfig, RANDOM_BYTES } from "../config.ts";
 import { ConnectionName, DEFAULT_CONNECTION, ProviderName, SandboxProviderName } from "../sandbox/record.ts";
-import { ClaudeSessionRow, ConnectionAccess, MachineRow, ProviderConnection, ToolConnectionView } from "../storage/entities.ts";
+import { AgentSessionRow, ConnectionAccess, MachineKind, MachineRow, MachineStatus, ProviderConnection, ToolConnectionView } from "../storage/entities.ts";
 import { init as initStore, open } from "../storage/store.ts";
 import { api } from "./api.ts";
-import { attach } from "./claude-shell.ts";
+import { attach } from "./agent-shell.ts";
+import { AGENT_LIST } from "../agents/registry.ts";
+import type { AgentProvider } from "../agents/agent.ts";
 import { CliError, configPath, settings } from "./config.ts";
 import { serveDevice } from "./daemon.ts";
+import { acp } from "../acp/main.ts";
 
 type Command = (args: string[]) => Promise<void>;
 
@@ -64,9 +67,10 @@ const MachineFlags = z.object({
   connection: ConnectionName.optional(),
 });
 /** What a machine shows: its name, provider, size and state. */
-const MachineView = MachineRow.pick({ name: true, provider: true, cpu: true, memory_gib: true, state: true });
-/** What `sessions` shows: the session's id, its repo, and when it started. */
-const ClaudeSessionView = ClaudeSessionRow.pick({ id: true, repo: true, created_at: true });
+/** A machine as the server shows it (src/storage/entities.ts machineView): its state is ready or suspended, and its kind is sandbox or device. */
+const MachineView = MachineRow.pick({ name: true, provider: true, cpu: true, memory_gib: true }).extend({ state: MachineStatus, kind: MachineKind });
+/** What `sessions` shows: the session's id, its agent, its repo, and when it started. */
+const AgentSessionView = AgentSessionRow.pick({ id: true, agent: true, repo: true, created_at: true });
 
 /** The one-time reply of `machines create --provider device`: the machine, and the token the daemon on the computer presents. */
 const DeviceMade = MachineView.extend({ token: z.string().min(1) });
@@ -90,13 +94,13 @@ async function machinesCreate(args: string[]): Promise<void> {
     return;
   }
   const machine = await api("POST", "/machines", MachineView, { body: Object.fromEntries(Object.entries(spec).filter(([, v]) => v !== undefined)) });
-  console.log(columns([machine.name, machine.provider, machine.state ?? "not started"]));
+  console.log(columns([machine.name, machine.provider, machine.state]));
 }
 
 async function machinesList(): Promise<void> {
   const rows = await api("GET", "/machines", z.array(MachineView));
   if (rows.length === 0) console.log("no machines yet: machines create <name> --provider <provider>");
-  for (const m of rows) console.log(columns([m.name, m.provider, m.state ?? "not started"]));
+  for (const m of rows) console.log(columns([m.name, m.provider, m.state]));
 }
 
 async function machinesDelete([name]: string[]): Promise<void> {
@@ -213,45 +217,37 @@ async function disconnect(args: string[]): Promise<void> {
 }
 
 /**
- * P3.3 D2, owner-only: the Claude Code login on this computer, as Claude Code keeps it: the macOS Keychain item, else its credentials file.
- * It holds the refresh token too, which is what lets a sandbox keep the login current (src/claude/native.ts).
+ * `login <agent>` (P3.3 D2, owner-only): the agent's login on this computer, as the agent keeps it (src/agents/<name>/login.ts). It is
+ * sent to the service, which stores it sealed. It holds the refresh token too, which is what lets a sandbox keep the login current.
  */
-function localClaudeLogin(): string {
-  if (process.platform === "darwin") {
-    const found = spawnSync("security", ["find-generic-password", "-s", "Claude Code-credentials", "-w"], { encoding: "utf8" });
-    if (found.status === 0 && found.stdout.trim()) return found.stdout.trim();
-  }
-  const file = join(homedir(), ".claude", ".credentials.json");
-  if (existsSync(file)) return readFileSync(file, "utf8");
-  throw new CliError("no Claude Code login on this computer: run claude and sign in, then run login claude again");
-}
-
-async function loginClaude(): Promise<void> {
-  const credentials = localClaudeLogin();
+async function login(agent: AgentProvider): Promise<void> {
+  const credentials = agent.login.local();
   try {
-    parseCredentials(credentials);
+    agent.login.parse(credentials);
   } catch {
-    throw new CliError("the Claude Code login on this computer is not in the expected form: sign in with claude again");
+    throw new CliError(`the ${agent.name} login on this computer is not in the expected form: sign in with ${agent.name} again`);
   }
-  const saved = await api("POST", "/subscriptions", z.object({ provider: z.string(), expires_at: z.string() }), { body: { provider: "anthropic", credentials } });
-  console.log(`claude subscription connected; expected to last until ${saved.expires_at}`);
+  const saved = await api("POST", "/subscriptions", z.object({ provider: z.string(), expires_at: z.string() }), { body: { provider: agent.login.provider, credentials } });
+  console.log(`${agent.name} login connected; expected to last until ${saved.expires_at}`);
 }
 
 /**
- * `claude <machine> [--repo <url>] [--resume <session>]`: Claude Code in a machine, in this terminal (P18.2). A new session works in its own
+ * `<agent> <machine> [--repo <url>] [--resume <session>]`: the agent in a machine, in this terminal (P18.2). A new session works in its own
  * git worktree of `--repo` when one is named, and has its own conversation. `--resume` picks up an earlier session (see `sessions`).
  * Several sessions can run on one machine. Its exit code is this command's.
  */
-async function claude(args: string[]): Promise<void> {
-  const name = need(args[0] && !args[0].startsWith("--") ? args[0] : undefined, "machine name");
-  process.exitCode = await attach(name, { repo: flag(args, "--repo"), resume: flag(args, "--resume") });
+function agentCommand(agent: AgentProvider) {
+  return async (args: string[]): Promise<void> => {
+    const name = need(args[0] && !args[0].startsWith("--") ? args[0] : undefined, "machine name");
+    process.exitCode = await attach(name, { agent: agent.name, repo: flag(args, "--repo"), resume: flag(args, "--resume"), verbose: args.includes("--verbose") });
+  };
 }
 
-/** `sessions <machine>`: the Claude Code sessions on a machine, newest first, with the id `claude --resume` takes. */
+/** `sessions <machine>`: the agent sessions on a machine, newest first, with the id `claude --resume` or `codex --resume` takes. */
 async function sessions([name]: string[]): Promise<void> {
-  const rows = await api("GET", `/machines/${encodeURIComponent(need(name, "machine name"))}/sessions`, z.array(ClaudeSessionView));
-  if (rows.length === 0) console.log(`no sessions on ${name} yet: agentbase claude ${name}`);
-  for (const r of rows) console.log(columns([r.id, r.repo ?? "-", r.created_at]));
+  const rows = await api("GET", `/machines/${encodeURIComponent(need(name, "machine name"))}/sessions`, z.array(AgentSessionView));
+  if (rows.length === 0) console.log(`no sessions on ${name} yet: agentbase ${AGENT_LIST.map((a) => a.binary).join(" or agentbase ")} ${name}`);
+  for (const r of rows) console.log(columns([r.id, r.agent, r.repo ?? "-", r.created_at]));
 }
 
 /**
@@ -271,12 +267,14 @@ async function daemon(args: string[]): Promise<void> {
   await serveDevice(base, token, stop.signal);
 }
 
+/** One command per agent, named as its binary is: `claude <machine>`, `codex <machine>`, and `login claude`, `login codex`. */
 const commands = new Map<string, Command>([
   ["init", init],
-  ["claude", claude],
+  ["acp", acp],
+  ...AGENT_LIST.map((a) => [a.binary, agentCommand(a)] as const),
   ["daemon", daemon],
   ["sessions", sessions],
-  ["login claude", loginClaude],
+  ...AGENT_LIST.map((a) => [`login ${a.binary}`, () => login(a)] as const),
   ["machines create", machinesCreate],
   ["machines list", machinesList],
   ["machines delete", machinesDelete],
@@ -294,7 +292,7 @@ const version = () => PackageFile.parse(JSON.parse(readFileSync(new URL("../../p
 
 const usage = () => `usage:\n${[...commands.keys()].map((k) => `  agentbase ${k}`).join("\n")}`;
 
-/** Two-word commands are matched first (`machines list`), then one-word ones (`claude`). */
+/** Two-word commands are matched first (`machines list`), then one-word ones (`run`). */
 export async function run(argv: string[]): Promise<void> {
   const [first = "", second = "", ...rest] = argv;
   if (first === "--version" || first === "-v") return void console.log(version());

@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { DEFAULT_TIMEOUT_MINUTES, KeyedProvider, type SandboxRecord } from "./record.ts";
 import { Config } from "../config.ts";
+import { AGENT_LIST } from "../agents/registry.ts";
 import { imageName, type Driver } from "./adapter.ts";
 import { driverFor } from "./index.ts";
 import { loadRecipe, Tool } from "./provision.ts";
@@ -20,7 +21,7 @@ export const CHECK_TAG = "release-check";
 /** What the image must leave on the path: the recipe's installs (image/Dockerfile) and the adapter's shell lines. */
 const ImageTool = z.enum([...Tool.options, "setsid", "ps", "tail", "base64"]);
 /** Files a saved sign-in leaves in the image: the harness CLIs' credentials and gh's hosts file (Linux paths; B-39). */
-const SignInFile = z.enum(["$HOME/.claude/.credentials.json", "$HOME/.codex/auth.json", "$HOME/.config/gh/hosts.yml"]);
+const SignInFile = z.enum(["$HOME/.config/gh/hosts.yml", ...AGENT_LIST.map((a) => `$HOME/.${a.binary}/${a.login.file}`)] as [string, ...string[]]);
 
 interface Probe {
   check: string;
@@ -36,7 +37,7 @@ const PROBES: Probe[] = [
     command: `for t in ${ImageTool.options.join(" ")}; do command -v "$t" >/dev/null || echo "missing $t"; done`,
     expect: "",
   },
-  { check: "harness versions", command: "claude --version && codex --version" },
+  { check: "harness versions", command: AGENT_LIST.map((a) => `${a.binary} --version`).join(" && ") },
   {
     check: "adapter shell",
     command: "setsid true && ps -o stat= -p $$ >/dev/null && printf ok | base64 -w0 | base64 -d",

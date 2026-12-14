@@ -25,7 +25,7 @@ test("an empty object parses to the defaults", () => {
   assert.equal(cfg.token, undefined);
   assert.equal(cfg.connectors.AGENTBASE_FIRECRAWL_URL, "http://firecrawl.localhost:3001", "firecrawl is served by the gateway by default");
   assert.deepEqual(cfg.ssrf.suffixes, [".localhost", ".internal"]);
-  assert.equal(cfg.models.length, 3);
+  assert.equal(cfg.defaultAgent, "claude-code");
 });
 
 test("a bad port is rejected", () => {

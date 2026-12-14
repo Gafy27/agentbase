@@ -1,12 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { NATIVE_DIR } from "../claude/native.ts";
+import { nativeDir } from "../agents/paths.ts";
 import { Config } from "../config.ts";
 import { seal } from "../credentials/vault.ts";
 import { createMachine, saveToolConnection } from "../storage/store.ts";
 import { tempDb } from "../test-db.ts";
-import { LaunchInput, planLaunch } from "./launch.ts";
+import { envFile, LaunchInput, planLaunch, type LaunchPlan } from "./launch.ts";
+import { codex } from "../agents/codex/index.ts";
+import { HarnessSpec } from "../agents/agent.ts";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 const KEY = randomBytes(32);
@@ -19,7 +25,7 @@ function setup(t: { after: (fn: () => void) => void }) {
   t.after(db.close);
   const { user } = db;
   const machine = createMachine(db, user, "dev", SANDBOX).machine.id;
-  const input = LaunchInput.parse({ user, machine, session: randomUUID(), model: "claude-sonnet-5-5", config_dir: NATIVE_DIR });
+  const input = LaunchInput.parse({ user, machine, session: randomUUID(), agent: "claude-code", model: "claude-sonnet-5-5", config_dir: nativeDir("claude") });
   return { db, user, machine, input };
 }
 
@@ -64,4 +70,23 @@ test("with no Bitbucket key, the connector is skipped and named", async (t) => {
   const { db, input } = setup(t);
   const plan = await planLaunch(db, { tools, secret: KEY }, input);
   assert.ok(plan.notices.some((n) => n.startsWith("bitbucket: skipped")));
+});
+
+test("a connector's variable reaches the agent from the env file, and the typed command carries no value (codex writes its instructions first)", () => {
+  const spec = HarnessSpec.parse({
+    run: { agent: "codex", model: { id: "gpt-6.1-terra" } },
+    instructions: [{ content: { text: "be brief" } }],
+    mcp_servers: [],
+    permissions: { allow: [], deny: [] },
+  });
+  const secret = "placeholder-for-the-session";
+  const plan: LaunchPlan = { env: { GH_TOKEN: secret }, spec, files: [], path: [], notices: [] };
+  const command = codex.command(plan.spec, { mode: "interactive", harnessSession: { id: "s-1", resume: false }, configDir: '"$HOME/.agentbase/sessions/s-1/codex"' });
+  assert.ok(!command.includes(secret), "the value is not in the typed command");
+  // A stub codex prints the variable it sees, so the check runs the real env file and the real command.
+  const dir = mkdtempSync(join(tmpdir(), "launch-env-"));
+  writeFileSync(join(dir, "codex"), '#!/bin/sh\nprintf "%s" "$GH_TOKEN"\n');
+  chmodSync(join(dir, "codex"), 0o755);
+  const out = execFileSync("sh", ["-c", `${envFile(plan)}${command}`], { env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir }, encoding: "utf8" });
+  assert.equal(out, secret);
 });

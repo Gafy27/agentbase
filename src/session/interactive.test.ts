@@ -7,7 +7,7 @@ import { memoryBuildLock } from "../sandbox/provision.ts";
 import type { SandboxRecord } from "../sandbox/record.ts";
 import { connectSubscription, ConflictError, createMachine, getMachine, NotFoundError, putConnection } from "../storage/store.ts";
 import { tempDb } from "../test-db.ts";
-import { startClaudeSession, type SessionDeps } from "./interactive.ts";
+import { startAgentSession, type SessionDeps } from "./interactive.ts";
 import { fakeSandbox } from "./fake-sandbox.ts";
 
 const KEY = randomBytes(32);
@@ -27,7 +27,7 @@ function setup(t: { after: (fn: () => void) => void }) {
     secret: KEY,
     tools: { env: Config.parse({}).connectors },
     sandbox: () => fake.adapter,
-    models: ["claude-sonnet-5-5"],
+    defaultAgent: "claude-code",
     buildLock: memoryBuildLock(),
   };
   return { db, user, machine, deps, fake };
@@ -37,7 +37,7 @@ test("a machine that is not running is created, recorded as running, and attache
   const { db, user, machine, deps, fake } = setup(t);
   assert.equal(getMachine(db, user, "dev").state, null);
 
-  const started = await startClaudeSession(db, deps, user, "dev");
+  const started = await startAgentSession(db, deps, user, "dev");
 
   assert.equal(started.sandboxId, "sbx-1");
   assert.deepEqual(fake.calls, ["ensureImage", `create:${machine.id}:4x8`, "run:sbx-1"], "the image is built, the sandbox created, then the login placed");
@@ -49,10 +49,10 @@ test("a machine that is not running is created, recorded as running, and attache
 
 test("a second session on a running machine reuses its sandbox and creates nothing (P18.2 D8)", async (t) => {
   const { db, user, deps, fake } = setup(t);
-  await startClaudeSession(db, deps, user, "dev");
+  await startAgentSession(db, deps, user, "dev");
   fake.calls.length = 0;
 
-  const again = await startClaudeSession(db, deps, user, "dev");
+  const again = await startAgentSession(db, deps, user, "dev");
 
   assert.equal(again.sandboxId, "sbx-1");
   assert.equal(fake.created(), 1, "only the first session created a sandbox");
@@ -61,8 +61,8 @@ test("a second session on a running machine reuses its sandbox and creates nothi
 
 test("two sessions on one machine share the sandbox but get their own session id and config directory", async (t) => {
   const { db, user, deps, fake } = setup(t);
-  const first = await startClaudeSession(db, deps, user, "dev");
-  const second = await startClaudeSession(db, deps, user, "dev");
+  const first = await startAgentSession(db, deps, user, "dev");
+  const second = await startAgentSession(db, deps, user, "dev");
 
   assert.equal(first.sandboxId, second.sandboxId, "one sandbox for both");
   assert.notEqual(first.session, second.session, "each session has its own conversation");
@@ -73,28 +73,28 @@ test("two sessions on one machine share the sandbox but get their own session id
 
 test("a session with a repo is resumed by its id: same conversation and working directory, and a repo cannot be named again (P21)", async (t) => {
   const { db, user, deps, fake } = setup(t);
-  const first = await startClaudeSession(db, deps, user, "dev", { repo: "https://example.com/team/app.git" });
+  const first = await startAgentSession(db, deps, user, "dev", { repo: "https://example.com/team/app.git" });
   assert.match(first.command, new RegExp(`^tmux new-session -A -s ${first.session} `));
   assert.match(first.command, /cd .* && .*--session-id /);
   assert.ok(fake.commands.some((c) => c.includes("worktree add") && c.includes(first.session)), "a worktree of the repo for the session");
 
-  const again = await startClaudeSession(db, deps, user, "dev", { resume: first.session });
+  const again = await startAgentSession(db, deps, user, "dev", { resume: first.session });
   assert.equal(again.session, first.session, "the same session");
   assert.match(again.command, /--resume /);
   assert.ok(!again.command.includes("--session-id"));
   assert.ok(fake.commands[1]!.includes(`if [ ! -d`), "the workspace step is guarded, so resuming does not make a second worktree");
 
-  await assert.rejects(startClaudeSession(db, deps, user, "dev", { resume: first.session, repo: "https://example.com/x.git" }), ConflictError);
-  await assert.rejects(startClaudeSession(db, deps, user, "dev", { resume: "9b1e5a36-6f1d-4c1e-8a4f-2d7c1b0e5f10" }), NotFoundError);
+  await assert.rejects(startAgentSession(db, deps, user, "dev", { resume: first.session, repo: "https://example.com/x.git" }), ConflictError);
+  await assert.rejects(startAgentSession(db, deps, user, "dev", { resume: "9b1e5a36-6f1d-4c1e-8a4f-2d7c1b0e5f10" }), NotFoundError);
 });
 
 test("a recorded sandbox the provider removed is replaced, and the machine records the new one (P21)", async (t) => {
   const { db, user, deps, fake } = setup(t);
-  const first = await startClaudeSession(db, deps, user, "dev");
+  const first = await startAgentSession(db, deps, user, "dev");
   assert.equal(first.sandboxId, "sbx-1");
 
   fake.gone.add("sbx-1");
-  const again = await startClaudeSession(db, deps, user, "dev");
+  const again = await startAgentSession(db, deps, user, "dev");
 
   assert.equal(again.sandboxId, "sbx-2", "a new sandbox replaces the removed one");
   assert.equal(fake.created(), 2);
@@ -103,9 +103,32 @@ test("a recorded sandbox the provider removed is replaced, and the machine recor
 
 test("a resumed session whose sandbox was removed says its conversation is gone, and starts nothing (P21)", async (t) => {
   const { db, user, deps, fake } = setup(t);
-  const first = await startClaudeSession(db, deps, user, "dev");
+  const first = await startAgentSession(db, deps, user, "dev");
   fake.gone.add("sbx-1");
 
-  await assert.rejects(startClaudeSession(db, deps, user, "dev", { resume: first.session }), /conversation is gone/);
+  await assert.rejects(startAgentSession(db, deps, user, "dev", { resume: first.session }), /conversation is gone/);
   assert.equal(fake.created(), 1, "no sandbox is made for a resume that cannot be restored");
+});
+
+test("a codex session places its OpenAI login in its own config dir and starts codex there (P3.2)", async (t) => {
+  const { db, user, deps, fake } = setup(t);
+  connectSubscription(db, user, "openai", seal(KEY, JSON.stringify({ OPENAI_API_KEY: "sk-test-key" })), new Date(Date.now() + 3_600_000));
+
+  const started = await startAgentSession(db, deps, user, "dev", { agent: "codex", model: "gpt-6.1-terra" });
+
+  assert.ok(fake.commands.some((c) => c.includes(`/${started.session}/codex"/auth.json`)), "the login is placed as the codex auth file in the session's own dir");
+  assert.ok(!fake.commands.some((c) => c.includes(`/${started.session}/claude"`)), "no claude file is placed for a codex session");
+  assert.match(started.command, /CODEX_HOME=/);
+  assert.ok(started.command.includes("gpt-6.1-terra"), "the session runs the model it was started with");
+});
+
+test("a codex session with no OpenAI login is refused before it creates anything (P17.1 D5)", async (t) => {
+  const { db, user, deps, fake } = setup(t);
+  await assert.rejects(startAgentSession(db, deps, user, "dev", { agent: "codex" }), /no codex login: run login codex first/);
+  assert.equal(fake.created(), 0);
+});
+
+test("a model the agent does not run is refused (agent models are the agent's own)", async (t) => {
+  const { db, user, deps } = setup(t);
+  await assert.rejects(startAgentSession(db, deps, user, "dev", { model: "gpt-6.1-terra" }), /is not a model claude-code runs/);
 });

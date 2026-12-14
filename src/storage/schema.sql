@@ -64,19 +64,56 @@ CREATE TABLE IF NOT EXISTS connections (
   UNIQUE (user_id, connector, account)
 );
 
--- One Claude Code session on a machine (P21). It keeps its conversation id and its repo, so it can be resumed later. Its directories
--- follow from its id (src/claude/native.ts), so nothing else is stored. Deleted with its machine.
-CREATE TABLE IF NOT EXISTS claude_sessions (
+-- One agent session on a machine (P21). It keeps its agent, its conversation id, its repo and its model, so it can be resumed later. Its
+-- directories follow from its id (src/agents/paths.ts), so nothing else is stored. ended_at is set when the session is ended (P21.3). policy is
+-- its permission mode (P21.4). Deleted with its machine.
+CREATE TABLE IF NOT EXISTS agent_sessions (
   id         TEXT PRIMARY KEY,
   user_id    TEXT NOT NULL REFERENCES users,
   machine_id TEXT NOT NULL REFERENCES machines ON DELETE CASCADE,
+  agent      TEXT NOT NULL,
   repo       TEXT,
+  model      TEXT,
+  policy     TEXT NOT NULL DEFAULT 'ask',
+  ended_at   TEXT,
+  base_sha   TEXT,
+  bundle     BLOB,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
+-- One turn of a session (P21.3): one headless `claude -p` run. Its log is read by offset. read_offset is the end of the last complete line whose
+-- events are stored, so a resumed pump neither repeats nor skips a line. approval_offset is the same for the turn's approval mailbox (P21.4).
+-- The partial index allows one running turn per session.
+CREATE TABLE IF NOT EXISTS turns (
+  id              TEXT PRIMARY KEY,
+  user_id         TEXT NOT NULL REFERENCES users,
+  session         TEXT NOT NULL REFERENCES agent_sessions ON DELETE CASCADE,
+  prompt          TEXT NOT NULL,
+  state           TEXT NOT NULL,
+  sandbox         TEXT,
+  pid             TEXT,
+  log_path        TEXT,
+  read_offset     INTEGER NOT NULL DEFAULT 0,
+  approval_offset INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  ended_at    TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS turns_one_running ON turns (session) WHERE state = 'running';
+
+-- One event of a session (P21.3 D4). Stored before it is streamed. The id ascends, so a stream resumes from the last id it sent.
+CREATE TABLE IF NOT EXISTS events (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL REFERENCES users,
+  session TEXT NOT NULL REFERENCES agent_sessions ON DELETE CASCADE,
+  turn    TEXT REFERENCES turns ON DELETE CASCADE,
+  kind    TEXT NOT NULL,
+  payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_by_session ON events (session, id);
+
 -- A placeholder the sandbox presents to the gateway (P19.2 D1). Only its SHA-256 is stored. It is bound to one machine and, for a
 -- connector with a key, to one connection, and it is deleted with its machine (destroyMachine) or its session (endSession). scope is the JSON the connector minted it with.
--- session is the Claude Code session the placeholder was minted for (null for a placeholder minted before sessions were recorded).
+-- session is the agent session the placeholder was minted for (null for a placeholder minted before sessions were recorded).
 CREATE TABLE IF NOT EXISTS placeholders (
   hash          TEXT PRIMARY KEY,
   user_id       TEXT NOT NULL REFERENCES users,

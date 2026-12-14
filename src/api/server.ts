@@ -7,12 +7,14 @@ import { json } from "node:stream/consumers";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
 import type { Config } from "../config.ts";
-import { parseCredentials } from "../claude/native.ts";
+import { AgentChoice, agentForLogin } from "../agents/registry.ts";
+import { ModelProvider } from "../credentials/credentials.ts";
 import { scrub } from "../credentials/credentials.ts";
 import { seal } from "../credentials/vault.ts";
 import { checkKey, sandboxAdapters } from "../sandbox/index.ts";
 import type { Adapters } from "../ports.ts";
 import { SandboxGoneError } from "../ports.ts";
+import { ProviderTimeoutError } from "../sandbox/adapter.ts";
 import { ConnectionName, DEFAULT_CONNECTION, KeyedProvider, ProviderName, SandboxId, SandboxRecordSchema } from "../sandbox/record.ts";
 import { envOf } from "../gateway/config.ts";
 import { ConnectorRefused, UserHostStored, type Definition, type Env } from "../gateway/definition.ts";
@@ -20,10 +22,14 @@ import { guard, systemResolver, type Resolver } from "../gateway/ssrf.ts";
 import { registry } from "../gateway/registry.ts";
 import { ConnectorName } from "../storage/entities.ts";
 import {
-  ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, getMachine, init, listClaudeSessions,
-  listConnections, listMachines, listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, type Db,
+  ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, getMachine, init, listAgentSessions,
+  listConnections, listMachines, listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, sessionById, type Db,
 } from "../storage/store.ts";
-import { endClaudeSession, startClaudeSession, type SessionDeps } from "../session/interactive.ts";
+import { machineView } from "../storage/entities.ts";
+import { endAgentSession, startAgentSession, type SessionDeps } from "../session/interactive.ts";
+import { createAgent, type Agent } from "../agent/turns.ts";
+import { ApprovalBody, PermissionMode } from "../agent/approvals.ts";
+import { Cause, CauseError } from "../agent/failures.ts";
 import { endSession } from "../gateway/sessions.ts";
 import { serveTerminal, sshAttach } from "../session/terminal.ts";
 import { RepoUrl } from "../session/workspace.ts";
@@ -33,16 +39,27 @@ import { DeviceHub, DeviceResult, hashToken, newDeviceToken } from "./device.ts"
 // --- Request shapes ---
 
 const MachineCreate = z.looseObject({ name: SandboxId, provider: ProviderName.optional() });
-const SubscriptionAdd = z.strictObject({ provider: z.literal("anthropic"), credentials: z.string().min(1) });
+const SubscriptionAdd = z.strictObject({ provider: ModelProvider, credentials: z.string().min(1) });
 // P8.1 D2: the key arrives once, in this body, and is never returned. Its shape is checked by the provider.
 const ProviderAdd = z.strictObject({ provider: KeyedProvider, name: ConnectionName.default(DEFAULT_CONNECTION), key: z.string().min(1) });
 // P12.1 D5, P15.1 D8: a secret connector takes its key once; an upstream connector takes its name, address and header.
 const ConnectionAdd = z.looseObject({ connector: ConnectorName });
 const ConnectionKey = z.strictObject({ key: z.string().min(1) });
 const ProviderQuery = z.strictObject({ name: ConnectionName.default(DEFAULT_CONNECTION) });
-const ClaudeSessionBody = z.strictObject({ name: SandboxId, model: z.string().min(1).optional(), repo: RepoUrl.optional(), resume: z.uuid().optional() });
-const ClaudeSessionEndBody = z.strictObject({ name: SandboxId, session: z.uuid() });
-const ClaudeSshBody = z.strictObject({ name: SandboxId, session: z.uuid(), publicKey: z.string().min(1) });
+const AgentSessionBody = z.strictObject({ name: SandboxId, agent: AgentChoice.optional(), model: z.string().min(1).optional(), repo: RepoUrl.optional(), resume: z.uuid().optional() });
+const AgentSessionEndBody = z.strictObject({ name: SandboxId, session: z.uuid() });
+const AgentSshBody = z.strictObject({ name: SandboxId, session: z.uuid(), publicKey: z.string().min(1) });
+// P21.3: a headless session is started with its machine and optionally its model. Its project is a repo URL (cloned from origin) or a git
+// bundle of one commit, base64 (src/acp/core/project.ts): never both. Other fields the ACP adapter sends (subdir) are read by no route yet.
+const Sha = z.string().regex(/^[0-9a-f]{40,64}$/, "a commit is 40 or 64 lowercase hex digits");
+const TurnSessionBody = z.looseObject({
+  machine: SandboxId, repo: RepoUrl.optional(), model: z.string().min(1).optional(), policy: PermissionMode.default(PermissionMode.enum.ask),
+  bundle: z.base64().optional(), base_sha: Sha.optional(),
+}).refine((b) => b.repo === undefined || b.bundle === undefined, "a session starts from a repo URL or a bundle, not both")
+  .refine((b) => (b.bundle === undefined) === (b.base_sha === undefined), "a bundle comes with its base_sha, and a base_sha with a bundle");
+const AgentTurnBody = z.strictObject({ text: z.string().min(1) });
+const EventsQuery = z.object({ after: z.coerce.number().int().nonnegative().default(0) });
+const EVENT_STREAM = "text/event-stream";
 /** Subscription lifetime: a stored login stays usable this long. Its access token expires sooner; the refresh token keeps it alive. */
 const SUBSCRIPTION_MS = 365 * 24 * 60 * 60 * 1000;
 
@@ -61,26 +78,30 @@ interface Ctx {
   commands: Map<string, string>; sshSeconds: number;
   /** A device call's machine id, set only when the device's own token was presented (src/api/device.ts). */
   device: string | null; hub: DeviceHub; pollMs: number;
+  agent: Agent;
 }
 
 const body = <T extends z.ZodType>(c: Ctx, schema: T) => json(c.req).then((raw) => schema.parse(raw));
 
 const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
-  "GET /machines": async (c) => [200, listMachines(c.db, c.user)],
-  "GET /machines/:id": async (c) => [200, getMachine(c.db, c.user, c.id)],
-  // P21: the Claude Code sessions on a machine, newest first, to pick one to resume.
-  "GET /machines/:id/sessions": async (c) => [200, listClaudeSessions(c.db, c.user, getMachine(c.db, c.user, c.id).id)],
+  // Each machine shows its `state` (ready or suspended) and its `kind` (sandbox or device), derived from its row (src/storage/entities.ts).
+  "GET /machines": async (c) => [200, listMachines(c.db, c.user).map(machineView)],
+  "GET /machines/:id": async (c) => [200, machineView(getMachine(c.db, c.user, c.id))],
+  // P21.5 `agentbase acp --check`: the machine's state and each cause that would stop a session starting. Starts the sandbox if none runs.
+  "POST /machines/:id/check": async (c) => [200, await c.agent.check(c.user, c.id)],
+  // P21: the agent sessions on a machine, newest first, to pick one to resume.
+  "GET /machines/:id/sessions": async (c) => [200, listAgentSessions(c.db, c.user, getMachine(c.db, c.user, c.id).id)],
   // P5.1 D7: the record's fields are checked by SandboxRecordSchema; the body only needs its name here.
   "POST /machines": async (c) => {
     const { name, provider, ...block } = await body(c, MachineCreate);
     if (provider === "device") return deviceMachine(c, name);
     const { machine, created } = createMachine(c.db, c.user, name, SandboxRecordSchema.parse({ provider, ...block }));
-    return [created ? 201 : 200, machine];
+    return [created ? 201 : 200, machineView(machine)];
   },
   "DELETE /machines/:id": async (c) => {
     // Each session on the machine ends first: its tokens are revoked and its placeholders go (gateway/sessions.ts).
     const machine = getMachine(c.db, c.user, c.id);
-    for (const session of listClaudeSessions(c.db, c.user, machine.id)) await endSession(c.db, session.id);
+    for (const session of listAgentSessions(c.db, c.user, machine.id)) await endSession(c.db, session.id);
     destroyMachine(c.db, c.user, c.id);
     return [204, undefined];
   },
@@ -100,31 +121,72 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [204, undefined];
   },
 
-  // The Claude Code login file the person copies into their sandboxes (src/claude/native.ts). The token is never sent back.
+  // The login file of an agent, which the person copies into their sandboxes (src/agents/login.ts). The token is never sent back.
   "POST /subscriptions": async (c) => {
     const { provider, credentials } = await body(c, SubscriptionAdd);
-    parseCredentials(credentials); // refused before anything is stored when it is not a Claude Code login
+    const agent = agentForLogin(provider);
+    if (!agent) throw new ConflictError(`no agent takes a ${provider} login`);
+    agent.login.parse(credentials); // refused before anything is stored when it is not that agent's login
     const expiresAt = new Date(Date.now() + SUBSCRIPTION_MS);
     connectSubscription(c.db, c.user, provider, seal(c.session.secret, credentials), expiresAt);
     return [201, { provider, expires_at: expiresAt.toISOString() }];
   },
 
-  // P18.2 D8: starts an interactive Claude Code session on a machine, and returns the command the CLI runs there.
-  "POST /claude-session": async (c) => {
-    const { name, ...options } = await body(c, ClaudeSessionBody);
-    const start = await startClaudeSession(c.db, c.session, c.user, name, options);
+  // P18.2 D8: starts an interactive agent session on a machine, and returns the command the CLI runs there.
+  "POST /agent-session": async (c) => {
+    const { name, ...options } = await body(c, AgentSessionBody);
+    const start = await startAgentSession(c.db, c.session, c.user, name, options);
     c.commands.set(start.session, start.command);
     return [201, start];
   },
   // The ssh attach category (src/session/terminal.ts): the CLI sends its own public key, and gets credentials for it.
-  "POST /claude-session/ssh": async (c) => {
-    const { name, session, publicKey } = await body(c, ClaudeSshBody);
+  "POST /agent-session/ssh": async (c) => {
+    const { name, session, publicKey } = await body(c, AgentSshBody);
     return [201, await sshAttach(c.db, c.session, c.user, name, session, publicKey, c.sshSeconds, c.commands)];
   },
-  // The session has ended: the login Claude Code may have refreshed in the sandbox is read back and stored.
-  "POST /claude-session/end": async (c) => {
-    const { name, session } = await body(c, ClaudeSessionEndBody);
-    await endClaudeSession(c.db, c.session, c.user, name, session);
+  // The session has ended: the login the agent may have refreshed in the sandbox is read back and stored.
+  "POST /agent-session/end": async (c) => {
+    const { name, session } = await body(c, AgentSessionEndBody);
+    await endAgentSession(c.db, c.session, c.user, name, session);
+    return [204, undefined];
+  },
+
+  // P21.3: an agent session, driven by the ACP adapter. A session is created per client session; each prompt is one turn; the events stream
+  // resumes from `after`. A turn that is already running is a 409.
+  "POST /agent-sessions": async (c) => {
+    const { machine, repo, model, policy, bundle, base_sha } = await body(c, TurnSessionBody);
+    const source = bundle === undefined || base_sha === undefined ? undefined : { base_sha, bytes: Buffer.from(bundle, "base64") };
+    return [201, c.agent.create(c.user, machine, { repo, model, policy, bundle: source })];
+  },
+  "POST /agent-sessions/:id/turns": async (c) => {
+    const { text } = await body(c, AgentTurnBody);
+    return [202, c.agent.startTurn(c.user, c.id, text)];
+  },
+  "GET /agent-sessions/:id/events": async (c) => {
+    const { after } = EventsQuery.parse(Object.fromEntries(c.url.searchParams));
+    // The session is checked before the stream starts, so an unknown one is a 404 and not an empty stream.
+    sessionById(c.db, c.user, c.id);
+    let closed = false;
+    c.res.on("close", () => (closed = true));
+    c.res.writeHead(200, { "content-type": EVENT_STREAM, "cache-control": "no-cache" });
+    for await (const event of c.agent.events(c.user, c.id, after, () => closed)) {
+      c.res.write(`id: ${event.id}\nevent: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`);
+    }
+    c.res.end();
+    return undefined;
+  },
+  // The client's answer to a tool call the hook holds (P21.4). The request id is in the body: the router takes one id per path.
+  "POST /agent-sessions/:id/approvals": async (c) => {
+    const { request, decision } = await body(c, ApprovalBody);
+    await c.agent.answer(c.user, c.id, request, decision);
+    return [204, undefined];
+  },
+  "POST /agent-sessions/:id/cancel": async (c) => {
+    await c.agent.cancel(c.user, c.id);
+    return [204, undefined];
+  },
+  "POST /agent-sessions/:id/end": async (c) => {
+    await c.agent.end(c.user, c.id);
     return [204, undefined];
   },
 
@@ -162,7 +224,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
 function deviceMachine(c: Ctx, name: string): Reply {
   const token = newDeviceToken();
   const machine = createDeviceMachine(c.db, c.user, name, hashToken(token));
-  return [201, { ...machine, token }];
+  return [201, { ...machineView(machine), token }];
 }
 
 /** P15.1 D1, D4, D8: an upstream connection is checked by the guard at add time, sealed as one blob, and returned with its host. */
@@ -225,10 +287,17 @@ export function createServer(db: Db, { config, secret, probe = checkKey, resolve
   { config: Config; secret: Buffer; probe?: Probe; fetch?: typeof fetch; resolve?: Resolver; sandbox?: Adapters["sandbox"]; hub?: DeviceHub }): Server {
   const user = init(db);
   const session: SessionDeps = {
-    secret, tools: { env: config.connectors }, sandbox, models: config.models, buildLock: memoryBuildLock(),
+    secret, tools: { env: config.connectors }, sandbox, defaultAgent: config.defaultAgent, buildLock: memoryBuildLock(),
   };
   const commands = new Map<string, string>();
   const terminals = new WebSocketServer({ noServer: true });
+  const agent = createAgent({
+    db, session, timing: {
+      pollMs: config.timeouts.turnPollMs, pollMaxMs: config.timeouts.turnPollMaxMs, pollGrowth: config.timeouts.turnPollGrowth,
+      providerRetries: config.timeouts.turnProviderRetries, streamMs: config.timeouts.eventStreamMs, approvalSeconds: config.timeouts.approvalSeconds,
+      approvalGraceSeconds: config.timeouts.approvalGraceSeconds,
+    },
+  });
   const server = httpServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
@@ -244,11 +313,14 @@ export function createServer(db: Db, { config, secret, probe = checkKey, resolve
       const reply = await matched.handler({
         db, user, probe, env: config.connectors, resolve, session, req, res, url, id: matched.id,
         commands, sshSeconds: config.timeouts.sshCertificateSeconds,
-        device: device?.id ?? null, hub, pollMs: config.timeouts.devicePollSeconds * 1000,
+        device: device?.id ?? null, hub, pollMs: config.timeouts.devicePollSeconds * 1000, agent,
       });
       if (reply) send(res, ...reply);
     } catch (err) {
       if (res.headersSent) return void res.end();
+      // A cause the server names is answered with its status and the cause, so each client shows the one text for it (P21.5).
+      const named = err instanceof ProviderTimeoutError ? new CauseError(Cause.enum.provider_down, err.message) : err;
+      if (named instanceof CauseError) return void send(res, named.status, { error: named.message, cause: named.cause });
       const status = statusOf(err);
       if (status === 500) console.error(err);
       send(res, status, err instanceof z.ZodError ? { error: "invalid request", issues: err.issues }
@@ -258,7 +330,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, resolve
   // The websocket terminal (src/session/terminal.ts). The token is checked before the upgrade, so a refused client gets a 401 and nothing else.
   server.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
-    if (url.pathname !== "/claude-session/terminal") return void socket.destroy();
+    if (url.pathname !== "/agent-session/terminal") return void socket.destroy();
     if (!tokenMatches(req.headers.authorization?.replace(/^Bearer /, "") ?? "", config.token)) {
       return void socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
     }

@@ -1,6 +1,6 @@
 // The launch planner (P18.1), for one user's machine. It wires the user's tool connections into the harness: a placeholder per connection
 // (minted for the session, so the gateway knows the caller and which session it serves), the gateway addresses, and the permissions. The model login is not here:
-// it is placed in the sandbox by src/claude/login.ts, and the launch only names where Claude Code finds it.
+// it is placed in the sandbox by src/agents/login.ts, and the launch only names where the agent finds it.
 
 import { z } from "zod";
 import type { Hooks, SandboxFile, ToolConnection, ToolServer } from "../gateway/definition.ts";
@@ -8,8 +8,7 @@ import { open } from "../credentials/vault.ts";
 import { envOf } from "../gateway/config.ts";
 import { registry } from "../gateway/registry.ts";
 import { quote } from "../sandbox/adapter.ts";
-import type { HarnessSpec, Launch } from "../harness/spec.ts";
-import type { HarnessAdapter } from "../ports.ts";
+import type { AgentProvider, HarnessSpec, Launch } from "../agents/agent.ts";
 import { mintPlaceholder, usableToolConnections, type Db } from "../storage/store.ts";
 import { DEFAULT_PERMISSIONS } from "./defaults.ts";
 
@@ -19,8 +18,10 @@ export interface LaunchConfig { tools: { env: Record<string, unknown> }; secret:
 export const LaunchInput = z.object({
   user: z.uuid(),
   machine: z.uuid(),
-  /** The Claude Code session the launch is for. Its placeholders are deleted when it ends (gateway/sessions.ts). */
+  /** The agent session the launch is for. Its placeholders are deleted when it ends (gateway/sessions.ts). */
   session: z.uuid(),
+  /** The agent the launch runs (src/agents/registry.ts). */
+  agent: z.string().min(1),
   model: z.string().min(1),
   /** The directory the login is placed in, which the CLI reads from. */
   config_dir: z.string().min(1),
@@ -102,7 +103,7 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
     servers.push(...(tool.hooks.servers?.({ address: tool.address, placeholder, connection: tool.connection }) ?? []));
   }
   const base: HarnessSpec = {
-    run: { harness: "claude-code", model: { id: input.model } },
+    run: { agent: input.agent, model: { id: input.model } },
     instructions: [],
     mcp_servers: [],
     permissions: DEFAULT_PERMISSIONS,
@@ -116,17 +117,16 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
   return { env, spec, files, path, notices };
 }
 
-/** The environment a plan's commands run with: the plan's variables, and its PATH directories first. */
-const envPrefix = (plan: LaunchPlan): string[] => {
-  const env = Object.entries(plan.env).map(([name, value]) => `${name}=${quote(value)}`);
-  // The directories a connector puts first on PATH are expanded by the shell that runs the command, so the existing PATH is kept.
-  if (plan.path.length > 0) env.push(`PATH=${plan.path.map((dir) => quote(dir)).join(":")}:"$PATH"`);
-  return env;
+/**
+ * The plan's environment as shell `export` lines, with its PATH directories first. The sandbox writes it into a file before the launch
+ * (src/session/interactive.ts), so no value is typed into the terminal or put on a process's argument list.
+ */
+export const envFile = (plan: LaunchPlan): string => {
+  const lines = Object.entries(plan.env).map(([name, value]) => `export ${name}=${quote(value)}`);
+  // The directories a connector puts first on PATH are expanded by the shell that sources the file, so the existing PATH is kept.
+  if (plan.path.length > 0) lines.push(`export PATH=${plan.path.map((dir) => quote(dir)).join(":")}:"$PATH"`);
+  return `${lines.join("\n")}\n`;
 };
-
-/** The command a sandbox runs: the plan's environment, then the adapter's command for the launch. */
-export const launchCommand = (adapter: HarnessAdapter, plan: LaunchPlan, launch: Launch): string =>
-  [envPrefix(plan).join(" "), adapter.command(plan.spec, launch)].filter(Boolean).join(" ");
 
 /** The command that writes a plan's files into the sandbox, each with its mode. Content goes as base64, so no quoting can break it. */
 export const placeFiles = (files: SandboxFile[]): string => files.map((file) => {

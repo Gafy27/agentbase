@@ -37,7 +37,7 @@ async function setup(t: { after: (fn: () => void) => void }, variant: "pty" | "s
 
 /** Opens the terminal websocket with `query`. `opened` rejects on a refused handshake; `closed` gives the close code and reason. */
 function connect(base: string, query: Record<string, string>, token = TOKEN) {
-  const ws = new WebSocket(`${base.replace("http", "ws")}/claude-session/terminal?${new URLSearchParams(query)}`, {
+  const ws = new WebSocket(`${base.replace("http", "ws")}/agent-session/terminal?${new URLSearchParams(query)}`, {
     headers: { authorization: `Bearer ${token}` },
   });
   const opened = new Promise<void>((resolve, reject) => {
@@ -58,7 +58,7 @@ async function until(check: () => boolean): Promise<void> {
 
 test("the terminal endpoint refuses a bad token before it upgrades (P18.2)", async (t) => {
   const { base, call } = await setup(t, "pty", "e2b");
-  const { session } = (await call("POST", "/claude-session", { name: "dev" })).body;
+  const { session } = (await call("POST", "/agent-session", { name: "dev" })).body;
   const { ws, opened } = connect(base, { name: "dev", session, cols: "80", rows: "24" }, "wrong");
   t.after(() => ws.terminate());
   await assert.rejects(opened, /401/);
@@ -66,7 +66,7 @@ test("the terminal endpoint refuses a bad token before it upgrades (P18.2)", asy
 
 test("a provider with no pty is refused on the terminal path, with a close that names it, and nothing else is tried (P18.2)", async (t) => {
   const { base, call, fake } = await setup(t, "ssh", "instabox");
-  const { session, attach } = (await call("POST", "/claude-session", { name: "dev" })).body;
+  const { session, attach } = (await call("POST", "/agent-session", { name: "dev" })).body;
   assert.equal(attach, "ssh", "the session says it attaches over ssh");
   const { ws, opened, closed } = connect(base, { name: "dev", session, cols: "80", rows: "24" });
   t.after(() => ws.terminate());
@@ -79,7 +79,7 @@ test("a provider with no pty is refused on the terminal path, with a close that 
 
 test("a resize frame reaches the pty's resize, input reaches its write, and the session command runs first (P18.2)", async (t) => {
   const { base, call, fake } = await setup(t, "pty", "e2b");
-  const { session, command } = (await call("POST", "/claude-session", { name: "dev" })).body;
+  const { session, command } = (await call("POST", "/agent-session", { name: "dev" })).body;
   const { ws, opened } = connect(base, { name: "dev", session, cols: "80", rows: "24" });
   t.after(() => ws.terminate());
   await opened;
@@ -96,22 +96,22 @@ test("a resize frame reaches the pty's resize, input reaches its write, and the 
 
 test("the ssh category issues credentials for the CLI's own key, and the pty category refuses it by name (P18.2)", async (t) => {
   const ssh = await setup(t, "ssh", "instabox");
-  const started = (await ssh.call("POST", "/claude-session", { name: "dev" })).body;
-  const issued = await ssh.call("POST", "/claude-session/ssh", { name: "dev", session: started.session, publicKey: "ssh-ed25519 AAAA cli" });
+  const started = (await ssh.call("POST", "/agent-session", { name: "dev" })).body;
+  const issued = await ssh.call("POST", "/agent-session/ssh", { name: "dev", session: started.session, publicKey: "ssh-ed25519 AAAA cli" });
   assert.equal(issued.status, 201);
   assert.equal(issued.body.certificate, "cert:ssh-ed25519 AAAA cli", "the certificate is for the key the CLI sent");
   assert.equal(issued.body.command, started.command);
   assert.deepEqual(ssh.fake.calls.filter((c) => c.startsWith("ssh:")), [`ssh:sbx-1:3600`]);
 
   const pty = await setup(t, "pty", "e2b");
-  const started2 = (await pty.call("POST", "/claude-session", { name: "dev" })).body;
-  const refused = await pty.call("POST", "/claude-session/ssh", { name: "dev", session: started2.session, publicKey: "ssh-ed25519 AAAA cli" });
+  const started2 = (await pty.call("POST", "/agent-session", { name: "dev" })).body;
+  const refused = await pty.call("POST", "/agent-session/ssh", { name: "dev", session: started2.session, publicKey: "ssh-ed25519 AAAA cli" });
   assert.equal(refused.status, 409);
   assert.match(refused.body.error, /e2b/);
 });
 
 test("the CLI terminal path has no provider-specific code and reads no provider key from the environment (P18.2)", () => {
-  const source = readFileSync(new URL("../cli/claude-shell.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../cli/agent-shell.ts", import.meta.url), "utf8");
   assert.doesNotMatch(source, /process\.env/, "the CLI reads no environment variable");
   assert.doesNotMatch(source, /instabox|e2b|daytona|freestyle|@insforge/i, "the CLI names no provider");
 });

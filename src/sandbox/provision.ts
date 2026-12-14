@@ -7,13 +7,14 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
+import { AGENT_LIST } from "../agents/registry.ts";
 
 const DOCKERFILE = new URL("../../image/Dockerfile", import.meta.url);
 /** Characters of the recipe's hash in an image name. */
 const HASH_LENGTH = 12;
 
 /** The tools the recipe must leave on the image. They match the Dockerfile's installs and the commands a turn runs. */
-export const Tool = z.enum(["node", "npm", "git", "gh", "rg", "jq", "claude", "codex"]);
+export const Tool = z.enum(["node", "npm", "git", "gh", "rg", "jq", ...AGENT_LIST.map((a) => a.binary)] as [string, ...string[]]);
 
 /** What a build runs, and the name it is saved under. The name changes when a step does, so a new Dockerfile builds a new image. */
 export interface Recipe {

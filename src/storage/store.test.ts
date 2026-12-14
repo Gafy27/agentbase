@@ -3,8 +3,12 @@ import assert from "node:assert/strict";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { tempDb, type TempDb } from "../test-db.ts";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
-  connectSubscription, createMachine, getMachine, init, listConnections, listMachines, listToolConnections, many, mintPlaceholder,
+  connectSubscription, createMachine, getMachine, init, listConnections, listMachines, listToolConnections, many, migrate, mintPlaceholder, open,
   NotFoundError, placeholderCaller, putConnection, saveToolConnection, setHarnessSession, subscriptionSealed,
 } from "./store.ts";
 
@@ -97,3 +101,21 @@ function randomUser(db: TempDb): string {
   db.query("INSERT INTO users (id) VALUES (?)", [id]);
   return id;
 }
+
+test("a database from before agent sessions keeps its rows: the table is renamed, and each row is a Claude Code session", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agentbase-migrate-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "old.db");
+  const old = new DatabaseSync(file);
+  old.exec(`CREATE TABLE claude_sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, machine_id TEXT NOT NULL, repo TEXT, created_at TEXT NOT NULL DEFAULT 'x');
+    INSERT INTO claude_sessions (id, user_id, machine_id, repo, created_at) VALUES ('s-1', 'u-1', 'm-1', NULL, '2026-01-01T00:00:00.000Z');`);
+  old.close();
+
+  const db = open(file);
+  t.after(() => db.close());
+  migrate(db);
+  assert.deepEqual((db.query("SELECT id, agent FROM agent_sessions") as { id: string; agent: string }[]).map((row) => ({ ...row })), [{ id: "s-1", agent: "claude-code" }]);
+  assert.equal(db.query("SELECT name FROM sqlite_master WHERE name = 'claude_sessions'").length, 0, "the old table is gone");
+  migrate(db);
+  assert.equal((db.query("SELECT count(*) AS n FROM agent_sessions")[0] as { n: number }).n, 1, "a second start changes nothing");
+});
