@@ -19,6 +19,7 @@ export const codex: HarnessAdapter = {
   command(spec, launch: Launch) {
     // No interactive launch until B-122; the caller refuses one before it gets here (P18.1 non-goals).
     if (launch.mode === "interactive") throw new Error("codex has no interactive launch (B-122)");
+    if (launch.mode === "headless") throw new Error("codex takes its prompt on the command line; the file-based turn is Claude Code only (P21.3)");
     const { prompt, resumeId } = launch;
     const home = harnessHome("codex");
     return [

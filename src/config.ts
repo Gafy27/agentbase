@@ -12,6 +12,17 @@ const Positive = z.number().int().positive();
 export const RANDOM_BYTES = 32;
 
 /**
+ * Fixed values of the ACP adapter (P21.2): JSON-RPC error codes, the HTTP status it checks, the server route it calls, and the scheme a
+ * git origin is written in. They are protocol constants, not settings, and are written once, here.
+ */
+export const Protocol = {
+  rpc: { parse: -32700, invalidRequest: -32600, methodNotFound: -32601, invalidParams: -32602, internal: -32603, refused: -32000 },
+  unauthorized: 401,
+  routes: { sessions: "/agent-sessions" },
+  httpsBase: "https://",
+} as const;
+
+/**
  * The connector settings, named as the connector definitions name them (src/connectors/*\/definition.ts). A host left unset turns its
  * connector off, except firecrawl and mcp, whose hosts default to the gateway.
  */
@@ -57,6 +68,18 @@ export const Config = z
         devicePollSeconds: Positive.default(25),
         /** How long a command sent to a device may take before the caller gives up on it. */
         deviceCommandSeconds: Positive.default(600),
+        /** The turn pump (src/agent/turns.ts): its first wait after a poll that read nothing, the longest wait, and the factor each wait grows by. */
+        turnPollMs: Positive.default(250),
+        turnPollMaxMs: Positive.default(5000),
+        turnPollGrowth: Positive.default(2),
+        /** Failed polls in a row before the stream reports the provider as unreachable. The turn keeps going either way. */
+        turnProviderRetries: Positive.default(3),
+        /** How often an open event stream looks for events stored since its last one. */
+        eventStreamMs: Positive.default(250),
+        /** How long a tool call waits for an answer from the client before the hook denies it (P21.4). */
+        approvalSeconds: Positive.default(600),
+        /** Claude Code's own hook timeout is this much longer than the hook's deadline, so the hook's deny always comes first (P21.4). */
+        approvalGraceSeconds: Positive.default(10),
       })
       .prefault({}),
     limits: z.object({ inFlight: Positive.default(8), retryAfterSeconds: Positive.default(1) }).prefault({}),

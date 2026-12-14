@@ -2,6 +2,8 @@
 
 import { z } from "zod";
 import { ConnectionName, ProviderName, SandboxId, SandboxProviderName } from "../sandbox/record.ts";
+import { TurnState } from "../agent/events.ts";
+import { PermissionMode } from "../agent/approvals.ts";
 
 const Id = z.uuid();
 /** ISO-8601 text as strftime writes it. Read as text: no coercion. */
@@ -9,7 +11,7 @@ const Timestamp = z.iso.datetime();
 /** A BLOB. node:sqlite returns Uint8Array. */
 const Sealed = z.instanceof(Uint8Array);
 /** JSON stored as TEXT. Text that is not JSON is a failed row. */
-const Json = z.string().transform((text, ctx) => {
+export const Json = z.string().transform((text, ctx) => {
   try {
     return JSON.parse(text) as unknown;
   } catch {
@@ -24,8 +26,32 @@ export const MachineState = z.enum(["creating", "running", "paused", "destroyed"
 
 export const UserRow = z.object({ id: Id, created_at: Timestamp });
 
-/** One Claude Code session on a machine (P21): its id, the repo it works in (or null), and when it started. */
-export const ClaudeSessionRow = z.object({ id: Id, machine_id: Id, repo: z.string().nullable(), created_at: Timestamp });
+/** One Claude Code session on a machine (P21): its id, the repo it works in, the model it runs (or null) and its permission policy (P21.4). */
+export const ClaudeSessionRow = z.object({
+  id: Id, machine_id: Id, repo: z.string().nullable(), model: z.string().nullable(), policy: PermissionMode, ended_at: Timestamp.nullable(), created_at: Timestamp,
+});
+
+export type ClaudeSessionRow = z.infer<typeof ClaudeSessionRow>;
+
+/** One turn of a session (P21.3). `sandbox`, `pid` and `log_path` are set once its process is started. */
+export const TurnRow = z.object({
+  id: Id,
+  user_id: Id,
+  session: Id,
+  prompt: z.string(),
+  state: TurnState,
+  sandbox: z.string().nullable(),
+  pid: z.string().nullable(),
+  log_path: z.string().nullable(),
+  read_offset: z.number().int().nonnegative(),
+  approval_offset: z.number().int().nonnegative(),
+  created_at: Timestamp,
+  ended_at: Timestamp.nullable(),
+});
+export type TurnRow = z.infer<typeof TurnRow>;
+
+/** A stored event as read: its id and its payload, which is the JSON of the event (src/agent/events.ts). */
+export const EventRow = z.object({ id: z.number().int(), payload: Json });
 
 export const MachineRow = z.object({
   id: Id,
@@ -86,3 +112,15 @@ export type Caller = z.infer<typeof Caller>;
 /** What the API shows for a connection: its kind and account, never its key. */
 export const ToolConnectionView = ConnectionRow.pick({ id: true, connector: true, account: true, access: true, broken: true, created_at: true });
 export const ToolConnection = ConnectionRow.pick({ id: true, account: true, sealed: true, details: true, access: true });
+
+/** What `/machines` shows as a machine's state (P21.3 step 2). `ready` while its sandbox runs; otherwise it is `suspended`, and the next turn starts it. */
+export const MachineStatus = z.enum(["ready", "suspended"]);
+/** A `sandbox` runs on a provider; a `device` is the user's computer (docs/device-sandboxes.md). */
+export const MachineKind = z.enum(["sandbox", "device"]);
+
+/** A machine as the API shows it: the row, with its `state` and `kind` derived from it. */
+export const machineView = (row: MachineRow) => ({
+  ...row,
+  state: row.state === MachineState.enum.running ? MachineStatus.enum.ready : MachineStatus.enum.suspended,
+  kind: row.provider === ProviderName.enum.device ? MachineKind.enum.device : MachineKind.enum.sandbox,
+});

@@ -1,0 +1,356 @@
+// Turns against a scripted runner (P21.3). The runner stands in for the provider: its processes print what the test scripts, and a test can
+// hold one open, time its polls out, or make the sandbox gone. Everything else (the store, the pump, the stream) is the real code.
+
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { seal } from "../credentials/vault.ts";
+import { Config } from "../config.ts";
+import { fakeSandbox } from "../session/fake-sandbox.ts";
+import { memoryBuildLock } from "../sandbox/provision.ts";
+import { SandboxRecordSchema } from "../sandbox/record.ts";
+import { ProviderTimeoutError } from "../sandbox/adapter.ts";
+import { SandboxGoneError } from "../ports.ts";
+import { ConflictError, connectSubscription, createDeviceMachine, createMachine, getMachine, NotFoundError, setMachineRunning } from "../storage/store.ts";
+import { tempDb } from "../test-db.ts";
+import { machineView } from "../storage/entities.ts";
+import { createAgent } from "./turns.ts";
+import { type Runner } from "./runner.ts";
+import { type StoredEvent } from "./events.ts";
+
+const SECRET = Buffer.alloc(32, 7);
+const MODELS = ["claude-opus-5-5", "claude-sonnet-5-5"];
+const CREDS = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-x", refreshToken: "sk-ant-ort01-y", expiresAt: Date.now() + 3_600_000 } });
+/** Short waits, so the tests run fast; the defaults are in config.ts. */
+const TIMING = { pollMs: 1, pollMaxMs: 4, pollGrowth: 2, providerRetries: 2, streamMs: 1, approvalSeconds: 2, approvalGraceSeconds: 10 };
+
+// --- Claude Code output, one line per call ---
+const line = (value: unknown) => `${JSON.stringify(value)}\n`;
+const INIT = line({ type: "system", subtype: "init", session_id: "s" });
+const text = (t: string) => line({ type: "assistant", message: { content: [{ type: "text", text: t }] } });
+const RESULT = line({ type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", result: "" });
+
+/** A runner whose processes print what the test scripts. `next` queues the output of the next process; a live one runs until `finish`. */
+function scriptedRunner() {
+  const queued: { output: string; live: boolean }[] = [];
+  const proc = { output: "", alive: false };
+  /** The turn's approval mailbox: what the hook appended. A poll of a `.req.jsonl` path reads this, not the log. */
+  let mailbox = "";
+  const fake = {
+    started: [] as { command: string; key: string }[],
+    placed: [] as string[],
+    killed: [] as string[],
+    timeouts: 0,
+    gone: false,
+    next(output: string, live = false) {
+      queued.push({ output, live });
+    },
+    request(line: string) {
+      mailbox += line;
+    },
+    append(more: string) {
+      proc.output += more;
+    },
+    finish() {
+      proc.alive = false;
+    },
+    runner: {
+      ensure: async () => {
+        if (fake.gone) throw new SandboxGoneError("the sandbox is gone");
+        return "sbx-1";
+      },
+      run: async (_sandbox: string, command: string) => {
+        fake.placed.push(command);
+        return "";
+      },
+      start: async (_sandbox: string, command: string, key: string) => {
+        fake.started.push({ command, key });
+        const next = queued.shift() ?? { output: "", live: false };
+        proc.output = next.output;
+        proc.alive = next.live;
+        return { pid: "42", logPath: `/tmp/agentbase/${key}.log` };
+      },
+      poll: async (_sandbox: string, _pid: string, _path: string, offset: number) => {
+        if (fake.timeouts > 0) {
+          fake.timeouts -= 1;
+          throw new ProviderTimeoutError("the sandbox provider did not answer");
+        }
+        if (_path.endsWith(".req.jsonl")) return { alive: proc.alive, chunk: Buffer.from(mailbox).subarray(offset) };
+        return { alive: proc.alive, chunk: Buffer.from(proc.output).subarray(offset) };
+      },
+      kill: async (_sandbox: string, pid: string) => {
+        fake.killed.push(pid);
+        proc.alive = false;
+      },
+    } satisfies Runner,
+  };
+  return fake;
+}
+
+function setup(t: TestContext) {
+  const db = tempDb();
+  t.after(() => db.close());
+  createMachine(db, db.user, "dev", SandboxRecordSchema.parse({ provider: "e2b" }));
+  connectSubscription(db, db.user, "anthropic", seal(SECRET, CREDS), new Date(Date.now() + 86_400_000));
+  const fake = scriptedRunner();
+  // The connector settings are the parsed config's, as the server passes them: their defaults are part of the config, not of the test.
+  const deps = { secret: SECRET, tools: { env: Config.parse({}).connectors }, sandbox: () => fakeSandbox().adapter, models: MODELS, buildLock: memoryBuildLock() };
+  const agent = createAgent({ db, session: deps, timing: TIMING, runnerFor: () => fake.runner });
+  const session = agent.create(db.user, "dev", {}).id;
+  return { db, agent, fake, user: db.user, session };
+}
+
+/** The events a stream sends before `closed` says stop. With `() => false`, that is the events until the session's turn ends. */
+async function collect(stream: AsyncIterable<StoredEvent>): Promise<StoredEvent[]> {
+  const out: StoredEvent[] = [];
+  for await (const event of stream) out.push(event);
+  return out;
+}
+/** The events without their ids: what a test compares. */
+const shape = (events: StoredEvent[]) => events.map(({ id: _id, ...rest }) => rest);
+const until = async (condition: () => boolean) => {
+  for (let i = 0; i < 2000 && !condition(); i += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+  assert.ok(condition(), "the condition was never met");
+};
+
+test("a turn streams its text and a tool call, and ends; its command runs Claude headless on the prompt file", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  fake.next(INIT + text("Hi") + line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "a" } }] } })
+    + line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "contents" }] } }) + text("Done") + RESULT);
+
+  const { turn, state } = agent.startTurn(user, session, "hello");
+  assert.equal(state, "running");
+  const events = await collect(agent.events(user, session, 0, () => false));
+
+  assert.deepEqual(shape(events), [
+    { kind: "status", status: "started" },
+    { kind: "text", text: "Hi" },
+    { kind: "tool_start", tool_id: "t1", name: "Read", tool_kind: "read", input: { file_path: "a" } },
+    { kind: "tool_end", tool_id: "t1", status: "completed", output: "contents" },
+    { kind: "text", text: "Done" },
+    { kind: "turn_end", reason: "end_turn" },
+  ]);
+  const [command] = fake.started;
+  assert.match(command!.command, /claude -p --output-format stream-json --verbose/);
+  assert.match(command!.command, new RegExp(`--session-id '${session}'`));
+  assert.match(command!.command, new RegExp(`< "\\$CLAUDE_CONFIG_DIR"/prompt-${turn}\\.txt$`));
+  assert.ok(fake.placed.some((c) => c.includes(`prompt-${turn}.txt`)), "the prompt is written to its file, not put on the command line");
+  assert.ok(!command!.command.includes("hello"), "the prompt is not on the command line");
+});
+
+test("a second turn resumes the same Claude conversation", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  fake.next(INIT + RESULT);
+  agent.startTurn(user, session, "one");
+  await collect(agent.events(user, session, 0, () => false));
+  fake.next(INIT + RESULT);
+  agent.startTurn(user, session, "two");
+  await collect(agent.events(user, session, 0, () => false));
+
+  const [first, second] = fake.started;
+  assert.match(first!.command, new RegExp(`--session-id '${session}'`));
+  assert.match(second!.command, new RegExp(`--resume '${session}'`));
+  assert.doesNotMatch(second!.command, /--session-id/);
+});
+
+test("a second turn while one runs is a conflict; the next turn can start once it has ended", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  fake.next(INIT + text("first"), true);
+  agent.startTurn(user, session, "one");
+  await until(() => fake.started.length === 1);
+  assert.throws(() => agent.startTurn(user, session, "two"), ConflictError);
+
+  fake.append(RESULT);
+  fake.finish();
+  await collect(agent.events(user, session, 0, () => false));
+  fake.next(INIT + RESULT);
+  assert.equal(agent.startTurn(user, session, "three").state, "running");
+  await collect(agent.events(user, session, 0, () => false));
+});
+
+test("a stream that was cut off resumes after its last id: no gap, no repeat", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  fake.next(INIT + text("a") + text("b") + text("c") + text("d") + RESULT);
+  agent.startTurn(user, session, "go");
+  const all = await collect(agent.events(user, session, 0, () => false));
+  const cut = all[2]!.id;
+
+  const rest = await collect(agent.events(user, session, cut, () => false));
+  assert.deepEqual(shape(rest), shape(all.slice(3)));
+  assert.deepEqual(rest.map((e) => e.id), all.slice(3).map((e) => e.id));
+});
+
+test("a provider timeout does not stop the turn: the stream says so, and the turn completes", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  fake.timeouts = 3;
+  fake.next(INIT + text("still here") + RESULT);
+  agent.startTurn(user, session, "go");
+  const events = await collect(agent.events(user, session, 0, () => false));
+
+  // The retries are noted before the first line is read, so the status comes before the start.
+  assert.deepEqual(events.map((e) => (e.kind === "status" ? e.status : e.kind)), ["provider_unreachable", "provider_back", "started", "text", "turn_end"]);
+  assert.equal(events.at(-1)!.kind, "turn_end");
+});
+
+test("a log line cut in two is stored once it is whole", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  const full = text("hello");
+  fake.next(INIT + full.slice(0, 20), true);
+  agent.startTurn(user, session, "go");
+  await until(() => fake.started.length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(shape(await collect(agent.events(user, session, 0, () => true))), [{ kind: "status", status: "started" }]);
+
+  fake.append(full.slice(20) + RESULT);
+  fake.finish();
+  assert.deepEqual(shape(await collect(agent.events(user, session, 0, () => false))).slice(1), [
+    { kind: "text", text: "hello" },
+    { kind: "turn_end", reason: "end_turn" },
+  ]);
+});
+
+test("cancel kills the process, ends the turn as cancelled, and stores nothing after it", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  fake.next(INIT + text("working"), true);
+  agent.startTurn(user, session, "go");
+  await until(() => fake.started.length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  await agent.cancel(user, session);
+  fake.append(text("too late") + RESULT);
+  const events = await collect(agent.events(user, session, 0, () => false));
+
+  assert.deepEqual(fake.killed, ["42"]);
+  assert.deepEqual(shape(events).at(-1), { kind: "turn_end", reason: "cancelled" });
+  assert.ok(!events.some((e) => e.kind === "text" && e.text === "too late"));
+});
+
+test("a process that ends without a result fails the turn with one error; the next turn can run", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  fake.next(INIT + text("partial"));
+  agent.startTurn(user, session, "go");
+  const events = await collect(agent.events(user, session, 0, () => false));
+  assert.deepEqual(shape(events).slice(-1), [{ kind: "error", code: "exited", message: "the turn's process ended without a result" }]);
+
+  fake.next(INIT + RESULT);
+  assert.equal(agent.startTurn(user, session, "again").state, "running");
+  await collect(agent.events(user, session, 0, () => false));
+});
+
+test("a failed login is one error event with the code and text Claude gave, not one per line", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  fake.next(INIT
+    + line({ type: "assistant", error: "authentication_failed", api_error: "no_credential", message: { content: [{ type: "text", text: "Not logged in" }] } })
+    + line({ type: "result", subtype: "success", is_error: true, api_error: "no_credential", result: "Not logged in" }));
+  agent.startTurn(user, session, "go");
+  const events = await collect(agent.events(user, session, 0, () => false));
+  assert.deepEqual(shape(events).filter((e) => e.kind === "error"), [{ kind: "error", code: "no_credential", message: "Not logged in" }]);
+  assert.equal(events.length, 2, "the status and the one error, nothing else");
+});
+
+test("a sandbox the provider has removed fails the turn, and the machine forgets the sandbox", async (t) => {
+  const { agent, fake, user, session, db } = setup(t);
+  fake.gone = true;
+  agent.startTurn(user, session, "go");
+  const events = await collect(agent.events(user, session, 0, () => false));
+  assert.equal(events.at(-1)!.kind, "error");
+  assert.equal((events.at(-1) as { code: string }).code, "sandbox_gone");
+  assert.equal(getMachine(db, user, "dev").provider_sandbox_id, null);
+});
+
+test("ending a session cancels its turn, and it takes no more", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  fake.next(INIT + text("busy"), true);
+  agent.startTurn(user, session, "go");
+  await until(() => fake.started.length === 1);
+  await agent.end(user, session);
+
+  assert.deepEqual(shape(await collect(agent.events(user, session, 0, () => false))).at(-1), { kind: "turn_end", reason: "cancelled" });
+  assert.throws(() => agent.startTurn(user, session, "more"), ConflictError);
+});
+
+// --- Approvals (P21.4): the hook's requests come through the mailbox, and the client's answer goes back into the sandbox ---
+
+const REQUEST = "0123456789abcdef";
+const BASH_CALL = line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] } });
+
+test("a tool call the hook holds is an approval request; its answer is written into the sandbox, then renamed into place", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  fake.next(INIT + BASH_CALL, true);
+  agent.startTurn(user, session, "go");
+  await until(() => fake.started.length === 1);
+  const seen: StoredEvent[] = [];
+  const reading = (async () => {
+    for await (const event of agent.events(user, session, 0, () => false)) seen.push(event);
+  })();
+  fake.request(JSON.stringify({ id: REQUEST, tool: "Bash", input: { command: "ls" } }) + "\n");
+  await until(() => seen.some((e) => e.kind === "approval_request"));
+
+  await agent.answer(user, session, REQUEST, "allow");
+  fake.append(RESULT);
+  fake.finish();
+  await reading;
+
+  assert.deepEqual(shape(seen).filter((e) => e.kind === "approval_request"), [
+    { kind: "approval_request", request: REQUEST, tool: "Bash", tool_kind: "execute", input: { command: "ls" } },
+  ]);
+  const [answer] = fake.placed.filter((c) => c.includes(`${REQUEST}.ans.json.tmp`));
+  assert.match(answer!, new RegExp(`mv '/tmp/agentbase/approvals/${REQUEST}\\.ans\\.json\\.tmp' '/tmp/agentbase/approvals/${REQUEST}\\.ans\\.json'$`));
+  assert.ok(answer!.includes(Buffer.from(JSON.stringify({ decision: "allow" })).toString("base64")), "the body is the decision");
+});
+
+test("a session that asks places the hook and its mailbox, and its launch carries the hook and the ask mode", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  fake.next(INIT + RESULT);
+  agent.startTurn(user, session, "go");
+  await collect(agent.events(user, session, 0, () => false));
+
+  const [command] = fake.started;
+  assert.ok(fake.placed.some((c) => c.includes("approval-hook.sh")), "the hook is placed in the sandbox");
+  assert.match(command!.command, /--permission-mode default/);
+  assert.match(command!.command, /PreToolUse/);
+  assert.match(command!.command, /\|\| exit 2/);
+});
+
+test("a session with policy all has no hook and no mailbox: its launch runs in bypass mode", async (t) => {
+  const { agent, fake, user } = setup(t);
+  const bypass = agent.create(user, "dev", { policy: "all" }).id;
+  fake.next(INIT + RESULT);
+  agent.startTurn(user, bypass, "go");
+  await collect(agent.events(user, bypass, 0, () => false));
+
+  const [command] = fake.started;
+  assert.match(command!.command, /--permission-mode bypassPermissions/);
+  assert.doesNotMatch(command!.command, /PreToolUse/);
+  assert.ok(!fake.placed.some((c) => c.includes("approval-hook.sh")));
+});
+
+test("an answer for a request this turn did not store is not found; with no turn running it is a conflict", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  await assert.rejects(agent.answer(user, session, REQUEST, "allow"), ConflictError);
+
+  fake.next(INIT, true);
+  agent.startTurn(user, session, "go");
+  await until(() => fake.started.length === 1);
+  await assert.rejects(agent.answer(user, session, "fedcba9876543210", "allow"), NotFoundError);
+  await agent.cancel(user, session);
+});
+
+test("--permissions all is refused on a device, with its text; ask and edits are accepted there", (t) => {
+  const { db, agent, user } = setup(t);
+  createDeviceMachine(db, user, "laptop", "hash");
+  assert.throws(
+    () => agent.create(user, "laptop", { policy: "all" }),
+    (err: unknown) => err instanceof ConflictError && err.message === "--permissions all is refused on a device: a device is not isolated. Use --permissions ask or edits.",
+  );
+  assert.equal(typeof agent.create(user, "laptop", { policy: "edits" }).id, "string");
+});
+
+test("a machine is ready while its sandbox runs, suspended otherwise; a device is its own kind", (t) => {
+  const { db, user } = setup(t);
+  assert.equal(machineView(getMachine(db, user, "dev")).state, "suspended");
+  setMachineRunning(db, user, "dev", "sbx-1");
+  assert.equal(machineView(getMachine(db, user, "dev")).state, "ready");
+  assert.equal(machineView(getMachine(db, user, "dev")).kind, "sandbox");
+  const laptop = createDeviceMachine(db, user, "laptop", "hash");
+  assert.equal(machineView(laptop).kind, "device");
+});

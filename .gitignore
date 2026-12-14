@@ -7,3 +7,4 @@ worker.log
 dist/
 *.tgz
 inspo/
+spike/captures/

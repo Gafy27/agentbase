@@ -10,6 +10,8 @@ import { quote } from "../sandbox/adapter.ts";
 /** The shared config directory of a turn, as the shell sees it on the sandbox. Claude Code reads CLAUDE_CONFIG_DIR from it. */
 export const NATIVE_DIR = `"$HOME/.agentbase/native/claude"`;
 
+/** The config directory as a shell word, once the shell has set CLAUDE_CONFIG_DIR to it. Used after HOME moves to the session's home (src/session/interactive.ts). */
+export const CONFIG_DIR_WORD = '"$CLAUDE_CONFIG_DIR"';
 /** The config directory of one interactive session on a shared machine: its own login and its own conversation files. `id` is a UUID the server made. */
 export const sessionDir = (id: string) => `"$HOME/.agentbase/sessions/${id}/claude"`;
 /** The OS-level home of one session: git config, gh and caches. It is set as HOME in the session's terminal, and the work dir is under it. */
@@ -37,14 +39,15 @@ export const expiryOf = (creds: CredentialsFile): Date => new Date(creds.claudeA
 const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
 
 /** One shell command that writes a 0600 file in `dir`. The umask is set first, so the file is never wider. */
-const writeFile = (dir: string, name: string, text: string) =>
+export const writeFile = (dir: string, name: string, text: string) =>
   `(umask 077; mkdir -p ${dir} && printf %s ${quote(b64(text))} | base64 -d > ${dir}/${name} && chmod 600 ${dir}/${name})`;
 
-const CREDENTIALS = "credentials.json";
+/** The login file in a config dir. Its name is what the always-on deny of a launch names (src/harness/claude-code.ts). */
+export const LOGIN_FILE = ".credentials.json";
 
 /** Copies a person's Claude Code login into `dir`. Run before each launch, so the sandbox holds the sender's login. */
-export const deliverSubscription = (creds: CredentialsFile, dir: string): string => writeFile(dir, `.${CREDENTIALS}`, JSON.stringify(creds));
+export const deliverSubscription = (creds: CredentialsFile, dir: string): string => writeFile(dir, LOGIN_FILE, JSON.stringify(creds));
 
 /** Reads the login in `dir` back after a run, when Claude Code may have refreshed it. Empty output when the sandbox has none. */
-export const readBackSubscription = (dir: string): string => `cat ${dir}/.${CREDENTIALS} 2>/dev/null || true`;
+export const readBackSubscription = (dir: string): string => `cat ${dir}/${LOGIN_FILE} 2>/dev/null || true`;
 

@@ -38,12 +38,12 @@ test("the commands that talk to the service need init first, and say so (P20.2)"
   assert.match(res.stderr, /run agentbase init/);
 });
 
-test("the command table is init, claude, machines, provider, connect and login claude; the rest is gone (P20.3.1)", (t) => {
+test("the command table is init, acp, claude, machines, provider, connect and login claude; the rest is gone (P20.3.1, P21.2)", (t) => {
   const home = mkdtempSync(join(tmpdir(), "agentbase-usage-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const usage = cli(home, "--help").stdout;
   assert.deepEqual(usage.split("\n").slice(1).filter(Boolean).map((l) => l.trim().replace(/^agentbase /, "")), [
-    "init", "claude", "daemon", "sessions", "login claude", "machines create", "machines list", "machines delete",
+    "init", "acp", "claude", "daemon", "sessions", "login claude", "machines create", "machines list", "machines delete",
     "provider add", "provider list", "provider remove", "connect", "connect list", "disconnect",
   ]);
 });

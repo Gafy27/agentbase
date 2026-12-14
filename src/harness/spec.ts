@@ -3,6 +3,7 @@ import { NATIVE_DIR } from "../claude/native.ts";
 // the stored bot with these schemas, so an adapter never sees a field it does not use.
 
 import { z } from "zod";
+import type { PermissionMode } from "../agent/approvals.ts";
 
 export const HARNESSES = ["claude-code", "codex"] as const;
 export const HarnessName = z.enum(HARNESSES);
@@ -30,5 +31,16 @@ export const instructionText = (spec: HarnessSpec) => spec.instructions.map((i) 
  */
 export type Launch =
   | { mode: "turn"; prompt: string; resumeId: string | null }
-  /** `configDir` is the shell word for the directory this session's login is in (src/claude/native.ts NATIVE_DIR). */
-  | { mode: "interactive"; harnessSession: { id: string; resume: boolean }; configDir: string };
+  /**
+   * P21.3: one headless run whose prompt is read from `promptFile` (a shell word), not passed on the command line. Claude Code only.
+   * `configDir` is the shell word for the directory this session's login is in (src/claude/native.ts NATIVE_DIR).
+   */
+  | {
+      mode: "headless"; promptFile: string; harnessSession: HarnessSession; configDir: string;
+      /** P21.4: what the session may do without asking, and the hook that asks for the rest (null when the policy asks nothing). */
+      policy: PermissionMode; approval: { command: string; timeoutSeconds: number } | null;
+    }
+  | { mode: "interactive"; harnessSession: HarnessSession; configDir: string };
+
+/** The conversation a launch runs in: its id, and whether it resumes an existing conversation rather than starting one. */
+export interface HarnessSession { id: string; resume: boolean }

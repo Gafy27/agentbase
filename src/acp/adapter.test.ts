@@ -1,0 +1,437 @@
+// The ACP adapter end to end: a scripted client drives createRpc and the adapter over streams, against a fake HTTP server. The refusals of
+// design 4.3 run against real temporary git repositories.
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { createInterface } from "node:readline";
+import { json } from "node:stream/consumers";
+import { pathToFileURL } from "node:url";
+import { test, type TestContext } from "node:test";
+import { Protocol } from "../config.ts";
+import { createAdapter } from "./core/adapter.ts";
+import { resolveProject, normalizeOrigin } from "./core/project.ts";
+import { createRpc } from "./core/rpc.ts";
+import { httpAgentServer } from "./http.ts";
+
+const TOKEN = "owner-token";
+const ORIGIN = "https://github.com/acme/shop.git";
+
+// --- A git repository in a temporary folder ---
+
+const git = (dir: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-C", dir, ...args], { encoding: "utf8" }).trim();
+
+/** A repository with one commit and origin set to an https URL. Nothing is pushed until a test says so. */
+function makeRepo(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "agentbase-acp-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  git(dir, "init", "-q", "-b", "main");
+  writeFileSync(join(dir, "README"), "shop\n");
+  git(dir, "add", "README");
+  git(dir, "commit", "-q", "-m", "init");
+  git(dir, "remote", "add", "origin", ORIGIN);
+  return dir;
+}
+/** Marks the current commit as pushed, the way `git push` leaves origin's remote-tracking ref. */
+const pushed = (dir: string) => git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+
+const refusal = (text: string) => ({ code: Protocol.rpc.refused, message: text });
+
+// --- A fake server: the agent-session routes of design 4.4 ---
+
+interface FakeState {
+  requests: number;
+  created: unknown[];
+  turns: string[];
+  cancels: string[];
+  /** The decisions the adapter posted for approval requests, in order. */
+  answers: string[];
+}
+
+/** The id of the tool call the fake's "approve" and "timeout" prompts hold (P21.4). */
+const REQUEST = "0123456789abcdef";
+
+async function fakeServer(): Promise<{ state: FakeState; url: string; close: () => Promise<void> }> {
+  const state: FakeState = { requests: 0, created: [], turns: [], cancels: [], answers: [] };
+  const events: { id: number; kind: string; [key: string]: unknown }[] = [];
+  const emit = (event: { kind: string; [key: string]: unknown }) => events.push({ id: events.length + 1, ...event });
+  let held: Promise<void> | undefined;
+  let release = () => {};
+
+  const send = (res: ServerResponse, status: number, body: unknown) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  };
+
+  const server: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    state.requests++;
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: "refused" });
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const body = req.method === "POST" ? await json(req) : undefined;
+    const path = url.pathname;
+
+    if (req.method === "POST" && path === "/agent-sessions") {
+      state.created.push(body);
+      return send(res, 200, { id: "s1", branch: "agentbase/s1" });
+    }
+    if (req.method === "POST" && path === "/agent-sessions/s1/turns") {
+      const text = (body as { text: string }).text;
+      state.turns.push(text);
+      if (text === "slow") {
+        emit({ kind: "text", text: "working" });
+        held = new Promise<void>((done) => (release = done));
+      } else if (text === "approve") {
+        // A tool call the hook holds: the turn waits for the answer, which the approvals route releases.
+        emit({ kind: "approval_request", request: REQUEST, tool: "Bash", tool_kind: "execute", input: { command: "ls" } });
+        held = new Promise<void>((done) => (release = done));
+      } else if (text === "gone") {
+        // The server stored an error whose code names a cause: the client gets that cause's one text (P21.5).
+        emit({ kind: "error", code: "sandbox_gone", message: "the sandbox of laptop is gone; start a new session" });
+      } else if (text === "timeout") {
+        // The hook gave up on its deadline: the turn goes on, with no answer from the client.
+        emit({ kind: "approval_request", request: REQUEST, tool: "Bash", tool_kind: "execute", input: { command: "ls" } });
+        emit({ kind: "turn_end", reason: "end_turn" });
+      } else {
+        emit({ kind: "text", text: "hello" });
+        emit({ kind: "turn_end", reason: "end_turn" });
+      }
+      return send(res, 200, { turn: state.turns.length, state: "running" });
+    }
+    if (req.method === "POST" && path === "/agent-sessions/s1/cancel") {
+      state.cancels.push("s1");
+      emit({ kind: "turn_end", reason: "cancelled" });
+      release();
+      return send(res, 200, {});
+    }
+    if (req.method === "POST" && path === "/agent-sessions/s1/approvals") {
+      const answer = body as { request: string; decision: string };
+      state.answers.push(answer.decision);
+      // The hook is released with the answer: the turn runs on, and ends.
+      emit({ kind: "text", text: "ran" });
+      emit({ kind: "turn_end", reason: "end_turn" });
+      release();
+      return send(res, 204, {});
+    }
+    if (req.method === "GET" && path === "/agent-sessions/s1/events") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      let sent = Number(url.searchParams.get("after"));
+      const flush = () => {
+        for (const event of events) {
+          if (event.id > sent) {
+            res.write(`data: ${JSON.stringify(event)}\n\n`);
+            sent = event.id;
+          }
+        }
+      };
+      flush();
+      if (held) await held;
+      flush();
+      return res.end();
+    }
+    return send(res, 404, { error: "no such route" });
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  const { port } = server.address() as AddressInfo;
+  return {
+    state,
+    url: `http://127.0.0.1:${port}`,
+    close: () =>
+      new Promise<void>((done) => {
+        server.closeAllConnections();
+        server.close(() => done());
+      }),
+  };
+}
+
+// --- A scripted ACP client: one adapter over two in-memory streams ---
+
+function agent(url: string, token = TOKEN) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const rpc = createRpc({ input, output, log: () => {} });
+  const adapter = createAdapter({
+    server: httpAgentServer({ url, token, machine: "laptop" }),
+    machine: "laptop",
+    policy: "ask",
+    version: "0.0.0-test",
+    log: () => {},
+    notify: rpc.notify,
+    request: rpc.request,
+  });
+  const listening = rpc.listen(adapter.handlers);
+  const lines = createInterface({ input: output })[Symbol.asyncIterator]();
+  return {
+    send: (message: object) => input.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n"),
+    next: async () => JSON.parse(String((await lines.next()).value)),
+    end: () => {
+      input.end();
+      return listening;
+    },
+  };
+}
+
+/** A port nothing listens on, so a call to it fails the way a stopped server does. */
+async function closedUrl(): Promise<string> {
+  const probe = createServer();
+  await new Promise<void>((ready) => probe.listen(0, "127.0.0.1", ready));
+  const { port } = probe.address() as AddressInfo;
+  await new Promise<void>((done) => probe.close(() => done()));
+  return `http://127.0.0.1:${port}`;
+}
+
+// --- Project resolution: each refusal, against a real repository ---
+
+test("a folder outside any git repository is refused", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agentbase-acp-plain-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await assert.rejects(resolveProject(dir), refusal(`"${dir}" is not inside a git repository. agentbase runs a project that is a git repository.`));
+});
+
+test("a repository with no origin is refused", async (t) => {
+  const dir = makeRepo(t);
+  git(dir, "remote", "remove", "origin");
+  await assert.rejects(resolveProject(dir), refusal('This repository has no "origin" remote. Add one and push, then start the thread again.'));
+});
+
+test("an origin that is not an https or ssh git URL is refused, and so is one that carries a password", async (t) => {
+  const dir = makeRepo(t);
+  const text = "The origin URL is not an https or ssh git URL agentbase can clone.";
+  git(dir, "remote", "set-url", "origin", "ftp://example.com/shop.git");
+  await assert.rejects(resolveProject(dir), refusal(text));
+  git(dir, "remote", "set-url", "origin", "https://user:secret@github.com/acme/shop.git");
+  await assert.rejects(resolveProject(dir), refusal(text));
+});
+
+test("a commit that is not on origin is refused, with its short sha", async (t) => {
+  const dir = makeRepo(t);
+  await assert.rejects(resolveProject(dir), refusal(`Your commit ${git(dir, "rev-parse", "--short", "HEAD")} is not pushed. Run: git push`));
+});
+
+test("uncommitted files are refused, with their count", async (t) => {
+  const dir = makeRepo(t);
+  pushed(dir);
+  writeFileSync(join(dir, "scratch.txt"), "draft\n");
+  await assert.rejects(resolveProject(dir), refusal("You have uncommitted changes in 1 file(s). Commit and push them, then start the thread again."));
+});
+
+test("a clean, pushed repository resolves to its origin, its commit and the cwd inside it", async (t) => {
+  const dir = makeRepo(t);
+  pushed(dir);
+  const sha = git(dir, "rev-parse", "HEAD");
+  assert.deepEqual(await resolveProject(dir), { root: dir, repo: ORIGIN, base_sha: sha, subdir: "" });
+  mkdirSync(join(dir, "sub", "deep"), { recursive: true });
+  assert.equal((await resolveProject(join(dir, "sub", "deep"))).subdir, join("sub", "deep"));
+});
+
+test("an scp-style origin is written as https, and a URL the sandbox cannot clone is not normalized", () => {
+  assert.equal(normalizeOrigin("git@github.com:acme/shop.git"), ORIGIN);
+  assert.equal(normalizeOrigin("ssh://git@example.com/acme/shop.git"), "ssh://git@example.com/acme/shop.git");
+  assert.equal(normalizeOrigin("file:///srv/shop.git"), undefined);
+});
+
+// --- The adapter over the wire ---
+
+test("initialize answers the newest version it implements, and makes no call to the server", async (t) => {
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+
+  client.send({ id: 1, method: "initialize", params: { protocolVersion: 99, clientCapabilities: { fs: { readTextFile: true } }, clientInfo: { name: "any-client", version: "1" } } });
+  const reply = await client.next();
+
+  assert.equal(reply.result.protocolVersion, 1);
+  assert.equal(reply.result.agentInfo.title, "agentbase · laptop");
+  assert.equal(reply.result.agentCapabilities.loadSession, false);
+  assert.deepEqual(reply.result.authMethods, []);
+  assert.equal(fake.state.requests, 0);
+});
+
+test("session/new starts a session from the pushed commit, and says what it did not start", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const sha = git(repo, "rev-parse", "HEAD");
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+
+  client.send({ id: 2, method: "session/new", params: { cwd: repo, mcpServers: [{ name: "github" }] } });
+  const notice = await client.next();
+  assert.equal(notice.method, "session/update");
+  assert.match(notice.params.update.content.text, /^Did not start 1 MCP server\(s\) from the client/);
+  assert.deepEqual(await client.next(), { jsonrpc: "2.0", id: 2, result: { sessionId: "s1" } });
+  assert.deepEqual(fake.state.created, [{ machine: "laptop", policy: "ask", repo: ORIGIN, base_sha: sha, subdir: "" }]);
+});
+
+test("a prompt goes up as text: links under the project become relative paths, embedded context is scanned", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+  client.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  await client.next();
+
+  const secret = `sk-ant-${"a".repeat(30)}`;
+  client.send({
+    id: 2,
+    method: "session/prompt",
+    params: {
+      sessionId: "s1",
+      prompt: [
+        { type: "text", text: "Fix the bug" },
+        { type: "resource_link", uri: pathToFileURL(join(repo, "src", "app.ts")).href, name: "app.ts" },
+        { type: "resource", resource: { uri: "file:///elsewhere/notes.md", text: `key ${secret}` } },
+      ],
+    },
+  });
+  assert.equal((await client.next()).params.update.content.text, "hello");
+  assert.deepEqual(await client.next(), { jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn" } });
+
+  const [sent] = fake.state.turns;
+  assert.match(sent, /^Fix the bug\n\n@src\/app\.ts\n\n<context uri="file:\/\/\/elsewhere\/notes\.md">\nkey \[redacted: Anthropic API key\]\n<\/context>$/);
+  assert.doesNotMatch(sent, /sk-ant-/);
+});
+
+test("session/cancel ends the turn as cancelled, not as an error", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+  client.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  await client.next();
+
+  client.send({ id: 2, method: "session/prompt", params: { sessionId: "s1", prompt: [{ type: "text", text: "slow" }] } });
+  assert.equal((await client.next()).params.update.content.text, "working");
+  client.send({ method: "session/cancel", params: { sessionId: "s1" } });
+
+  assert.deepEqual(await client.next(), { jsonrpc: "2.0", id: 2, result: { stopReason: "cancelled" } });
+  assert.deepEqual(fake.state.cancels, ["s1"]);
+});
+
+// --- Approvals (P21.4): the client decides; only allow_once lets the tool call run, anything else is a deny ---
+
+/** A session with one prompt that holds a tool call for the client. Returns the permission request the client receives. */
+async function awaitingApproval(t: TestContext, prompt: string) {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+  client.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  await client.next();
+  client.send({ id: 2, method: "session/prompt", params: { sessionId: "s1", prompt: [{ type: "text", text: prompt }] } });
+  const ask = await client.next();
+  return { fake, client, ask };
+}
+
+test("a tool call the hook holds is asked of the client with two options; allow_once lets it run, and the turn ends", async (t) => {
+  const { fake, client, ask } = await awaitingApproval(t, "approve");
+
+  assert.equal(ask.method, "session/request_permission");
+  assert.equal(ask.params.sessionId, "s1");
+  assert.deepEqual(ask.params.toolCall, { toolCallId: REQUEST, title: "Bash", kind: "execute", rawInput: { command: "ls" } });
+  assert.deepEqual(ask.params.options.map((o: { optionId: string; kind: string }) => [o.optionId, o.kind]), [["allow_once", "allow_once"], ["reject_once", "reject_once"]]);
+
+  client.send({ id: ask.id, result: { outcome: { outcome: "selected", optionId: "allow_once" } } });
+  assert.equal((await client.next()).params.update.content.text, "ran");
+  assert.deepEqual(await client.next(), { jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn" } });
+  assert.deepEqual(fake.state.answers, ["allow"]);
+});
+
+test("reject_once denies the tool call; the turn goes on and ends", async (t) => {
+  const { fake, client, ask } = await awaitingApproval(t, "approve");
+  client.send({ id: ask.id, result: { outcome: { outcome: "selected", optionId: "reject_once" } } });
+  assert.equal((await client.next()).params.update.content.text, "ran");
+  assert.deepEqual(await client.next(), { jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn" } });
+  assert.deepEqual(fake.state.answers, ["deny"]);
+});
+
+test("a cancelled answer is a deny, and so is an option the request did not offer", async (t) => {
+  const cancelled = await awaitingApproval(t, "approve");
+  cancelled.client.send({ id: cancelled.ask.id, result: { outcome: { outcome: "cancelled" } } });
+  await cancelled.client.next();
+  await cancelled.client.next();
+  assert.deepEqual(cancelled.fake.state.answers, ["deny"]);
+
+  const unknown = await awaitingApproval(t, "approve");
+  unknown.client.send({ id: unknown.ask.id, result: { outcome: { outcome: "selected", optionId: "allow_always" } } });
+  await unknown.client.next();
+  await unknown.client.next();
+  assert.deepEqual(unknown.fake.state.answers, ["deny"]);
+});
+
+test("a client that goes away without answering is a deny, and the turn still ends", async (t) => {
+  const { fake, client } = await awaitingApproval(t, "approve");
+  void client.end();
+  assert.equal((await client.next()).params.update.content.text, "ran");
+  assert.deepEqual(await client.next(), { jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn" } });
+  assert.deepEqual(fake.state.answers, ["deny"]);
+});
+
+test("when the hook gave up on its deadline, the turn ends without an answer, and the adapter posts none", async (t) => {
+  const { fake, client } = await awaitingApproval(t, "timeout");
+  assert.deepEqual(await client.next(), { jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn" } });
+  assert.deepEqual(fake.state.answers, []);
+});
+
+test("a refused project is answered with its text as the error", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agentbase-acp-plain-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+
+  client.send({ id: 1, method: "session/new", params: { cwd: dir, mcpServers: [] } });
+  const reply = await client.next();
+  assert.equal(reply.error.code, Protocol.rpc.refused);
+  assert.match(reply.error.message, /is not inside a git repository/);
+  assert.equal(fake.state.created.length, 0);
+});
+
+test("a server that is not running is one text, and so is a refused token", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const down = agent(await closedUrl());
+  t.after(() => down.end());
+  down.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  assert.deepEqual((await down.next()).error, {
+    code: Protocol.rpc.internal,
+    message: "agentbase is not running. Start it: systemctl --user start agentbase",
+  });
+
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const wrong = agent(fake.url, "not-the-token");
+  t.after(() => wrong.end());
+  wrong.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  assert.equal((await wrong.next()).error.message, "The agentbase token was refused. Run: agentbase init");
+});
+
+test("an error the server stored under a cause's code is that cause's one text, for the machine it names", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+  client.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  const { sessionId } = (await client.next()).result;
+  client.send({ id: 2, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: "gone" }] } });
+  assert.deepEqual((await client.next()).error, {
+    code: Protocol.rpc.internal,
+    message: 'The sandbox for "laptop" was removed. Start a new thread.',
+  });
+});

@@ -159,36 +159,28 @@ The computer needs `sh`, `git`, `node` and the harness (`claude`) on its `PATH`,
 
 For the one-line install, the step-by-step setup, and the error table, see [docs/device-sandboxes.md](docs/device-sandboxes.md).
 
-## Session API
+## Agent session API
 
-All routes take either a user session or an organization API key.
+All routes take the local token (`Authorization: Bearer`). Agent sessions are driven by the ACP adapter (`agentbase acp`, docs/acp-integration.md); a turn is one headless Claude Code run in the session's sandbox.
 
 | Method | Route | Purpose |
 |---|---|---|
-| `POST` | `/bots` | Make a bot: `{ name, harness, model }` |
-| `GET` | `/bots` | List your bots |
-| `PATCH` | `/bots/:name` | Edit a bot: `{ harness, model }` |
-| `POST` | `/sessions` | Start a session. `agent`, `sandbox` (`{id}` or `{provider, connection?}`) and `model` are all optional |
-| `GET` | `/sessions/:id` | Read a session and its state |
-| `PATCH` | `/sessions/:id` | Set the session's model (`{model}`); the next message uses it |
-| `GET` | `/models` | The enabled models, the default marked |
-| `GET` / `PUT` | `/default-provider` | Read or set (`{provider}`, null clears) the org's default sandbox provider |
-| `POST` | `/sessions/:id/messages` | Send a message (queues a turn) |
-| `GET` | `/sessions/:id/events` | Stream events (SSE, resumable by event id) |
-| `POST` | `/sessions/:id/stop` | Stop a session |
-| `POST` | `/subscriptions` | Store a sealed harness subscription token |
-| `POST` | `/login`, `/signup`, `/token`, `/logout` | Built-in auth and the CLI handoff |
-| `GET` | `/auth/google`, `/auth/google/callback` | Log in with Google (only when Google is configured) |
+| `POST` | `/agent-sessions` | Start a session on a machine: `{machine, repo?, model?}`. Returns `{id, machine: {name, kind, state}}` |
+| `POST` | `/agent-sessions/:id/turns` | Queue a turn: `{text}`. Returns `202 {turn, state}`. `409` while a turn of the session is running |
+| `GET` | `/agent-sessions/:id/events?after=<id>` | Stream events as SSE (`id`, `event` and `data` per frame). Resume with the last `id` you read. The stream ends when no turn runs |
+| `POST` | `/agent-sessions/:id/cancel` | Kill the running turn's process; its last event is `turn_end` with reason `cancelled` |
+| `POST` | `/agent-sessions/:id/end` | Cancel any running turn, read back the Claude login, release the session's connector placeholders |
+| `GET` | `/machines` | Each machine with `state` (`ready` while its sandbox runs, else `suspended`) and `kind` (`sandbox` or `device`) |
 
-Session states are `running`, `idle`, `stopped` and `failed`.
+Events: `status`, `text`, `thinking`, `tool_start`, `tool_end`, `plan`, `turn_end`, `error`. `approval_request` is reserved for permissions (P21.4). The kinds, reasons and tool kinds are the zod enums in `src/agent/events.ts`.
 
 ## How a turn runs
 
-1. `POST /sessions/:id/messages` writes the message and a queued turn.
-2. A worker claims the turn with a lease, gets or starts the sandbox for the agent's provider, and writes the sandbox row before the machine exists, so nothing is ever orphaned.
-3. The harness runs headless in the session's folder. Its output is read from a log file by offset, and each line becomes an event stored in SQLite.
-4. The API streams those events to the client. If the worker crashes, the lease expires and another worker resumes from the last stored offset.
-5. When every session on a sandbox is idle past its grace period, the sandbox pauses. The next message resumes the same machine.
+1. `POST /agent-sessions/:id/turns` stores the turn as `running` (one per session) and returns at once.
+2. A background pump places the login, the workspace and the prompt file in the sandbox, then starts `claude -p --output-format stream-json` detached. The prompt is read from its file, not the command line. The second turn of a session resumes its conversation.
+3. The pump reads the process log by byte offset. Each complete line becomes events, and the events and the new offset are stored in one transaction before the stream can send them.
+4. A provider timeout does not end the turn: the pump waits, then resumes from the stored offset. After a few failed polls the stream reports `provider_unreachable`, and `provider_back` when polls succeed again.
+5. A turn ends with its result (`turn_end`), a cancel, or a failure (`error`). A sandbox the provider has removed is a failed turn with code `sandbox_gone`.
 
 ## Architecture
 

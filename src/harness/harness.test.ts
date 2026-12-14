@@ -49,7 +49,11 @@ test("claude code interactive: no print mode and no prompt; the connectors and p
   assert.equal(after(fresh, "--permission-mode"), "acceptEdits");
   assert.match(after(fresh, "--append-system-prompt")!, /You triage support tickets/);
   assert.deepEqual(JSON.parse(after(fresh, "--mcp-config")!), { mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${LINEAR_TOKEN}" } } } });
-  assert.deepEqual(JSON.parse(after(fresh, "--settings")!).permissions, { allow: ["Read", "Grep"], deny: ["Bash(rm -rf *)", "Bash(git push --force*)"] });
+  // The login file is denied in every launch, whatever the spec says (P21.4).
+  assert.deepEqual(JSON.parse(after(fresh, "--settings")!).permissions, {
+    allow: ["Read", "Grep"],
+    deny: ["Bash(rm -rf *)", "Bash(git push --force*)", "Read(**/.credentials.json)", "Edit(**/.credentials.json)", "Write(**/.credentials.json)"],
+  });
 });
 
 test("codex: instructions file in a private home, MCP servers as overrides, headers filled from the environment (D4)", () => {

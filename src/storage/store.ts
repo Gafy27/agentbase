@@ -7,8 +7,11 @@ import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { DEFAULT_TIMEOUT_MINUTES, Slug, type SandboxRecord } from "../sandbox/record.ts";
 import {
-  Caller, ClaudeSessionRow, ConnectionAccess, ConnectorName, MachineRow, ProviderConnection, SandboxKey, SubscriptionSealed, ToolConnection, ToolConnectionView, UserRow,
+  Caller, ClaudeSessionRow, ConnectionAccess, ConnectorName, EventRow, MachineRow, ProviderConnection, SandboxKey, SubscriptionSealed, ToolConnection,
+  ToolConnectionView, TurnRow, UserRow,
 } from "./entities.ts";
+import { type NewEvent, EventKind, StoredEvent, TurnState } from "../agent/events.ts";
+import { PermissionMode } from "../agent/approvals.ts";
 
 export type SqlValue = string | number | bigint | Uint8Array | null;
 
@@ -68,16 +71,24 @@ export function one<T extends z.ZodType>(db: Db, schema: T, sql: string, params:
 
 const SCHEMA = new URL("./schema.sql", import.meta.url);
 
-/** Runs schema.sql in one transaction. Every statement is CREATE ... IF NOT EXISTS, so this is safe on every start. */
+/** CREATE TABLE IF NOT EXISTS does not add a column to a table an earlier start made, so each column added after a release is added here. */
+const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
+  ["placeholders", "session", "TEXT"],
+  ["machines", "device_token_hash", "TEXT"],
+  ["claude_sessions", "model", "TEXT"],
+  ["claude_sessions", "ended_at", "TEXT"],
+  ["claude_sessions", "policy", `TEXT NOT NULL DEFAULT '${PermissionMode.enum.ask}'`],
+  ["turns", "approval_offset", "INTEGER NOT NULL DEFAULT 0"],
+];
+
+/** Runs schema.sql in one transaction, then adds the columns an older database lacks. Safe on every start. */
 export function migrate(db: Db): void {
   db.transaction(() => {
     db.exec(readFileSync(SCHEMA, "utf8"));
-    // CREATE TABLE IF NOT EXISTS does not add a column to a table an earlier start made, so a database from before sessions were recorded gets it here.
-    const columns = db.query("PRAGMA table_info(placeholders)") as { name: string }[];
-    if (!columns.some((c) => c.name === "session")) db.exec("ALTER TABLE placeholders ADD COLUMN session TEXT");
-    // Same for the device token hash, on a database made before devices existed.
-    const machineColumns = db.query("PRAGMA table_info(machines)") as { name: string }[];
-    if (!machineColumns.some((c) => c.name === "device_token_hash")) db.exec("ALTER TABLE machines ADD COLUMN device_token_hash TEXT");
+    for (const [table, column, type] of ADDED_COLUMNS) {
+      const columns = db.query(`PRAGMA table_info(${table})`) as { name: string }[];
+      if (!columns.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
   });
 }
 
@@ -150,7 +161,7 @@ export function destroyMachine(db: Db, user: string, name: string): void {
 
 // --- Claude Code sessions on a machine (P21). A session is resumed by its id; its directories follow from the id (src/claude/native.ts). ---
 
-const SESSION_COLUMNS = "id, machine_id, repo, created_at";
+const SESSION_COLUMNS = "id, machine_id, repo, model, policy, ended_at, created_at";
 
 /** The sessions of a machine, newest first. Empty when the machine has none or is not the user's. */
 export const listClaudeSessions = (db: Db, user: string, machineId: string) =>
@@ -160,9 +171,86 @@ export const listClaudeSessions = (db: Db, user: string, machineId: string) =>
 export const getClaudeSession = (db: Db, user: string, machineId: string, id: string) =>
   one(db, ClaudeSessionRow, `SELECT ${SESSION_COLUMNS} FROM claude_sessions WHERE user_id = ? AND machine_id = ? AND id = ?`, [user, machineId, id]);
 
-export function addClaudeSession(db: Db, user: string, machineId: string, id: string, repo: string | null): void {
-  db.query("INSERT INTO claude_sessions (id, user_id, machine_id, repo) VALUES (?, ?, ?, ?)", [id, user, machineId, repo]);
+export function addClaudeSession(db: Db, user: string, machineId: string, id: string, repo: string | null, model: string | null = null, policy: PermissionMode = PermissionMode.enum.ask): void {
+  db.query("INSERT INTO claude_sessions (id, user_id, machine_id, repo, model, policy) VALUES (?, ?, ?, ?, ?, ?)", [id, user, machineId, repo, model, policy]);
 }
+
+// --- Agent sessions and turns (P21.3). A session is a claude_sessions row; a turn and its events are rows of their own. ---
+
+/** One session of the user, on any machine. No row is a NotFoundError. */
+export const sessionById = (db: Db, user: string, id: string) =>
+  one(db, ClaudeSessionRow, `SELECT ${SESSION_COLUMNS} FROM claude_sessions WHERE user_id = ? AND id = ?`, [user, id]);
+
+/** The machine a session runs on, by its id. */
+export const machineById = (db: Db, user: string, id: string) =>
+  one(db, MachineRow, `SELECT ${MACHINE_COLUMNS} FROM machines WHERE user_id = ? AND id = ?`, [user, id]);
+
+export function endAgentSession(db: Db, user: string, id: string): void {
+  db.query(`UPDATE claude_sessions SET ended_at = ${timestampNow} WHERE user_id = ? AND id = ?`, [user, id]);
+}
+
+const TURN_COLUMNS = "id, user_id, session, prompt, state, sandbox, pid, log_path, read_offset, approval_offset, created_at, ended_at";
+
+export const turnById = (db: Db, user: string, id: string) => one(db, TurnRow, `SELECT ${TURN_COLUMNS} FROM turns WHERE user_id = ? AND id = ?`, [user, id]);
+
+/** The session's running turn, or null. */
+export const runningTurnOf = (db: Db, user: string, session: string): TurnRow | null =>
+  many(db, TurnRow, `SELECT ${TURN_COLUMNS} FROM turns WHERE user_id = ? AND session = ? AND state = ?`, [user, session, TurnState.enum.running])[0] ?? null;
+
+/** Whether another turn of the session has started its process: the conversation exists, so the next turn resumes it. */
+export const hasStartedTurn = (db: Db, user: string, session: string, except: string): boolean =>
+  many(db, z.object({ id: z.string() }), "SELECT id FROM turns WHERE user_id = ? AND session = ? AND id <> ? AND pid IS NOT NULL LIMIT 1", [user, session, except]).length > 0;
+
+/** A new turn, running. A second turn while one runs is a conflict (the partial index also refuses it). */
+export function addTurn(db: Db, user: string, session: string, id: string, prompt: string): void {
+  db.transaction(() => {
+    if (runningTurnOf(db, user, session)) throw new ConflictError("a turn is already running in this session");
+    db.query("INSERT INTO turns (id, user_id, session, prompt, state) VALUES (?, ?, ?, ?, ?)", [id, user, session, prompt, TurnState.enum.running]);
+  });
+}
+
+/** Records the process a turn started: where it runs and where its log is. Written before the first poll. */
+export function setTurnStarted(db: Db, user: string, id: string, started: { sandbox: string; pid: string; logPath: string }): void {
+  db.query("UPDATE turns SET sandbox = ?, pid = ?, log_path = ? WHERE user_id = ? AND id = ?", [started.sandbox, started.pid, started.logPath, user, id]);
+}
+
+/**
+ * Stores the events a poll read and moves the turn's offset, in one transaction, so a restart resumes exactly after the last stored line.
+ * Nothing is stored once the turn is no longer running (a cancel ends it first). `finish` ends the turn in the same transaction.
+ */
+export function recordTurn(db: Db, user: string, turn: TurnRow, events: NewEvent[], offset: number, finish?: TurnState): void {
+  db.transaction(() => {
+    if (turnById(db, user, turn.id).state !== TurnState.enum.running) return;
+    insertEvents(db, user, turn, events);
+    db.query(`UPDATE turns SET read_offset = ?${finish ? `, state = ?, ended_at = ${timestampNow}` : ""} WHERE user_id = ? AND id = ?`,
+      finish ? [offset, finish, user, turn.id] : [offset, user, turn.id]);
+  });
+}
+
+const insertEvents = (db: Db, user: string, turn: TurnRow, events: NewEvent[]) => {
+  for (const event of events) {
+    db.query("INSERT INTO events (user_id, session, turn, kind, payload) VALUES (?, ?, ?, ?, ?)", [user, turn.session, turn.id, event.kind, JSON.stringify(event)]);
+  }
+};
+
+/** Stores the approval requests a mailbox read found and moves the mailbox offset, in one transaction (P21.4). Nothing once the turn has ended. */
+export function recordMailbox(db: Db, user: string, turn: TurnRow, events: NewEvent[], offset: number): void {
+  db.transaction(() => {
+    if (turnById(db, user, turn.id).state !== TurnState.enum.running) return;
+    insertEvents(db, user, turn, events);
+    db.query("UPDATE turns SET approval_offset = ? WHERE user_id = ? AND id = ?", [offset, user, turn.id]);
+  });
+}
+
+/** Whether the turn stored a request for this approval id, so an answer names a request the hook is waiting on (P21.4). */
+export const approvalRequested = (db: Db, user: string, turn: string, request: string): boolean =>
+  many(db, z.object({ id: z.number() }), "SELECT id FROM events WHERE user_id = ? AND turn = ? AND kind = ? AND json_extract(payload, '$.request') = ? LIMIT 1",
+    [user, turn, EventKind.enum.approval_request, request]).length > 0;
+
+/** The events of a session after `after`, oldest first. The stream sends them in this order and resumes from the last id. */
+export const eventsAfter = (db: Db, user: string, session: string, after: number): StoredEvent[] =>
+  many(db, EventRow, "SELECT id, payload FROM events WHERE user_id = ? AND session = ? AND id > ? ORDER BY id", [user, session, after])
+    .map((row) => StoredEvent.parse({ id: row.id, ...(row.payload as object) }));
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 

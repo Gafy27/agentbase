@@ -11,12 +11,13 @@ import { z } from "zod";
 import { parseCredentials } from "../claude/native.ts";
 import { Config, loadConfig, RANDOM_BYTES } from "../config.ts";
 import { ConnectionName, DEFAULT_CONNECTION, ProviderName, SandboxProviderName } from "../sandbox/record.ts";
-import { ClaudeSessionRow, ConnectionAccess, MachineRow, ProviderConnection, ToolConnectionView } from "../storage/entities.ts";
+import { ClaudeSessionRow, ConnectionAccess, MachineKind, MachineRow, MachineStatus, ProviderConnection, ToolConnectionView } from "../storage/entities.ts";
 import { init as initStore, open } from "../storage/store.ts";
 import { api } from "./api.ts";
 import { attach } from "./claude-shell.ts";
 import { CliError, configPath, settings } from "./config.ts";
 import { serveDevice } from "./daemon.ts";
+import { acp } from "../acp/main.ts";
 
 type Command = (args: string[]) => Promise<void>;
 
@@ -64,7 +65,8 @@ const MachineFlags = z.object({
   connection: ConnectionName.optional(),
 });
 /** What a machine shows: its name, provider, size and state. */
-const MachineView = MachineRow.pick({ name: true, provider: true, cpu: true, memory_gib: true, state: true });
+/** A machine as the server shows it (src/storage/entities.ts machineView): its state is ready or suspended, and its kind is sandbox or device. */
+const MachineView = MachineRow.pick({ name: true, provider: true, cpu: true, memory_gib: true }).extend({ state: MachineStatus, kind: MachineKind });
 /** What `sessions` shows: the session's id, its repo, and when it started. */
 const ClaudeSessionView = ClaudeSessionRow.pick({ id: true, repo: true, created_at: true });
 
@@ -90,13 +92,13 @@ async function machinesCreate(args: string[]): Promise<void> {
     return;
   }
   const machine = await api("POST", "/machines", MachineView, { body: Object.fromEntries(Object.entries(spec).filter(([, v]) => v !== undefined)) });
-  console.log(columns([machine.name, machine.provider, machine.state ?? "not started"]));
+  console.log(columns([machine.name, machine.provider, machine.state]));
 }
 
 async function machinesList(): Promise<void> {
   const rows = await api("GET", "/machines", z.array(MachineView));
   if (rows.length === 0) console.log("no machines yet: machines create <name> --provider <provider>");
-  for (const m of rows) console.log(columns([m.name, m.provider, m.state ?? "not started"]));
+  for (const m of rows) console.log(columns([m.name, m.provider, m.state]));
 }
 
 async function machinesDelete([name]: string[]): Promise<void> {
@@ -273,6 +275,7 @@ async function daemon(args: string[]): Promise<void> {
 
 const commands = new Map<string, Command>([
   ["init", init],
+  ["acp", acp],
   ["claude", claude],
   ["daemon", daemon],
   ["sessions", sessions],

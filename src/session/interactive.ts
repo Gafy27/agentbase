@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { keepRefreshedLogin, loginFor, placeLogin } from "../claude/login.ts";
-import { sessionDir, sessionHome, sessionWorkdir } from "../claude/native.ts";
+import { CONFIG_DIR_WORD, sessionDir, sessionHome, sessionWorkdir } from "../claude/native.ts";
 import { seedCommand } from "../harness/claude-seed.ts";
 import { workspaceCommand } from "./workspace.ts";
 import { harnessAdapters } from "../harness/index.ts";
@@ -49,15 +49,22 @@ export const SessionStart = z.object({
 });
 export type SessionStart = z.infer<typeof SessionStart>;
 
+/** The provider adapter of a machine, built from the key of its connection (P8.1 D5). A device machine has none. */
+export function adapterOf(db: Db, deps: SessionDeps, user: string, machine: MachineRow): SandboxAdapter {
+  const provider = sandboxProviderOf(machine.provider);
+  const sealed = connectionKey(db, user, provider, machine.connection ?? DEFAULT_CONNECTION);
+  if (!sealed) throw new ConflictError(`no ${provider} connection for sandbox ${machine.name}`);
+  return deps.sandbox(provider, open(deps.secret, sealed));
+}
+
 /** The running sandbox of a session's machine, the provider it is on, and the adapter that reaches it. A session not on this machine is not found. */
 export function sessionSandbox(db: Db, deps: SessionDeps, user: string, name: string, session: string): { provider: KeyedProvider; sandbox: SandboxAdapter; sandboxId: string } {
   const machine = getMachine(db, user, name);
   const provider = sandboxProviderOf(machine.provider);
-  const sealed = connectionKey(db, user, provider, machine.connection ?? DEFAULT_CONNECTION);
-  if (!sealed) throw new ConflictError(`no ${provider} connection for sandbox ${name}`);
+  const sandbox = adapterOf(db, deps, user, machine);
   getClaudeSession(db, user, machine.id, session);
   if (machine.state !== "running" || machine.provider_sandbox_id === null) throw new SandboxGoneError(`the sandbox of ${name} is not running: start a session`);
-  return { provider, sandbox: deps.sandbox(provider, open(deps.secret, sealed)), sandboxId: machine.provider_sandbox_id };
+  return { provider, sandbox, sandboxId: machine.provider_sandbox_id };
 }
 
 /**
@@ -72,7 +79,7 @@ async function newSandbox(db: Db, deps: SessionDeps, sandbox: SandboxAdapter, us
 }
 
 /** The sandbox a machine runs in: its recorded one when it is running, else a new one (newSandbox). */
-async function runningSandbox(db: Db, deps: SessionDeps, sandbox: SandboxAdapter, user: string, machine: MachineRow): Promise<string> {
+export async function runningSandbox(db: Db, deps: SessionDeps, sandbox: SandboxAdapter, user: string, machine: MachineRow): Promise<string> {
   if (machine.state === "running" && machine.provider_sandbox_id !== null) return machine.provider_sandbox_id;
   return newSandbox(db, deps, sandbox, user, machine);
 }
@@ -91,10 +98,7 @@ export async function startClaudeSession(db: Db, deps: SessionDeps, user: string
   const login = loginFor(db, deps.secret, user);
   if (!login) throw new ConflictError("no Claude login: connect your subscription first");
 
-  const provider = sandboxProviderOf(machine.provider);
-  const sealed = connectionKey(db, user, provider, machine.connection ?? DEFAULT_CONNECTION);
-  if (!sealed) throw new ConflictError(`no ${provider} connection for sandbox ${name}`);
-  const sandbox = deps.sandbox(provider, open(deps.secret, sealed));
+  const sandbox = adapterOf(db, deps, user, machine);
   const sandboxId = await runningSandbox(db, deps, sandbox, user, machine);
 
   let session: string;
@@ -131,7 +135,7 @@ export async function startClaudeSession(db: Db, deps: SessionDeps, user: string
 
   // The config dir and the work dir are written with the sandbox's own HOME, so they are set before HOME moves to the session's home.
   // After that, Claude Code reads its config through CLAUDE_CONFIG_DIR, which the shell set above.
-  const launch = launchCommand(harnessAdapters["claude-code"], plan, { mode: "interactive", harnessSession: { id: session, resume: options.resume !== undefined }, configDir: '"$CLAUDE_CONFIG_DIR"' });
+  const launch = launchCommand(harnessAdapters["claude-code"], plan, { mode: "interactive", harnessSession: { id: session, resume: options.resume !== undefined }, configDir: CONFIG_DIR_WORD });
   // Claude runs in a tmux session on the sandbox, so it keeps running when the ssh connection drops. A reconnect runs this same
   // command: `new-session -A` attaches to the running session instead of starting another (src/cli/claude-shell.ts).
   const inner = `export CLAUDE_CONFIG_DIR=${dir} && cd ${sessionWorkdir(session)} && export HOME=${sessionHome(session)} && ${launch}`;
