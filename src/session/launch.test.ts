@@ -50,6 +50,16 @@ test("a Bitbucket key goes to the sandbox itself, never a placeholder or the gat
   assert.ok(!Object.values(plan.env).some((v) => /^agb_/.test(v)), "no placeholder for a direct connector");
 });
 
+test("a GitHub connection with no token (an App install) is skipped, and a token connection beside it is used", async (t) => {
+  const { db, user, input } = setup(t);
+  saveToolConnection(db, user, { connector: "github", account: "old-app", details: { installation_id: 1 } });
+  const skipped = await planLaunch(db, { tools, secret: KEY }, input);
+  assert.ok(skipped.notices.includes("github: skipped, old-app has no key; connect it again"));
+  saveToolConnection(db, user, { connector: "github", account: "", sealed: seal(KEY, "ghp_test") });
+  const plan = await planLaunch(db, { tools, secret: KEY }, input);
+  assert.ok(plan.files.some((f) => f.content.includes("ghp_test")));
+});
+
 test("with no Bitbucket key, the connector is skipped and named", async (t) => {
   const { db, input } = setup(t);
   const plan = await planLaunch(db, { tools, secret: KEY }, input);

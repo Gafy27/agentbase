@@ -59,6 +59,11 @@ async function planTools(db: Db, cfg: LaunchConfig, user: string) {
     const reasons: string[] = [];
     const covering: { connection: ToolConnection; scope: unknown }[] = [];
     for (const connection of candidates) {
+      // A direct connector's key goes to the sandbox, so a connection with none (one made before it was direct) cannot be used.
+      if (def.credential === "direct" && !connection.sealed) {
+        reasons.push(`${connection.account} has no key; connect it again`);
+        continue;
+      }
       const covered = hooks.covers!(connection, canonical);
       if ("scope" in covered) covering.push({ connection, scope: covered.scope });
       else reasons.push(covered.reason);
