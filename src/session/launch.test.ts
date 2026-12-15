@@ -80,7 +80,7 @@ test("a connector's variable reaches the agent from the env file, and the typed 
     permissions: { allow: [], deny: [] },
   });
   const secret = "placeholder-for-the-session";
-  const plan: LaunchPlan = { env: { GH_TOKEN: secret }, spec, files: [], path: [], notices: [] };
+  const plan: LaunchPlan = { env: { GH_TOKEN: secret }, spec, files: [], path: [], systemFiles: [], notices: [] };
   const command = codex.command(plan.spec, { mode: "interactive", harnessSession: { id: "s-1", resume: false }, configDir: '"$HOME/.agentbase/sessions/s-1/codex"' });
   assert.ok(!command.includes(secret), "the value is not in the typed command");
   // A stub codex prints the variable it sees, so the check runs the real env file and the real command.

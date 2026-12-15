@@ -16,6 +16,8 @@ export interface Runner {
   ensure(): Promise<string>;
   /** Runs a command to completion in the sandbox and returns its stdout. */
   run(sandbox: string, command: string): Promise<string>;
+  /** Runs a command as root to completion. Optional: a runner without it places no system files (a test's fake, for one). */
+  runAsRoot?(sandbox: string, command: string): Promise<string>;
   /** Starts `command` detached, its log under `key`. Returns the process id and the log's path. */
   start(sandbox: string, command: string, key: string): Promise<{ pid: string; logPath: string }>;
   poll(sandbox: string, pid: string, path: string, offset: number): Promise<Poll>;
@@ -26,6 +28,7 @@ export interface Runner {
 export const sandboxRunner = (adapter: SandboxAdapter, ensure: () => Promise<string>): Runner => ({
   ensure,
   run: (sandbox, command) => adapter.run(sandbox, command),
+  runAsRoot: (sandbox, command) => adapter.runAsRoot(sandbox, command),
   start: (sandbox, command, key) => adapter.start(sandbox, command, key),
   poll: (sandbox, pid, path, offset) => adapter.poll(sandbox, pid, path, offset),
   kill: (sandbox, pid) => adapter.kill(sandbox, pid),

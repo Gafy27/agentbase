@@ -212,6 +212,15 @@ export async function startAgentSession(db: Db, deps: SessionDeps, user: string,
     await sandbox.run(target, placement);
   }
 
+  // The system files (git's system config, gh's wrapper) go in as root. Best effort: a sandbox without root still launches, and the notice says what it lacks.
+  if (plan.systemFiles.length > 0) {
+    try {
+      await sandbox.runAsRoot(target, placeFiles(plan.systemFiles));
+    } catch (err) {
+      plan.notices.push(`system files not placed, so plain shells in the sandbox may not see the connections: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   // The config dir and the work dir are written with the sandbox's own HOME, so they are set before HOME moves to the session's home.
   // After that, the agent reads its config through its config-dir variable, which the shell set above.
   const launch = agent.command(plan.spec, { mode: "interactive", harnessSession: { id: session, resume: old !== null }, configDir: CONFIG_DIR_WORD });

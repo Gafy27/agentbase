@@ -380,6 +380,8 @@ export function createAgent(d: AgentDeps) {
       ...(asks ? [placeApprovals(turn.id)] : []),
     ].join(" && ");
     await runner.run(sandbox, placement);
+    // The system files go in as root, best effort: a sandbox without root keeps running a turn without them (interactive launches report it).
+    if (plan.systemFiles.length > 0) await runner.runAsRoot?.(sandbox, placeFiles(plan.systemFiles)).catch(() => undefined);
     // The config dir is saved before HOME moves to the session's home; the prompt file is read from it under that name.
     const resume = hasStartedTurn(db, user, session.id, turn.id);
     const launch = agent.command(plan.spec, {

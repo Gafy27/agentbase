@@ -4,7 +4,10 @@
 
 export const HELPER_DIR = "/tmp/agentbase/bin";
 export const GIT_HELPER = `${HELPER_DIR}/git-credential-agentbase`;
-export const GH_WRAPPER = `${HELPER_DIR}/gh`;
+/** gh's wrapper sits in /usr/local/bin, which every shell has on PATH, login or not (a profile.d script does not reach `ssh host cmd`). */
+export const GH_WRAPPER = "/usr/local/bin/gh";
+/** git's system config: the helper by absolute path, so git finds it whatever PATH the shell has (the system files, placed as root). */
+export const GIT_SYSTEM_CONFIG = "/etc/gitconfig";
 /** The token file: one owner-only file, written by the launch with the helpers. */
 export const CACHE_DIR = "/tmp/agentbase/cache";
 export const CACHE_FILE = `${CACHE_DIR}/github-token.json`;
@@ -43,6 +46,14 @@ if (op === "store" || op === "erase") {
 }
 `;
 
+/** git's system config. It names the helper only; the token stays in the token file. */
+export const GIT_SYSTEM_CONFIG_SOURCE = `# GitHub for every shell (docs/tokens-on-demand.md): git's helper for github.com, by absolute path. No token is here.
+[credential "https://github.com"]
+	helper =
+	helper = ${GIT_HELPER}
+	useHttpPath = true
+`;
+
 /** gh cannot use a credential helper. The wrapper gives each gh run the token in its own environment, and nothing else holds it. */
 export const GH_WRAPPER_SOURCE = `#!/bin/sh
 # gh, for the direct GitHub path: each run gets the session's token for its own environment only (docs/tokens-on-demand.md).
@@ -50,7 +61,7 @@ dir=${HELPER_DIR}
 real=
 IFS=:
 for d in $PATH; do
-  [ "$d" = "$dir" ] && continue
+  [ "$d/gh" = "$0" ] && continue
   if [ -x "$d/gh" ]; then real="$d/gh"; break; fi
 done
 unset IFS

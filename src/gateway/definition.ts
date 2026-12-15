@@ -84,6 +84,8 @@ export interface Hooks {
   sandbox?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string; key?: string }): Record<string, string>;
   /** Files a sandbox needs for its tools, and the directories to put first on its PATH (a connector's helpers, such as a credential helper). */
   sandboxFiles?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string; key?: string }): { files: SandboxFile[]; path: string[] };
+  /** Files a sandbox needs in its system (under /etc or /usr/local/bin), placed as root. Best effort: a sandbox without root still launches. */
+  systemFiles?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string; key?: string }): SandboxFile[];
   /** The servers a harness is told about for one planned connection: the gateway address and the placeholder, never the upstream (P15.1 D6). */
   servers?(input: { address: string; placeholder: string; connection: ToolConnection }): ToolServer[];
   /** For `upstream` connects: the account name, the stored upstream and the details to list, from the parsed input (P15.1 D1, D8). */

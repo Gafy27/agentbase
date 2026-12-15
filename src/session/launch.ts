@@ -35,6 +35,8 @@ export interface LaunchPlan {
   /** Files the sandbox needs before the harness runs (the GitHub helpers and token file), and the directories to put first on its PATH. */
   files: SandboxFile[];
   path: string[];
+  /** Files in the sandbox's system (/etc, /usr/local/bin), placed as root; a sandbox without root keeps going without them. */
+  systemFiles: SandboxFile[];
   /** What was wired and what was skipped, for the CLI to show. */
   notices: string[];
 }
@@ -90,6 +92,7 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
   const env: Record<string, string> = {};
   const files: SandboxFile[] = [];
   const path: string[] = [];
+  const systemFiles: SandboxFile[] = [];
   const servers: ToolServer[] = [];
   for (const tool of planned) {
     const placeholder = mintPlaceholder(db, input.user, input.machine, tool.name, tool.connection.id, tool.scope, input.session);
@@ -100,6 +103,7 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
       files.push(...extra.files);
       path.push(...extra.path);
     }
+    systemFiles.push(...(tool.hooks.systemFiles?.(given) ?? []));
     servers.push(...(tool.hooks.servers?.({ address: tool.address, placeholder, connection: tool.connection }) ?? []));
   }
   const base: HarnessSpec = {
@@ -114,7 +118,7 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
     mcp_servers: servers,
     permissions: { ...base.permissions, allow: [...base.permissions.allow, ...servers.map((s) => ({ tool: `mcp__${s.name}`, match: null }))] },
   };
-  return { env, spec, files, path, notices };
+  return { env, spec, files, path, systemFiles, notices };
 }
 
 /**
