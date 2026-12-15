@@ -9,10 +9,14 @@
     "AGENTBASE_MCP_URL": "http://mcp.localhost:3001"
   },
   "sandbox": {
-    "pollChunkBytes": 262144
+    "pollChunkBytes": 262144,
+    "idleMinutes": 10,
+    "sizes": {},
+    "defaultSizes": {}
   },
   "instabox": {
-    "template": "universal"
+    "template": "universal",
+    "activityProbeDir": "/usr/local/lib/instabox/activity.d"
   },
   "freestyle": {
     "rootUser": "root"
@@ -29,7 +33,8 @@
     "api": "https://boxd.sh:9443"
   },
   "boat": {
-    "api": "https://boat.dev/api/v1"
+    "api": "https://boat.dev/api/v1",
+    "maxCommandSeconds": 600
   },
   "vercel": {
     "image": "vercel/sandbox/universal",
@@ -40,15 +45,17 @@
     "t3": {
       "prefix": "/opt/t3",
       "bin": "/usr/local/bin/t3",
-      "unit": "t3-instabox",
       "port": 3774,
       "workdir": "$HOME/workspace",
-      "probeDir": "/usr/local/lib/instabox/activity.d",
       "releases": "https://github.com/pingdotgg/t3code/releases/download",
       "pairLabel": "agentbase",
       "versionSeconds": 5,
       "startSeconds": 60
     }
+  },
+  "agents": {},
+  "image": {
+    "args": {}
   },
   "ssrf": {
     "names": [
@@ -72,6 +79,9 @@
     "sshCertificateSeconds": 3600,
     "devicePollSeconds": 25,
     "deviceCommandSeconds": 600,
+    "deviceRetrySeconds": 5,
+    "machineSyncSeconds": 10,
+    "reattachSeconds": 3,
     "turnPollMs": 250,
     "turnPollMaxMs": 5000,
     "turnPollGrowth": 2,
@@ -86,7 +96,7 @@
   },
   "limits": {
     "inFlight": 8,
-    "retryAfterSeconds": 1
-  },
-  "defaultAgent": "claude-code"
+    "retryAfterSeconds": 1,
+    "loginDays": 365
+  }
 }

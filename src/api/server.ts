@@ -7,11 +7,12 @@ import { json } from "node:stream/consumers";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
 import type { Config } from "../config.ts";
-import { AGENT_LIST, AgentChoice, agentForLogin } from "../agents/registry.ts";
+import { AgentChoice, DEFAULT_AGENT, agentForLogin, configuredAgents } from "../agents/registry.ts";
+import { setRuntimeConfig } from "../runtime.ts";
 import { ModelProvider } from "../credentials/credentials.ts";
 import { scrub } from "../credentials/credentials.ts";
 import { seal } from "../credentials/vault.ts";
-import { checkKey, composeKey, SANDBOX_LIST, sandboxAdapters, sandboxNamed } from "../sandbox/index.ts";
+import { checkKey, composeKey, configuredSandboxes, sandboxAdapters, sandboxNamed, SandboxProviderName } from "../sandbox/index.ts";
 import type { Adapters } from "../ports.ts";
 import { SandboxGoneError } from "../ports.ts";
 import { ProviderTimeoutError } from "../sandbox/adapter.ts";
@@ -33,10 +34,10 @@ import { Cause, CauseError } from "../agent/failures.ts";
 import { endSession } from "../gateway/sessions.ts";
 import { serveTerminal, sshAttach } from "../session/terminal.ts";
 import { RepoUrl } from "../session/workspace.ts";
-import { memoryBuildLock } from "../sandbox/provision.ts";
+import { dockerfileText, memoryBuildLock } from "../sandbox/provision.ts";
 import { DeviceHub, DeviceResult, hashToken, newDeviceToken } from "./device.ts";
 import { SERVICE_ADES, ServiceAdeName, serviceAdeNamed } from "../ades/registry.ts";
-import { installService, pairService } from "../ades/core.ts";
+import { installService, pairService, serviceSettings } from "../ades/core.ts";
 import { syncAdeGit } from "../ades/git.ts";
 import { keepAdeLogins, syncAdeLogins } from "../ades/logins.ts";
 import { isGitProvider } from "../connectors/git/registry.ts";
@@ -78,8 +79,8 @@ const AdeBody = z.strictObject({ ade: ServiceAdeName });
 /** Where a stream starts, and the one turn it follows when it names one (a prompt follows its own turn). */
 const EventsQuery = z.object({ after: z.coerce.number().int().nonnegative().default(0), turn: z.uuid().optional() });
 const EVENT_STREAM = "text/event-stream";
-/** Subscription lifetime: a stored login stays usable this long. Its access token expires sooner; the refresh token keeps it alive. */
-const SUBSCRIPTION_MS = 365 * 24 * 60 * 60 * 1000;
+/** A day in milliseconds, for the stored login's lifetime (config `limits.loginDays`). */
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 type Probe = typeof checkKey;
 type Reply = [status: number, body: unknown];
@@ -162,9 +163,9 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
 
   "GET /subscriptions": async (c) => [200, listSubscriptions(c.db, c.user)],
   // The registered agents, so clients list them instead of keeping their own copy: name, label, CLI binary, login provider and models.
-  "GET /agents": async () => [200, AGENT_LIST.map((a) => ({ name: a.name, label: a.label, binary: a.binary, provider: a.login.provider, apiKey: a.login.fromApiKey !== undefined, models: a.models }))],
+  "GET /agents": async () => [200, configuredAgents().map((a) => ({ name: a.name, label: a.label, binary: a.binary, provider: a.login.provider, apiKey: a.login.fromApiKey !== undefined, models: a.models }))],
   // The sizes each sandbox provider allows (src/sandbox/sandbox.ts), so a form offers only those, and the fields of a key with several.
-  "GET /sandbox-providers": async () => [200, SANDBOX_LIST.map((p) => ({ name: p.name, sizes: p.limits.sizes, ...(p.keyFields && { keyFields: p.keyFields }) }))],
+  "GET /sandbox-providers": async () => [200, configuredSandboxes().map((p) => ({ name: p.name, sizes: p.limits.sizes, ...(p.keyFields && { keyFields: p.keyFields }) }))],
 
   // The login file of an agent, which the person copies into their sandboxes (src/agents/login.ts). The token is never sent back.
   "POST /subscriptions": async (c) => {
@@ -172,7 +173,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     const agent = agentForLogin(provider);
     if (!agent) throw new ConflictError(`no agent takes a ${provider} login`);
     agent.login.parse(credentials); // refused before anything is stored when it is not that agent's login
-    const expiresAt = new Date(Date.now() + SUBSCRIPTION_MS);
+    const expiresAt = new Date(Date.now() + c.config.limits.loginDays * DAY_MS);
     connectSubscription(c.db, c.user, provider, seal(c.session.secret, credentials), expiresAt);
     // The new login reaches the ADEs on the user's running machines now, not at their next pairing (src/ades/logins.ts). In the background,
     // and only on sandboxes already running: connecting a login starts no machine.
@@ -310,7 +311,7 @@ async function adeLink(c: Ctx, install: boolean): Promise<string> {
   const adapter = adapterOf(c.db, c.session, c.user, machine);
   const id = await runningSandbox(c.db, c.session, adapter, c.user, machine);
   // The pairing label is the machine's name, so T3 shows each machine's environment under its own name (not one shared default).
-  const svc = { ...def.settings(c.config), pairLabel: machine.name };
+  const svc = { ...serviceSettings(def, c.config, sandboxNamed(machine.provider)), pairLabel: machine.name };
   const input = { ops: adapter, provider: machine.provider, supervisor: sandboxNamed(machine.provider).supervisor, id, def, svc, desktop };
   // The agents the ADE starts are signed in with the user's stored logins, before the ADE (re)starts and checks them (src/ades/logins.ts).
   // A failure here does not stop the pairing: the ADE still runs, and the next session, turn or pairing syncs again.
@@ -399,6 +400,17 @@ function matchRoute(method: string, pathname: string): { handler: (typeof routes
   return null;
 }
 
+/** The provider and agent names config.json gives must be registered ones, so a typo stops the server instead of being ignored. */
+function checkNames(config: Config): void {
+  const unknown = [
+    ...Object.keys(config.sandbox.sizes), ...Object.keys(config.sandbox.defaultSizes),
+  ].filter((name) => !SandboxProviderName.safeParse(name).success).map((name) => `sandbox provider ${name}`);
+  const agents = [...Object.keys(config.agents), ...(config.defaultAgent ? [config.defaultAgent] : [])];
+  unknown.push(...agents.filter((name) => !AgentChoice.safeParse(name).success).map((name) => `agent ${name}`));
+  if (unknown.length > 0) throw new Error(`config.json names no such ${unknown.join(", ")}`);
+  dockerfileText(config.image.args); // throws on an ARG image/Dockerfile does not declare
+}
+
 /** The config's token must be presented as the bearer. Without one in the config (before `init`), nothing is let in. */
 const tokenMatches = (given: string, token: string | undefined): boolean => {
   if (!token) return false;
@@ -409,9 +421,12 @@ const tokenMatches = (given: string, token: string | undefined): boolean => {
 
 export function createServer(db: Db, { config, secret, probe = checkKey, resolve = systemResolver, sandbox = sandboxAdapters(config), hub = new DeviceHub() }:
   { config: Config; secret: Buffer; probe?: Probe; fetch?: typeof fetch; resolve?: Resolver; sandbox?: Adapters["sandbox"]; hub?: DeviceHub }): Server {
+  checkNames(config);
+  setRuntimeConfig(config);
   const user = init(db);
   const session: SessionDeps = {
-    secret, tools: { env: config.connectors }, sandbox, defaultAgent: config.defaultAgent, buildLock: memoryBuildLock(),
+    secret, tools: { env: config.connectors }, sandbox, defaultAgent: config.defaultAgent ?? DEFAULT_AGENT, buildLock: memoryBuildLock(),
+    machineSyncMs: config.timeouts.machineSyncSeconds * 1000,
   };
   const commands = new Map<string, string>();
   const terminals = new WebSocketServer({ noServer: true });

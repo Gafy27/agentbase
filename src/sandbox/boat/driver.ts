@@ -12,15 +12,13 @@ import { typeOf } from "./sizes.ts";
 
 /** The states a listing reports. A sandbox between states (provisioning, archiving, ...) reports none: the next sync reads it again. */
 const STATES: Partial<Record<SandboxStateEnum, ListedState>> = { ready: "running", idle: "running", running: "running", archived: "paused" };
-/** Boat refuses a command timeout above ten minutes (400 invalid_timeout). */
-const MAX_COMMAND_SECONDS = 600;
 
 const isMissing = (err: unknown) => err instanceof ResponseError && err.response.status === 404;
 
 /** the client is built with the key the server opened for it; nothing is read from the environment. */
 export function boatDriver(cfg: Config, apiKey: string, base: string): Driver {
   const api = new BoatApi(new Configuration({ basePath: cfg.boat.api, accessToken: apiKey }));
-  const callSeconds = Math.min(cfg.timeouts.providerCallSeconds, MAX_COMMAND_SECONDS);
+  const callSeconds = Math.min(cfg.timeouts.providerCallSeconds, cfg.boat.maxCommandSeconds);
   // Not the SDK's waitUntilReady, which fails on a sandbox still archived the moment after a resume was asked for.
   const ready = (id: string) =>
     waitFor(`boat sandbox ${id} to be ready`, async () => {
@@ -30,7 +28,7 @@ export function boatDriver(cfg: Config, apiKey: string, base: string): Driver {
     }, { timeoutMs: cfg.timeouts.providerCallSeconds * 1000, pollMs: cfg.timeouts.sandboxPollMs });
   /** One command run to completion, as the sandbox's own user. execCommand resends one that a waking sandbox refused before running it. */
   const run = async (id: string, command: string, seconds: number) => {
-    const result = await execCommand(api, id, command, undefined, Math.min(seconds, MAX_COMMAND_SECONDS));
+    const result = await execCommand(api, id, command, undefined, Math.min(seconds, cfg.boat.maxCommandSeconds));
     if (!("stdout" in result)) throw new Error(`boat started the command in sandbox ${id} in the background`);
     const { stdout, stderr, exitCode, timedOut, stdoutTruncated, stderrTruncated } = result as CommandResponse;
     if (timedOut) throw new Error(`the command in sandbox ${id} ran past ${seconds}s`);

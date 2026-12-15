@@ -16,6 +16,7 @@ import { freestyle } from "./freestyle/index.ts";
 import { instabox } from "./instabox/index.ts";
 import { loadRecipe } from "./provision.ts";
 import type { SandboxProvider } from "./sandbox.ts";
+import { runtimeConfig } from "../runtime.ts";
 
 export type { KeyField, Limits, Sizes, SandboxProvider } from "./sandbox.ts";
 export { composeKey } from "./sandbox.ts";
@@ -31,19 +32,31 @@ if (duplicate !== undefined) throw new Error(`two sandbox providers share the na
 export const SandboxProviderName = z.enum(NAMES as [string, ...string[]]);
 export type SandboxProviderName = z.infer<typeof SandboxProviderName>;
 
-/** The provider with this name. Throws when there is none. */
+/** The provider as the running config has it: `sandbox.sizes.<name>` and `sandbox.defaultSizes.<name>` replace its own when set. */
+const configured = (provider: SandboxProvider): SandboxProvider => {
+  const { sizes, defaultSizes } = runtimeConfig().sandbox;
+  const size = sizes[provider.name];
+  const defaults = defaultSizes[provider.name];
+  if (!size && !defaults) return provider;
+  return { ...provider, limits: { ...provider.limits, ...(size && { sizes: size }), ...(defaults && { defaults }) } };
+};
+
+/** The provider with this name, with the config's overrides. Throws when there is none. */
 export const sandboxNamed = (name: string): SandboxProvider => {
   const provider = SANDBOX_LIST.find((p) => p.name === name);
   if (!provider) throw new Error(`no sandbox provider named ${name}`);
-  return provider;
+  return configured(provider);
 };
+
+/** Every provider, with the config's overrides, in registry order. */
+export const configuredSandboxes = (): SandboxProvider[] => SANDBOX_LIST.map(configured);
 
 /** The driver for one connection. `base` is the name of the recipe's image (provision.ts), which a spec with no image of its own starts from. */
 export const driverFor = (provider: string, cfg: Config, apiKey: string, base: string): Driver => sandboxNamed(provider).driver(cfg, apiKey, base);
 
-/** The sandbox adapters. The limits come from the environment, the image name from image/Dockerfile; the key comes per call. */
+/** The sandbox adapters. The limits come from the environment, the image name from image/Dockerfile and the configured ARG values; the key comes per call. */
 export function sandboxAdapters(cfg: Config): Adapters["sandbox"] {
-  const recipe = loadRecipe();
+  const recipe = loadRecipe(cfg.image.args);
   return (provider, apiKey) => shellAdapter(driverFor(provider, cfg, apiKey, recipe.image), recipe, cfg);
 }
 

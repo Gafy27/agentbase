@@ -8,6 +8,7 @@ import { keepAdeLogins } from "../ades/logins.ts";
 import { CONFIG_DIR_WORD, sessionDir, sessionHome, sessionRoot, sessionWorkdir } from "../agents/paths.ts";
 import { seedCommand } from "../agents/seed.ts";
 import { agentNamed } from "../agents/registry.ts";
+import { runtimeConfig } from "../runtime.ts";
 import { workspaceCommand } from "./workspace.ts";
 import { open } from "../credentials/vault.ts";
 import { quote } from "../sandbox/adapter.ts";
@@ -34,6 +35,8 @@ export interface SessionDeps {
   defaultAgent: string;
   /** Serialises the base-image build between sessions that start at once (src/sandbox/provision.ts). */
   buildLock: BuildLock;
+  /** How long a machine list keeps the states it read from the providers (config `timeouts.machineSyncSeconds`). Unset: the default. */
+  machineSyncMs?: number;
 }
 
 /** What a session is started with: its agent and model, the repo a new session works in, or the id of the session to resume. */
@@ -91,17 +94,18 @@ export async function runningSandbox(db: Db, deps: SessionDeps, sandbox: Sandbox
 }
 
 /** How long a user's machine states are kept before the providers are asked again. The desktop app polls the list every few seconds. */
-const SYNC_MS = 10_000;
+const syncMs = (deps: SessionDeps): number => deps.machineSyncMs ?? runtimeConfig().timeouts.machineSyncSeconds * MS_PER_SECOND;
+const MS_PER_SECOND = 1000;
 const lastSync = new Map<string, number>();
 
 /**
  * Brings each machine's recorded state in line with what its provider reports: a sandbox the provider paused (E2B pauses on timeout) is
  * marked paused, and a paused one the provider runs again is marked running. A sandbox the provider does not list is left as it is: a
  * provider may leave paused sandboxes out of its listing, and a missing sandbox is found when it is used (SandboxGoneError). A provider
- * that does not answer leaves its machines as they are. At most one provider listing per connection every SYNC_MS, per user.
+ * that does not answer leaves its machines as they are. At most one provider listing per connection every syncMs, per user.
  */
 export async function syncMachineStates(db: Db, deps: SessionDeps, user: string, now = Date.now()): Promise<void> {
-  if ((lastSync.get(user) ?? 0) + SYNC_MS > now) return;
+  if ((lastSync.get(user) ?? 0) + syncMs(deps) > now) return;
   lastSync.set(user, now);
   const tracked = listMachines(db, user).filter((m) => m.provider !== ProviderName.enum.device && m.provider_sandbox_id !== null
     && (m.state === "running" || m.state === "paused"));

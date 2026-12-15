@@ -193,8 +193,9 @@ const ToolSaved = z.object({ id: z.uuid(), connector: z.string(), account: z.str
 /** `connect <connector>`: a key (or token) is typed once, hidden. The connector's kind comes from the service. */
 async function connect([name]: string[]): Promise<void> {
   const connector = need(name, "connector");
-  const found = (await api("GET", "/connectors", ConnectorList)).find((c) => c.name === connector);
-  if (!found) throw new CliError(`no connector named ${connector}: connect list shows the connections`);
+  const offered = await api("GET", "/connectors", ConnectorList);
+  const found = offered.find((c) => c.name === connector);
+  if (!found) throw new CliError(`no connector named ${connector}; this server has ${offered.map((c) => c.name).join(", ")}`);
   if (found.connect === "secret") {
     const extras: Record<string, string> = {};
     const optional = (found.fields ?? []).filter((f) => !f.secret);
@@ -327,7 +328,7 @@ const commands = new Map<string, CommandEntry>([
   ...AGENT_LIST.map((a) => [`login ${a.binary}`, { run: (args: string[]) => login(a, args), args: a.login.fromApiKey ? "[--api-key]" : "", help: a.login.fromApiKey ? `store your ${a.name} sign-in from this computer, or an API key with --api-key` : `store your ${a.name} sign-in from this computer` }] as const),
   ...AGENT_LIST.map((a) => [a.binary, { run: agentCommand(a), args: "<machine> [--repo <url>] [--resume <session>] [--verbose]", help: `run ${a.name} on a machine in this terminal` }] as const),
   ["sessions", { run: sessions, args: "<machine>", help: "list agent sessions on a machine, newest first" }],
-  ["connect", { run: connect, args: "<connector>", help: "connect a connector (github, gitlab, bitbucket, firecrawl, mcp, ...)" }],
+  ["connect", { run: connect, args: "<connector>", help: "connect a connector (an unknown name lists the ones the server has)" }],
   ["connect list", { run: connectList, args: "", help: "list your connections" }],
   ["disconnect", { run: disconnect, args: "<connector> [--account A]", help: "remove a connection" }],
   ["acp", { run: acp, args: "--machine <name> [--client <id>] [--permissions ask|edits|all] [--cwd <path>] [--check]", help: "serve an ACP agent on stdio for editors such as Zed" }],

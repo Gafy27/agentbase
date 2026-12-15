@@ -5,7 +5,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { DEFAULT_TIMEOUT_MINUTES, Slug, type SandboxRecord } from "../sandbox/record.ts";
+import { defaultIdleMinutes, Slug, type SandboxRecord } from "../sandbox/record.ts";
 import {
   AgentSessionRow, Caller, ConnectionAccess, ConnectorName, EventRow, MachineRow, pairedAdesOf, ProviderConnection, SandboxKey, SubscriptionSealed, ToolConnection,
   SubscriptionView, ToolConnectionView, TurnRow, UserRow,
@@ -163,7 +163,7 @@ export function createDeviceMachine(db: Db, user: string, name: string, tokenHas
     if (existing) throw new ConflictError(`${name} already exists; machines delete ${name} removes it, then create it again for a new token`);
     db.query(
       "INSERT INTO machines (id, user_id, name, provider, timeout_minutes, device_token_hash) VALUES (?, ?, ?, 'device', ?, ?)",
-      [randomUUID(), user, name, DEFAULT_TIMEOUT_MINUTES, tokenHash]);
+      [randomUUID(), user, name, defaultIdleMinutes(), tokenHash]);
     return getMachine(db, user, name);
   });
 }

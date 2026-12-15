@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { DEFAULT_TIMEOUT_MINUTES, KeyedProvider, type SandboxRecord } from "./record.ts";
+import { defaultIdleMinutes, KeyedProvider, type SandboxRecord } from "./record.ts";
 import { Config } from "../config.ts";
 import { AGENT_LIST } from "../agents/registry.ts";
 import { imageName, rootExec, type Driver } from "./adapter.ts";
@@ -191,7 +191,7 @@ async function main(): Promise<number> {
   }
   let failed = 0;
   for (const { provider, key } of keys) {
-    const spec: SandboxRecord = { provider, cpu: null, memory_gib: null, timeout_minutes: DEFAULT_TIMEOUT_MINUTES, image: null, connection: null };
+    const spec: SandboxRecord = { provider, cpu: null, memory_gib: null, timeout_minutes: defaultIdleMinutes(), image: null, connection: null };
     console.log(`${provider}: ${imageName(spec, recipe.image)}`);
     const driver = driverFor(provider, cfg, key, recipe.image);
     const findings = await (async () => {

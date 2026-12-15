@@ -22,10 +22,10 @@ test("E2B and InstaBox take only their allowed pairs, and cpu and memory are set
 });
 
 test("ranges and timeouts are checked per provider", () => {
-  assert.match(issues({ provider: "daytona", cpu: 9 }).join(), /Too big/);
-  assert.match(issues({ provider: "instabox", timeout_minutes: 31 }).join(), /Too big/);
+  assert.match(issues({ provider: "daytona", cpu: 9 }).join(), /daytona: cpu must be 1 to 4/);
+  assert.match(issues({ provider: "instabox", timeout_minutes: 31 }).join(), /instabox: the timeout is 5 to 30 minutes/);
   assert.deepEqual(issues({ provider: "freestyle", cpu: 32, memory_gib: 64 }), []);
-  assert.match(issues({ provider: "freestyle", cpu: 33, memory_gib: 64 }).join(), /Too big/);
+  assert.match(issues({ provider: "freestyle", cpu: 33, memory_gib: 64 }).join(), /freestyle: cpu must be/);
 });
 
 test("names and images have their shapes, and an unknown provider is refused", () => {

@@ -6,9 +6,11 @@ import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { CliError, describeError } from "./config.ts";
+import { runtimeConfig } from "../runtime.ts";
 
-/** How long the daemon waits after a failed request before it asks again. */
-const RETRY_MS = 5_000;
+/** How long the daemon waits after a failed request before it asks again (config `timeouts.deviceRetrySeconds`). */
+const retryMs = (): number => runtimeConfig().timeouts.deviceRetrySeconds * MS_PER_SECOND;
+const MS_PER_SECOND = 1000;
 const Job = z.object({ id: z.uuid(), command: z.string() });
 
 /** Runs one command with `sh -c` and returns its exit code and stdout. A command killed by a signal exits 1. */
@@ -44,7 +46,7 @@ export async function serveDevice(base: string, token: string, signal?: AbortSig
       if (signal?.aborted) return;
       if (err instanceof CliError) throw err;
       console.error(describeError(err));
-      await sleep(RETRY_MS, undefined, { signal }).catch(() => {});
+      await sleep(retryMs(), undefined, { signal }).catch(() => {});
     }
   }
 }

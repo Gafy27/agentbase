@@ -6,6 +6,7 @@ import { claudeCode } from "./claude-code/index.ts";
 import { codex } from "./codex/index.ts";
 import { grok } from "./grok/index.ts";
 import { z } from "zod";
+import { runtimeConfig } from "../runtime.ts";
 
 export const AGENT_LIST: readonly AgentProvider[] = [claudeCode, codex, grok];
 
@@ -21,20 +22,27 @@ for (const [field, keyOf] of Object.entries(KEYS)) {
 /** The agent a session runs when none is named: the first one in the registry. */
 export const DEFAULT_AGENT = AGENT_LIST[0]!.name;
 
-/** The agent every session recorded before the agent column ran. A migration keeps its own copy of this name (src/storage/store.ts). */
-export const LEGACY_AGENT = "claude-code";
-
 /** The names an API body or the CLI may give. */
 export const AgentChoice = z.enum(AGENT_LIST.map((a) => a.name) as [string, ...string[]]);
 
-/** The agent with this name. Throws when there is none. */
+/** The agent as the running config has it: its models are config.json's `agents.<name>.models` when set, else its own. */
+const configured = (agent: AgentProvider): AgentProvider => {
+  const models = runtimeConfig().agents[agent.name]?.models;
+  return models ? { ...agent, models } : agent;
+};
+
+/** The agent with this name, with the config's overrides. Throws when there is none. */
 export const agentNamed = (name: string): AgentProvider => {
   const agent = AGENT_LIST.find((a) => a.name === name);
   if (!agent) throw new Error(`no agent named ${name}`);
-  return agent;
+  return configured(agent);
 };
 
-/** The agent whose login is stored under this provider. One provider has one agent (AgentLogin.provider). */
-export const agentForLogin = (provider: string): AgentProvider | undefined => AGENT_LIST.find((a) => a.login.provider === provider);
+/** Every agent, with the config's overrides, in registry order. */
+export const configuredAgents = (): AgentProvider[] => AGENT_LIST.map(configured);
 
-export const AGENTS: Record<string, AgentProvider> = Object.fromEntries(AGENT_LIST.map((a) => [a.name, a]));
+/** The agent whose login is stored under this provider. One provider has one agent (AgentLogin.provider). */
+export const agentForLogin = (provider: string): AgentProvider | undefined => {
+  const agent = AGENT_LIST.find((a) => a.login.provider === provider);
+  return agent && configured(agent);
+};

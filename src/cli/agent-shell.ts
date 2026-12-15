@@ -16,7 +16,6 @@ import { CliError, describeError, settings } from "./config.ts";
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 /** The exit code ssh gives when its own connection fails (not the remote command's). */
 const SSH_CONNECTION_FAILED = 255;
-const RECONNECT_SECONDS = 3;
 /** The server answers 410 when the sandbox is gone. */
 const GONE_STATUS = 410;
 /** The WebSocket close code of a normal end. */
@@ -185,8 +184,8 @@ export async function attach(name: string, options: AttachOptions = {}): Promise
         console.error("the sandbox was removed (it sat idle too long), so this session is gone: start a new session");
         return 1;
       }
-      console.error(`connection lost; reattaching to the session in ${RECONNECT_SECONDS}s (Ctrl-C to stop)`);
-      await new Promise((resolve) => setTimeout(resolve, RECONNECT_SECONDS * 1000));
+      console.error(`connection lost; reattaching to the session in ${settings().config.timeouts.reattachSeconds}s (Ctrl-C to stop)`);
+      await new Promise((resolve) => setTimeout(resolve, settings().config.timeouts.reattachSeconds * 1000));
     }
   } finally {
     for (const signal of SIGNALS) process.off(signal, onSignal);
