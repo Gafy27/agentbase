@@ -150,9 +150,9 @@ async function world(t: TestContext) {
   const gitUrl = `${standin.gitUrl}/acme/web.git`;
   const cacheDir = join(home, "cache");
   // The environment git gets in the sandbox: the hook's settings, with the helper pointed at the stand-in's host and this test's token file.
-  const gitEnv = (cachePath: string): Record<string, string> => ({
+  const gitEnv = (cacheDirPath: string): Record<string, string> => ({
     ...(githubHooks().sandbox!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "" }) as Record<string, string>),
-    PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1", AGENTBASE_GIT_HOST: host, AGENTBASE_GITHUB_CACHE: cachePath,
+    PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1", AGENTBASE_GIT_HOST: host, AGENTBASE_GIT_CACHE_DIR: cacheDirPath,
     GIT_CONFIG_COUNT: "3",
     GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "",
     GIT_CONFIG_KEY_1: `credential.http://${host}.helper`, GIT_CONFIG_VALUE_1: helper,
@@ -163,14 +163,14 @@ async function world(t: TestContext) {
 
 type World = Awaited<ReturnType<typeof world>>;
 
-/** Writes the token file the launch writes for a token, from the connector's own files. */
-function placeToken(w: World, token: string, name = "token.json"): string {
+/** Writes the GitHub cache entry the launch writes for a token. Returns the cache dir gitEnv should use. */
+function placeToken(w: World, token: string, subdir = "default"): string {
   const files = githubHooks().sandboxFiles!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "", key: token }).files;
   const file = files.find((f) => f.path === CACHE_FILE)!;
-  mkdirSync(w.cacheDir, { recursive: true });
-  const path = join(w.cacheDir, name);
-  writeFileSync(path, file.content, { mode: 0o600 });
-  return path;
+  const dir = join(w.cacheDir, subdir);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "github.json"), file.content, { mode: 0o600 });
+  return dir;
 }
 
 // --- the definition and what the launch writes ---
@@ -187,7 +187,7 @@ test("the token is in the sandbox's token file alone, owner-only; the environmen
   const files = githubHooks().sandboxFiles!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "", key: WRITE_TOKEN }).files;
   const file = files.find((f) => f.path === CACHE_FILE)!;
   assert.equal(file.mode, "600", "the token file is written owner-only");
-  assert.deepEqual(JSON.parse(file.content), { token: WRITE_TOKEN });
+  assert.deepEqual(JSON.parse(file.content), { id: "github", hosts: ["github.com"], username: "x-access-token", token: WRITE_TOKEN });
   const env = githubHooks().sandbox!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "" }) as Record<string, string>;
   assert.ok(!Object.values(env).some((v) => v.includes(WRITE_TOKEN)), "the token is not in the environment");
   assert.equal(files.filter((f) => f.content.includes(WRITE_TOKEN)).length, 1, "the token is in the token file alone");
@@ -250,30 +250,30 @@ test("the helper answers git for github.com with the token, and prints nothing f
 
 test("the helper fails when the token file is missing, and store and erase keep nothing", async (t) => {
   const w = await world(t);
-  const missing = await run(w.helper, ["token"], w.gitEnv(join(w.cacheDir, "absent.json")));
+  const missing = await run(w.helper, ["token", "github"], w.gitEnv(join(w.cacheDir, "absent")));
   assert.notEqual(missing.code, 0);
-  assert.match(missing.err, /no GitHub token is set/);
-  const token = placeToken(w, WRITE_TOKEN, "store.json");
-  const before = readFileSync(token, "utf8");
-  assert.equal((await run(w.helper, ["store"], w.gitEnv(token))).code, 0);
-  assert.equal((await run(w.helper, ["erase"], w.gitEnv(token))).code, 0);
-  assert.equal(readFileSync(token, "utf8"), before, "store and erase leave the token file as it was");
+  assert.match(missing.err, /no github token is set/);
+  const cacheDir = placeToken(w, WRITE_TOKEN, "store");
+  const before = readFileSync(join(cacheDir, "github.json"), "utf8");
+  assert.equal((await run(w.helper, ["store"], w.gitEnv(cacheDir))).code, 0);
+  assert.equal((await run(w.helper, ["erase"], w.gitEnv(cacheDir))).code, 0);
+  assert.equal(readFileSync(join(cacheDir, "github.json"), "utf8"), before, "store and erase leave the token file as it was");
 });
 
 test("gh gets the token for its own run only: the wrapper sets GH_TOKEN for the real gh, and nothing else holds it (D7)", async (t) => {
   const w = await world(t);
-  const token = placeToken(w, WRITE_TOKEN, "gh.json");
+  const cacheDir = placeToken(w, WRITE_TOKEN, "gh");
   // The wrapper with its directory swapped for this test's, and a real gh stand-in that reports the token it was given.
   const wrapDir = mkdtempSync(join(tmpdir(), "agb-wrap-"));
   const realDir = mkdtempSync(join(tmpdir(), "agb-real-"));
   writeFileSync(join(wrapDir, "gh"), GH_WRAPPER_SOURCE.replaceAll(HELPER_DIR, wrapDir), { mode: 0o755 });
   writeFileSync(join(wrapDir, "git-credential-agentbase"), GIT_HELPER_SOURCE, { mode: 0o755 });
   writeFileSync(join(realDir, "gh"), "#!/bin/sh\necho \"$GH_TOKEN\"\n", { mode: 0o755 });
-  const env = { ...w.gitEnv(token), PATH: `${wrapDir}:${realDir}:${process.env.PATH}` };
+  const env = { ...w.gitEnv(cacheDir), PATH: `${wrapDir}:${realDir}:${process.env.PATH}` };
   const ran = await run(join(wrapDir, "gh"), ["api", "user"], env);
   assert.equal(ran.code, 0, ran.err);
   assert.equal(ran.out.trim(), WRITE_TOKEN);
-  const none = await run(join(wrapDir, "gh"), ["api", "user"], { ...env, AGENTBASE_GITHUB_CACHE: join(w.cacheDir, "absent.json") });
+  const none = await run(join(wrapDir, "gh"), ["api", "user"], { ...env, AGENTBASE_GIT_CACHE_DIR: join(w.cacheDir, "absent") });
   assert.notEqual(none.code, 0, "gh does not run without a token");
 });
 
@@ -301,6 +301,6 @@ test("git finds its helper from the system config alone, with no sandbox environ
 
 test("the token file is owner-only once placed (D7)", async (t) => {
   const w = await world(t);
-  const token = placeToken(w, WRITE_TOKEN, "mode.json");
-  assert.equal(statSync(token).mode & 0o777, 0o600);
+  const cacheDir = placeToken(w, WRITE_TOKEN, "mode");
+  assert.equal(statSync(join(cacheDir, "github.json")).mode & 0o777, 0o600);
 });

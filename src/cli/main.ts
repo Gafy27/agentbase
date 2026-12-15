@@ -174,9 +174,23 @@ async function connect([name]: string[]): Promise<void> {
   const found = (await api("GET", "/connectors", ConnectorList)).find((c) => c.name === connector);
   if (!found) throw new CliError(`no connector named ${connector}: connect list shows the connections`);
   if (found.connect === "secret") {
+    const extras: Record<string, string> = {};
+    const optional = (found.fields ?? []).filter((f) => !f.secret);
+    if (optional.length > 0) {
+      if (!process.stdin.isTTY) throw new CliError(`connect ${connector} needs a terminal for its fields`);
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        for (const field of optional) {
+          const value = (await rl.question(`${field.label}: `)).trim();
+          if (value) extras[field.name] = value;
+        }
+      } finally {
+        rl.close();
+      }
+    }
     const key = await hiddenLine(`${connector} API key: `);
-    await api("POST", "/connections", ToolSaved, { body: { connector, key } });
-    console.log(`${connector} connection saved`);
+    const saved = await api("POST", "/connections", ToolSaved, { body: { connector, key, ...extras } });
+    console.log(`${connector} connection saved${saved.host ? ` (${saved.host})` : ""}`);
     return;
   }
   return connectUpstream(connector, found.fields ?? []);

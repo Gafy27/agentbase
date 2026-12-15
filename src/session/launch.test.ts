@@ -66,6 +66,21 @@ test("a GitHub connection with no token (an App install) is skipped, and a token
   assert.ok(plan.files.some((f) => f.content.includes("ghp_test")));
 });
 
+test("GitHub and GitLab tokens share one helper and both hosts appear in the launch plan", async (t) => {
+  const { db, user, input } = setup(t);
+  saveToolConnection(db, user, { connector: "github", account: "", sealed: seal(KEY, "ghp_both") });
+  saveToolConnection(db, user, {
+    connector: "gitlab", account: "gitlab.com", sealed: seal(KEY, "glpat_both"),
+    details: { provider: "gitlab", base_url: "https://gitlab.com" },
+  });
+  const plan = await planLaunch(db, { tools, secret: KEY }, input);
+  assert.ok(plan.files.some((f) => f.content.includes("ghp_both")));
+  assert.ok(plan.files.some((f) => f.content.includes("glpat_both")));
+  assert.ok(Object.values(plan.env).some((v) => String(v).includes("github.com")));
+  assert.ok(Object.values(plan.env).some((v) => String(v).includes("gitlab.com")));
+  assert.equal(plan.files.filter((f) => f.path.endsWith("git-credential-agentbase")).length, 1);
+});
+
 test("with no Bitbucket key, the connector is skipped and named", async (t) => {
   const { db, input } = setup(t);
   const plan = await planLaunch(db, { tools, secret: KEY }, input);

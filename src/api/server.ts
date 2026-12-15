@@ -257,9 +257,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     const def = registry.find((d) => d.name === connector && (d.connect === "secret" || d.connect === "upstream"));
     if (!def) throw new NotFoundError(`no connector named ${connector} takes a key or an address`);
     if (def.connect === "upstream") return addUpstream(c, def, fields);
-    const { key } = ConnectionKey.parse(fields);
-    const id = saveToolConnection(c.db, c.user, { connector, account: "", sealed: seal(c.session.secret, key) });
-    return [201, { id, connector }];
+    return addSecret(c, def, fields);
   },
   "DELETE /connections/:id": async (c) => {
     removeToolConnection(c.db, c.user, c.id);
@@ -307,6 +305,22 @@ function deviceMachine(c: Ctx, name: string): Reply {
   const token = newDeviceToken();
   const machine = createDeviceMachine(c.db, c.user, name, hashToken(token));
   return [201, { ...machineView(machine), token }];
+}
+
+/** A secret connection: seal the key (or a connector-specific plaintext from directStore), never return it. */
+function addSecret(c: Ctx, def: Definition, fields: Record<string, unknown>): Reply {
+  const hooks = def.hooks(envOf(def, c.env));
+  if (hooks.directStore) {
+    const key = z.string().min(1).parse(fields.key);
+    const made = hooks.directStore({ ...fields, key });
+    const id = saveToolConnection(c.db, c.user, {
+      connector: def.name, account: made.account, sealed: seal(c.session.secret, made.plain), details: made.details,
+    });
+    return [201, { id, connector: def.name, account: made.account, host: made.account || undefined }];
+  }
+  const { key } = ConnectionKey.parse(fields);
+  const id = saveToolConnection(c.db, c.user, { connector: def.name, account: "", sealed: seal(c.session.secret, key) });
+  return [201, { id, connector: def.name }];
 }
 
 /** P15.1 D1, D4, D8: an upstream connection is checked by the guard at add time, sealed as one blob, and returned with its host. */

@@ -90,6 +90,11 @@ export interface Hooks {
   servers?(input: { address: string; placeholder: string; connection: ToolConnection }): ToolServer[];
   /** For `upstream` connects: the account name, the stored upstream and the details to list, from the parsed input (P15.1 D1, D8). */
   store?(input: unknown): { account: string; stored: UserHostStored; details: Record<string, unknown> };
+  /**
+   * For `secret` connects with optional extra fields (for example a self-managed forge base URL): account, plaintext to seal, and details.
+   * Absent: the API seals the key alone with an empty account.
+   */
+  directStore?(input: { key: string } & Record<string, unknown>): { account: string; plain: string; details: Record<string, unknown> };
 }
 
 export const ConnectorDefinition = z.object({

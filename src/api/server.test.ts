@@ -97,7 +97,7 @@ test("a connection's key is sealed on arrival and never returned; a private addr
 test("GitHub is a token connection like Bitbucket; the connector list names the kinds (P15.2 D10)", async (t) => {
   const call = await setup(t);
   const kinds = (await call("GET", "/connectors")).body.map((c: { name: string; connect: string }) => [c.name, c.connect]);
-  assert.deepEqual(kinds, [["firecrawl", "secret"], ["github", "secret"], ["mcp", "upstream"], ["bitbucket", "secret"]]);
+  assert.deepEqual(kinds, [["firecrawl", "secret"], ["github", "secret"], ["gitlab", "secret"], ["mcp", "upstream"], ["bitbucket", "secret"]]);
 });
 
 test("a session needs an InstaBox machine that is running; ending a session with no login changes nothing (P18.2 D8)", async (t) => {

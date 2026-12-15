@@ -7,6 +7,8 @@ import type { Hooks, SandboxFile, ToolConnection, ToolServer } from "../gateway/
 import { open } from "../credentials/vault.ts";
 import { envOf } from "../gateway/config.ts";
 import { registry } from "../gateway/registry.ts";
+import { assembleGitSandbox, type GitBinding } from "../connectors/git/sandbox.ts";
+import { gitProvider, isGitProvider } from "../connectors/git/registry.ts";
 import { quote } from "../sandbox/adapter.ts";
 import type { AgentProvider, HarnessSpec, Launch } from "../agents/agent.ts";
 import { mintPlaceholder, usableToolConnections, type Db } from "../storage/store.ts";
@@ -94,9 +96,17 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
   const path: string[] = [];
   const systemFiles: SandboxFile[] = [];
   const servers: ToolServer[] = [];
+  const gitBindings: GitBinding[] = [];
   for (const tool of planned) {
     const placeholder = mintPlaceholder(db, input.user, input.machine, tool.name, tool.connection.id, tool.scope, input.session);
     const given = { address: tool.address, placeholder, connection: tool.connection, scope: tool.scope, session: input.session, key: tool.key };
+    // Git providers share one helper and one gitconfig; assemble them together so hosts do not overwrite each other.
+    if (isGitProvider(tool.name) && tool.key !== undefined) {
+      const provider = gitProvider(tool.name)!;
+      gitBindings.push({ provider, token: tool.key, details: tool.connection.details });
+      servers.push(...(tool.hooks.servers?.({ address: tool.address, placeholder, connection: tool.connection }) ?? []));
+      continue;
+    }
     Object.assign(env, tool.hooks.sandbox?.(given) ?? {});
     const extra = tool.hooks.sandboxFiles?.(given);
     if (extra) {
@@ -105,6 +115,13 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
     }
     systemFiles.push(...(tool.hooks.systemFiles?.(given) ?? []));
     servers.push(...(tool.hooks.servers?.({ address: tool.address, placeholder, connection: tool.connection }) ?? []));
+  }
+  if (gitBindings.length > 0) {
+    const git = assembleGitSandbox(gitBindings);
+    Object.assign(env, git.env);
+    files.push(...git.files);
+    path.push(...git.path);
+    systemFiles.push(...git.systemFiles);
   }
   const base: HarnessSpec = {
     run: { agent: input.agent, model: { id: input.model } },

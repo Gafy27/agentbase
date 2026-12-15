@@ -6,6 +6,7 @@ import { checkShape } from "./refuse.ts";
 import { matcher } from "./match.ts";
 import firecrawl from "../connectors/firecrawl/definition.ts";
 import github from "../connectors/github/definition.ts";
+import gitlab from "../connectors/gitlab/definition.ts";
 import mcp from "../connectors/mcp/definition.ts";
 import bitbucket from "../connectors/bitbucket/definition.ts";
 
@@ -41,6 +42,6 @@ export function checkDefinition(def: Definition): void {
 }
 
 /** The definitions this build serves, in the order the planner names them. */
-export const registry: Definition[] = [firecrawl, github, mcp, bitbucket];
+export const registry: Definition[] = [firecrawl, github, gitlab, mcp, bitbucket];
 for (const def of registry) checkDefinition(def);
 if (new Set(registry.map((d) => d.name)).size !== registry.length) throw new Error("connector names must be unique");
