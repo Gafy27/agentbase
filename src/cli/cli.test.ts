@@ -42,10 +42,12 @@ test("the command table is init, one command per agent, acp, sessions, machines,
   const home = mkdtempSync(join(tmpdir(), "agentbase-usage-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const usage = cli(home, "--help").stdout;
-  assert.deepEqual(usage.split("\n").slice(1).filter(Boolean).map((l) => l.trim().replace(/^agentbase /, "")), [
-    "init", "acp", "claude", "codex", "grok", "daemon", "sessions", "login claude", "login codex", "login grok", "machines create", "machines list", "machines delete",
-    "provider add", "provider list", "provider remove", "connect", "connect list", "disconnect",
+  const names = usage.split("\n").filter((l) => l.startsWith("  agentbase ")).map((l) => l.trim().replace(/^agentbase /, "").split(/ [<\[-]/)[0]);
+  assert.deepEqual(names, [
+    "init", "provider add", "provider list", "provider remove", "machines create", "machines list", "machines delete",
+    "login claude", "login codex", "login grok", "claude", "codex", "grok", "sessions", "connect", "connect list", "disconnect", "acp", "daemon",
   ]);
+  assert.match(usage, /^providers: .*\bdevice\b/m, "the provider list comes from the registry, plus device");
 });
 
 test("provider add takes no device: a device is a machine, and the key prompt is never reached (docs/device-sandboxes.md)", (t) => {

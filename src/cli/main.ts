@@ -77,7 +77,8 @@ const AgentSessionView = AgentSessionRow.pick({ id: true, agent: true, repo: tru
 const DeviceMade = MachineView.extend({ token: z.string().min(1) });
 
 /**
- * `machines create <name> --provider <e2b|daytona|instabox|freestyle|agent37|boxd|boat|vercel> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`,
+ * `machines create <name> --provider <provider> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`, where the
+ * provider is any name in the sandbox registry (src/sandbox/index.ts),
  * or `machines create <name> --provider device` (docs/device-sandboxes.md): a computer the owner runs the daemon on, whose token is shown once.
  */
 async function machinesCreate(args: string[]): Promise<void> {
@@ -100,7 +101,7 @@ async function machinesCreate(args: string[]): Promise<void> {
 
 async function machinesList(): Promise<void> {
   const rows = await api("GET", "/machines", z.array(MachineView));
-  if (rows.length === 0) console.log("no machines yet: machines create <name> --provider <provider>");
+  if (rows.length === 0) console.log(`no machines yet: machines create <name> --provider <${providerNames()}>`);
   for (const m of rows) console.log(columns([m.name, m.provider, m.state]));
 }
 
@@ -305,30 +306,45 @@ async function daemon(args: string[]): Promise<void> {
   await serveDevice(base, token, stop.signal);
 }
 
-/** One command per agent, named as its binary is: `claude <machine>`, `codex <machine>`, and `login claude`, `login codex`. */
-const commands = new Map<string, Command>([
-  ["init", init],
-  ["acp", acp],
-  ...AGENT_LIST.map((a) => [a.binary, agentCommand(a)] as const),
-  ["daemon", daemon],
-  ["sessions", sessions],
-  ...AGENT_LIST.map((a) => [`login ${a.binary}`, (args: string[]) => login(a, args)] as const),
-  ["machines create", machinesCreate],
-  ["machines list", machinesList],
-  ["machines delete", machinesDelete],
-  ["provider add", providerAdd],
-  ["provider list", providerList],
-  ["provider remove", providerRemove],
-  ["connect", connect],
-  ["connect list", connectList],
-  ["disconnect", disconnect],
+/** A command: what it runs, the arguments it takes, and the one line `--help` shows for it. */
+interface CommandEntry { run: Command; args: string; help: string }
+
+const providerNames = () => [...SandboxProviderName.options, "device"].join("|");
+
+/** Every command, in the order `--help` lists them. One command per agent, named as its binary is: `claude <machine>`, `login claude`. */
+const commands = new Map<string, CommandEntry>([
+  ["init", { run: init, args: "", help: "create the data dir, config.json (token, sealing key) and the database; runs once" }],
+  ["provider add", { run: providerAdd, args: "<provider> [name]", help: "save a sandbox provider key (typed hidden)" }],
+  ["provider list", { run: providerList, args: "", help: "list saved sandbox provider keys" }],
+  ["provider remove", { run: providerRemove, args: "<provider> [name]", help: "remove a sandbox provider key" }],
+  ["machines create", { run: machinesCreate, args: "<name> --provider <provider> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]", help: "create a machine on a sandbox provider, or register a device" }],
+  ["machines list", { run: machinesList, args: "", help: "list machines and their state" }],
+  ["machines delete", { run: machinesDelete, args: "<name>", help: "delete a machine and its sandbox" }],
+  ...AGENT_LIST.map((a) => [`login ${a.binary}`, { run: (args: string[]) => login(a, args), args: a.login.fromApiKey ? "[--api-key]" : "", help: a.login.fromApiKey ? `store your ${a.name} sign-in from this computer, or an API key with --api-key` : `store your ${a.name} sign-in from this computer` }] as const),
+  ...AGENT_LIST.map((a) => [a.binary, { run: agentCommand(a), args: "<machine> [--repo <url>] [--resume <session>] [--verbose]", help: `run ${a.name} on a machine in this terminal` }] as const),
+  ["sessions", { run: sessions, args: "<machine>", help: "list agent sessions on a machine, newest first" }],
+  ["connect", { run: connect, args: "<connector>", help: "connect a connector (github, gitlab, bitbucket, firecrawl, mcp, ...)" }],
+  ["connect list", { run: connectList, args: "", help: "list your connections" }],
+  ["disconnect", { run: disconnect, args: "<connector> [--account A]", help: "remove a connection" }],
+  ["acp", { run: acp, args: "--machine <name> [--client <id>] [--permissions ask|edits|all] [--check]", help: "serve an ACP agent on stdio for editors such as Zed" }],
+  ["daemon", { run: daemon, args: "--token <token> [--server <url>]", help: "run on a computer registered as a device machine" }],
 ]);
 
 const PackageFile = z.object({ version: z.string() });
 /** The package's version, from its own package.json. */
 const version = () => PackageFile.parse(JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))).version;
 
-const usage = () => `usage:\n${[...commands.keys()].map((k) => `  agentbase ${k}`).join("\n")}`;
+const usage = () => {
+  const lines = [...commands].map(([name, c]) => [`agentbase ${name}${c.args ? " " + c.args : ""}`, c.help] as const);
+  return [
+    "usage: agentbase <command> [arguments]",
+    "",
+    ...lines.map(([call, help]) => `  ${call}\n      ${help}`),
+    "",
+    `providers: ${providerNames()}`,
+    "agentbase --version prints the version.",
+  ].join("\n");
+};
 
 /** Two-word commands are matched first (`machines list`), then one-word ones (`run`). */
 export async function run(argv: string[]): Promise<void> {
@@ -338,5 +354,5 @@ export async function run(argv: string[]): Promise<void> {
   const pair = commands.get(`${first} ${second}`);
   const command = pair ?? commands.get(first);
   if (!command) throw new CliError(usage());
-  await command(pair ? rest : second ? [second, ...rest] : []);
+  await command.run(pair ? rest : second ? [second, ...rest] : []);
 }
