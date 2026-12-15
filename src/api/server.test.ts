@@ -44,7 +44,7 @@ test("every call needs the config's token", async (t) => {
   assert.equal((await call("GET", "/nothing-here")).status, 404);
 });
 
-test("a machine is created, listed and deleted by name (P5.1 D1, D7)", async (t) => {
+test("a machine is created, listed and deleted by name", async (t) => {
   const call = await setup(t);
   const made = await call("POST", "/machines", { name: "dev", provider: "e2b" });
   assert.equal(made.status, 201);
@@ -55,7 +55,7 @@ test("a machine is created, listed and deleted by name (P5.1 D1, D7)", async (t)
   assert.deepEqual((await call("GET", "/machines")).body, []);
 });
 
-test("a provider key is checked, sealed and never returned; a refused key is not stored (P8.1 D1, D2, D4)", async (t) => {
+test("a provider key is checked, sealed and never returned; a refused key is not stored", async (t) => {
   const call = await setup(t);
   const refused = await call("POST", "/providers", { provider: "e2b", key: "bad-key" });
   assert.equal(refused.status, 422);
@@ -82,7 +82,7 @@ test("a key with parts is sent as its fields, joined by the service, probed whol
   assert.deepEqual((await call("GET", "/providers")).body, []);
 });
 
-test("a subscription is stored only when it is a Claude Code login, and its token is never echoed (P3.3 D1, D2)", async (t) => {
+test("a subscription is stored only when it is a Claude Code login, and its token is never echoed", async (t) => {
   const call = await setup(t);
   assert.equal((await call("POST", "/subscriptions", { provider: "anthropic", credentials: "not a login" })).status, 400);
   const saved = await call("POST", "/subscriptions", { provider: "anthropic", credentials: CREDENTIALS });
@@ -96,7 +96,7 @@ test("a subscription is stored only when it is a Claude Code login, and its toke
   assert.deepEqual(sizes.body.find((p: { name: string }) => p.name === "e2b").sizes, { pairs: [[2, 4], [4, 8]] });
 });
 
-test("a connection's key is sealed on arrival and never returned; a private address is refused for an upstream connector (P12.1 D9, P15.1 D4)", async (t) => {
+test("a connection's key is sealed on arrival and never returned; a private address is refused for an upstream connector", async (t) => {
   const call = await setup(t);
   const key = await call("POST", "/connections", { connector: "firecrawl", key: "fc-secret-key" });
   assert.equal(key.status, 201);
@@ -108,13 +108,13 @@ test("a connection's key is sealed on arrival and never returned; a private addr
   assert.equal((await call("GET", "/connections")).body.length, 1);
 });
 
-test("GitHub is a token connection like Bitbucket; the connector list names the kinds (P15.2 D10)", async (t) => {
+test("GitHub is a token connection like Bitbucket; the connector list names the kinds", async (t) => {
   const call = await setup(t);
   const kinds = (await call("GET", "/connectors")).body.map((c: { name: string; connect: string }) => [c.name, c.connect]);
   assert.deepEqual(kinds, [["firecrawl", "secret"], ["github", "secret"], ["gitlab", "secret"], ["mcp", "upstream"], ["bitbucket", "secret"]]);
 });
 
-test("a session needs an InstaBox machine that is running; ending a session with no login changes nothing (P18.2 D8)", async (t) => {
+test("a session needs an InstaBox machine that is running; ending a session with no login changes nothing", async (t) => {
   const call = await setup(t);
   await call("POST", "/machines", { name: "dev", provider: "e2b" });
   assert.equal((await call("POST", "/agent-session", { name: "dev" })).status, 409);
@@ -122,7 +122,7 @@ test("a session needs an InstaBox machine that is running; ending a session with
   assert.equal((await call("POST", "/agent-session/end", { name: "dev", session: "9b1e5a36-6f1d-4c1e-8a4f-2d7c1b0e5f10" })).status, 204);
 });
 
-test("a device machine's token is shown once, and only its hash is stored (docs/device-sandboxes.md, step 2)", async (t) => {
+test("a device machine's token is shown once, and only its hash is stored (docs/devices.md, step 2)", async (t) => {
   const { call, db } = await setupWith(t);
   const made = await call("POST", "/machines", { name: "fitlet", provider: "device" });
   assert.equal(made.status, 201);
@@ -140,7 +140,7 @@ test("a device machine's token is shown once, and only its hash is stored (docs/
   assert.equal(stored[0]!.device_token_hash, hashToken(token));
 });
 
-test("a device polls with its own token; a command runs on it and its result comes back (docs/device-sandboxes.md, step 3)", async (t) => {
+test("a device polls with its own token; a command runs on it and its result comes back (docs/devices.md, step 3)", async (t) => {
   const { call, hub } = await setupWith(t, { devicePollSeconds: 1 });
   const fitlet = (await call("POST", "/machines", { name: "fitlet", provider: "device" })).body;
   const other = (await call("POST", "/machines", { name: "other", provider: "device" })).body;
@@ -159,7 +159,7 @@ test("a device polls with its own token; a command runs on it and its result com
   assert.deepEqual(await answer, { exit: 0, stdout: "hi\n" });
 });
 
-test("removing a device machine revokes its token (docs/device-sandboxes.md, step 2)", async (t) => {
+test("removing a device machine revokes its token (docs/devices.md, step 2)", async (t) => {
   const { call } = await setupWith(t, { devicePollSeconds: 1 });
   const fitlet = (await call("POST", "/machines", { name: "fitlet", provider: "device" })).body;
   assert.equal((await call("DELETE", "/machines/fitlet")).status, 204);

@@ -83,7 +83,7 @@ test("a 401 names the token, without the token", async () => {
       const res = await fetch(url + path, { method, headers: { authorization: "Bearer wrong" } });
       return ApiReply.parse({ status: res.status, body: await res.json() });
     });
-    await assert.rejects(api.call("GET", "/machines", Machines), /not authorized: the token in config.json/);
+    await assert.rejects(api.call("GET", "/machines", Machines), /not authorized: the server holds a different token/);
   } finally {
     server.close();
   }

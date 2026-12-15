@@ -1,9 +1,9 @@
-// Codex (P3.2 D1, D3, D4, D6). Instructions go in the global instructions file of the agent's own home (CODEX_HOME), and the MCP servers go in
+// Codex. Instructions go in the global instructions file of the agent's own home (CODEX_HOME), and the MCP servers go in
 // as -c overrides, so there is no config file to render. Session files are kept (no ephemeral flag): resume needs them.
 
 import { quote } from "../../sandbox/shell.ts";
 import { nativeDir } from "../paths.ts";
-import { ModelId, instructionText, type AgentProvider, type HarnessSpec, type Launch } from "../agent.ts";
+import { instructionText, type AgentProvider, type HarnessSpec, type Launch } from "../agent.ts";
 import { AUTH_FILE, fromApiKey, kindOf, localLogin, parseAuth, tokenOf } from "./login.ts";
 
 /**
@@ -22,18 +22,9 @@ const writeInstructions = (dir: string, spec: HarnessSpec) => `mkdir -p ${dir} &
 const DIR = "codex";
 const HOME_DIR = nativeDir(DIR);
 
-/** The proxy's view of OpenAI's API: the one upstream, the base URL Codex reads (with its /v1), and the one header a credential goes in. */
-const PROXY: AgentProvider["proxy"] = {
-  upstream: "https://api.openai.com",
-  paths: ["/v1/responses"],
-  baseUrlEnv: "OPENAI_BASE_URL",
-  baseUrl: (origin) => `${origin}/v1`,
-  keyEnv: "OPENAI_API_KEY",
-  auth: ({ secret }) => ["authorization", `Bearer ${secret}`],
-};
-
 export const codex: AgentProvider = {
   name: "codex",
+  label: "Codex",
   binary: "codex",
   dir: DIR,
   home: { env: "CODEX_HOME", dir: ".codex" },
@@ -58,7 +49,6 @@ export const codex: AgentProvider = {
     kindOf,
   },
   headless: null,
-  proxy: PROXY,
   command(spec: HarnessSpec, launch: Launch) {
     const mcp = spec.mcp_servers.map(mcpOverride);
     if (launch.mode === "interactive") {
@@ -67,21 +57,15 @@ export const codex: AgentProvider = {
       const resume = harnessSession.resume ? " resume --last" : "";
       return `${writeInstructions(configDir, spec)} && CODEX_HOME=${configDir} codex${resume} -m ${quote(spec.run.model.id)} --dangerously-bypass-approvals-and-sandbox ${mcp.join(" ")}`;
     }
-    if (launch.mode === "headless") throw new Error("codex takes its prompt on the command line; the file-based headless run is Claude Code only (P21.3)");
+    if (launch.mode === "headless") throw new Error("codex takes its prompt on the command line; the file-based headless run is Claude Code only");
     const { prompt, resumeId } = launch;
     return [
       `${writeInstructions(HOME_DIR, spec)} &&`,
-      // D3: full access, because the provider sandbox is the isolation Codex asks for.
+      // full access, because the provider sandbox is the isolation Codex asks for.
       `CODEX_HOME=${HOME_DIR} codex exec${resumeId ? " resume" : ""} --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox`,
       `-m ${quote(spec.run.model.id)}`,
       ...mcp,
       `-- ${resumeId ? `${quote(resumeId)} ` : ""}${quote(prompt)}`,
     ].join(" ");
-  },
-  local({ origin, key, model }) {
-    // Codex keeps its conversations under the session's HOME. `resume --last` continues the latest one, and no picker opens.
-    const continuing = `if [ -n "$(ls -A "$HOME/.codex/sessions" 2>/dev/null)" ]; then RESUME="resume --last"; else RESUME=; fi`;
-    const env = `${PROXY.baseUrlEnv}=${PROXY.baseUrl(origin)} ${PROXY.keyEnv}=${key}`;
-    return `${continuing}; ${env} codex $RESUME -m ${ModelId.parse(model)} --dangerously-bypass-approvals-and-sandbox`;
   },
 };

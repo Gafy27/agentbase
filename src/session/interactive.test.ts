@@ -33,7 +33,7 @@ function setup(t: { after: (fn: () => void) => void }) {
   return { db, user, machine, deps, fake };
 }
 
-test("a machine that is not running is created, recorded as running, and attached (P18.2 D8)", async (t) => {
+test("a machine that is not running is created, recorded as running, and attached", async (t) => {
   const { db, user, machine, deps, fake } = setup(t);
   assert.equal(getMachine(db, user, "dev").state, null);
 
@@ -47,7 +47,7 @@ test("a machine that is not running is created, recorded as running, and attache
   assert.ok(started.command.length > 0);
 });
 
-test("a second session on a running machine reuses its sandbox and creates nothing (P18.2 D8)", async (t) => {
+test("a second session on a running machine reuses its sandbox and creates nothing", async (t) => {
   const { db, user, deps, fake } = setup(t);
   await startAgentSession(db, deps, user, "dev");
   fake.calls.length = 0;
@@ -71,7 +71,7 @@ test("two sessions on one machine share the sandbox but get their own session id
   assert.ok(fake.commands.some((c) => c.includes(second.session)), "the second login is placed in its own directory");
 });
 
-test("a session with a repo is resumed by its id: same conversation and working directory, and a repo cannot be named again (P21)", async (t) => {
+test("a session with a repo is resumed by its id: same conversation and working directory, and a repo cannot be named again", async (t) => {
   const { db, user, deps, fake } = setup(t);
   const first = await startAgentSession(db, deps, user, "dev", { repo: "https://example.com/team/app.git" });
   assert.match(first.command, new RegExp(`^tmux new-session -A -s ${first.session} `));
@@ -88,7 +88,7 @@ test("a session with a repo is resumed by its id: same conversation and working 
   await assert.rejects(startAgentSession(db, deps, user, "dev", { resume: "9b1e5a36-6f1d-4c1e-8a4f-2d7c1b0e5f10" }), NotFoundError);
 });
 
-test("a recorded sandbox the provider removed is replaced, and the machine records the new one (P21)", async (t) => {
+test("a recorded sandbox the provider removed is replaced, and the machine records the new one", async (t) => {
   const { db, user, deps, fake } = setup(t);
   const first = await startAgentSession(db, deps, user, "dev");
   assert.equal(first.sandboxId, "sbx-1");
@@ -101,7 +101,7 @@ test("a recorded sandbox the provider removed is replaced, and the machine recor
   assert.equal(getMachine(db, user, "dev").provider_sandbox_id, "sbx-2");
 });
 
-test("a resumed session whose sandbox was removed says its conversation is gone, and starts nothing (P21)", async (t) => {
+test("a resumed session whose sandbox was removed says its conversation is gone, and starts nothing", async (t) => {
   const { db, user, deps, fake } = setup(t);
   const first = await startAgentSession(db, deps, user, "dev");
   fake.gone.add("sbx-1");
@@ -110,7 +110,7 @@ test("a resumed session whose sandbox was removed says its conversation is gone,
   assert.equal(fake.created(), 1, "no sandbox is made for a resume that cannot be restored");
 });
 
-test("a codex session places its OpenAI login in its own config dir and starts codex there (P3.2)", async (t) => {
+test("a codex session places its OpenAI login in its own config dir and starts codex there", async (t) => {
   const { db, user, deps, fake } = setup(t);
   connectSubscription(db, user, "openai", seal(KEY, JSON.stringify({ OPENAI_API_KEY: "sk-test-key" })), new Date(Date.now() + 3_600_000));
 
@@ -122,7 +122,7 @@ test("a codex session places its OpenAI login in its own config dir and starts c
   assert.ok(started.command.includes("gpt-6.1-terra"), "the session runs the model it was started with");
 });
 
-test("a codex session with no OpenAI login is refused before it creates anything (P17.1 D5)", async (t) => {
+test("a codex session with no OpenAI login is refused before it creates anything", async (t) => {
   const { db, user, deps, fake } = setup(t);
   await assert.rejects(startAgentSession(db, deps, user, "dev", { agent: "codex" }), /no codex login: run login codex first/);
   assert.equal(fake.created(), 0);

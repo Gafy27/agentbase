@@ -1,4 +1,4 @@
-// One zod schema per table (P20.1.6). Every row read from SQLite passes through one of these. A row that fails throws; nothing is coerced.
+// One zod schema per table. Every row read from SQLite passes through one of these. A row that fails throws; nothing is coerced.
 
 import { z } from "zod";
 import { ConnectionName, ProviderName, SandboxId, SandboxProviderName } from "../sandbox/record.ts";
@@ -27,8 +27,8 @@ export const MachineState = z.enum(["creating", "running", "paused", "destroyed"
 export const UserRow = z.object({ id: Id, created_at: Timestamp });
 
 /**
- * One agent session on a machine (P21): its id, the agent it runs (src/agents/registry.ts), the repo it works in, the model it runs (or null),
- * its permission policy (P21.4), and when it ended (P21.3) or started.
+ * One agent session on a machine: its id, the agent it runs (src/agents/registry.ts), the repo it works in, the model it runs (or null),
+ * its permission policy, and when it ended or started.
  */
 export const AgentSessionRow = z.object({
   id: Id, machine_id: Id, agent: z.string().min(1), repo: z.string().nullable(), model: z.string().nullable(), policy: PermissionMode,
@@ -37,7 +37,7 @@ export const AgentSessionRow = z.object({
 
 export type AgentSessionRow = z.infer<typeof AgentSessionRow>;
 
-/** One turn of a session (P21.3). `sandbox`, `pid` and `log_path` are set once its process is started. */
+/** One turn of a session. `sandbox`, `pid` and `log_path` are set once its process is started. */
 export const TurnRow = z.object({
   id: Id,
   user_id: Id,
@@ -103,7 +103,7 @@ export type ConnectionRow = z.infer<typeof ConnectionRow>;
 /** A placeholder as the sandbox presents it: `agb_` and 43 URL-safe characters (32 random bytes). */
 export const Placeholder = z.string().regex(/^agb_[A-Za-z0-9_-]{43}$/);
 
-/** What the gateway learns from a placeholder on each request (P19.2 D1). Read on every request, so a destroyed machine stops at once. */
+/** What the gateway learns from a placeholder on each request. Read on every request, so a destroyed machine stops at once. */
 export const Caller = z.object({
   machine_id: Id,
   user_id: Id,
@@ -121,9 +121,9 @@ export type Caller = z.infer<typeof Caller>;
 export const ToolConnectionView = ConnectionRow.pick({ id: true, connector: true, account: true, access: true, broken: true, created_at: true });
 export const ToolConnection = ConnectionRow.pick({ id: true, account: true, sealed: true, details: true, access: true });
 
-/** What `/machines` shows as a machine's state (P21.3 step 2). `running` while its sandbox runs; otherwise `paused`, and the next turn or resume starts it. */
+/** What `/machines` shows as a machine's state. `running` while its sandbox runs; otherwise `paused`, and the next turn or resume starts it. */
 export const MachineStatus = z.enum(["running", "paused"]);
-/** A `sandbox` runs on a provider; a `device` is the user's computer (docs/device-sandboxes.md). */
+/** A `sandbox` runs on a provider; a `device` is the user's computer (docs/devices.md). */
 export const MachineKind = z.enum(["sandbox", "device"]);
 
 /** A machine as the API shows it: the row, with its `state` and `kind` derived from it. */

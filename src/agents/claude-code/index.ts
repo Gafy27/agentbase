@@ -1,9 +1,9 @@
-// Claude Code (P3.2, P18.1, P19.2). Everything the spec says goes in on the command line, so nothing is written to disk and nothing can
-// land in the agent's working directory. The launch is interactive (P18.1): the harness's own terminal UI.
+// Claude Code. Everything the spec says goes in on the command line, so nothing is written to disk and nothing can
+// land in the agent's working directory. The launch is interactive: the harness's own terminal UI.
 
 import { z } from "zod";
 import { quote } from "../../sandbox/shell.ts";
-import { ModelId, type AgentProvider, type HarnessSpec, type HeadlessRun, type Launch } from "../agent.ts";
+import { type AgentProvider, type HarnessSpec, type HeadlessRun, type Launch } from "../agent.ts";
 import { PermissionMode } from "../../agent/approvals.ts";
 import { CREDENTIALS_FILE, kindOf, localLogin, parseCredentials } from "./login.ts";
 import { createNormalizer, toolKindOf } from "./stream.ts";
@@ -33,11 +33,11 @@ const HEADLESS: HeadlessRun = {
   normalizer: createNormalizer,
 };
 
-/** Q11, proposed option A: edits are allowed; whatever else would prompt is denied, since nobody is there to answer. */
+/** edits are allowed; whatever else would prompt is denied, since nobody is there to answer. */
 const BASELINE_MODE = ClaudeMode.enum.acceptEdits;
-/** The output of a headless run: one JSON object per line, as the P21.1 capture recorded it. */
+/** The output of a headless run: one JSON object per line (src/agents/claude-code/stream.ts). */
 const OutputFormat = z.enum(["stream-json"]);
-/** The tools that may read or write the login file. They are denied in every launch, whatever the policy (P21.4). */
+/** The tools that may read or write the login file. They are denied in every launch, whatever the policy. */
 const LoginTool = z.enum(["Read", "Edit", "Write"]);
 const LOGIN_DENY = LoginTool.options.map((tool) => `${tool}(**/${CREDENTIALS_FILE})`);
 
@@ -45,28 +45,9 @@ const LOGIN_DENY = LoginTool.options.map((tool) => `${tool}(**/${CREDENTIALS_FIL
 const toolName = (tool: string) => (tool.startsWith("mcp__") ? tool : tool[0]!.toUpperCase() + tool.slice(1));
 const rules = (list: HarnessSpec["permissions"]["allow"]) => list.map((r) => `${toolName(r.tool)}${r.match ? `(${r.match})` : ""}`);
 
-/**
- * Claude Code's first-run answers (B-145): onboarding, the theme, the folder trust, and the approval of the placeholder key. Claude Code
- * keys the approval on the key's last 20 characters, so the placeholder is approved whole. It goes to `$HOME/.claude.json`.
- */
-const presetScript = (key: string): string => {
-  const trust = "{hasTrustDialogAccepted:true}";
-  return `const fs=require('fs');const h=process.env.HOME;const cwd=process.cwd();const trust=${trust};
-fs.writeFileSync(h+'/.claude.json',JSON.stringify({hasCompletedOnboarding:true,theme:'dark',customApiKeyResponses:{approved:['${key}'],rejected:[]},projects:{[h]:trust,[cwd]:trust}}));`;
-};
-
-/** The proxy's view of Anthropic's API: the one upstream, the base URL Claude Code reads, and the header each kind of credential goes in. */
-const PROXY: AgentProvider["proxy"] = {
-  upstream: "https://api.anthropic.com",
-  paths: ["/v1/messages"],
-  baseUrlEnv: "ANTHROPIC_BASE_URL",
-  baseUrl: (origin) => origin,
-  keyEnv: "ANTHROPIC_API_KEY",
-  auth: ({ kind, secret }) => (kind === "subscription" ? ["authorization", `Bearer ${secret}`] : ["x-api-key", secret]),
-};
-
 export const claudeCode: AgentProvider = {
   name: "claude-code",
+  label: "Claude Code",
   binary: "claude",
   dir: "claude",
   home: { env: "CLAUDE_CONFIG_DIR", dir: ".claude" },
@@ -87,9 +68,8 @@ export const claudeCode: AgentProvider = {
     terms:
       "Anthropic's terms limit Claude subscription tokens to Claude Code and Claude.ai. agentbase spends yours only through the real Claude Code CLI, but your account is the one at risk if Anthropic disagrees. Use an Anthropic API key instead if you need a terms-clean setup.",
   },
-  proxy: PROXY,
   command(spec: HarnessSpec, launch: Launch) {
-    if (launch.mode === "turn") throw new Error("claude-code has no turn launch: its prompts are headless runs (P21.3)");
+    if (launch.mode === "turn") throw new Error("claude-code has no turn launch: its prompts are headless runs");
     const mcpServers = Object.fromEntries(spec.mcp_servers.map(({ name, url, headers }) => [name, { type: "http", url, headers }]));
     const headless = launch.mode === "headless" ? launch : undefined;
     // A headless session allows what its policy allows; any other tool goes to the hook. `all` allows the spec's list (bypass mode).
@@ -100,7 +80,7 @@ export const claudeCode: AgentProvider = {
         hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: headless.approval.command, timeout: headless.approval.timeoutSeconds }] }] },
       }),
     };
-    // P18.1 D4: the flags are the session's own. The login is in launch.configDir, placed there before the command runs (src/agents/login.ts).
+    // the flags are the session's own. The login is in launch.configDir, placed there before the command runs (src/agents/login.ts).
     const mode = headless ? CLAUDE_MODE[headless.policy] : BASELINE_MODE;
     const flags = [
       `--model ${quote(spec.run.model.id)} --permission-mode ${mode}`,
@@ -111,13 +91,5 @@ export const claudeCode: AgentProvider = {
     const conversation = resume ? `--resume ${quote(id)}` : `--session-id ${quote(id)}`;
     if (launch.mode === "interactive") return [`CLAUDE_CONFIG_DIR=${launch.configDir} claude`, ...flags, conversation].join(" ");
     return [`CLAUDE_CONFIG_DIR=${launch.configDir} claude -p --output-format ${OutputFormat.enum["stream-json"]} --verbose`, ...flags, conversation, `< ${launch.promptFile}`].join(" ");
-  },
-  local({ origin, key, model }) {
-    // A local run continues the conversation when the HOME already holds one (a project file under $HOME/.claude/projects).
-    const preset = `node -e "$(echo ${Buffer.from(presetScript(key)).toString("base64")} | base64 -d)"`;
-    const continuing = `if [ -n "$(ls -A "$HOME/.claude/projects" 2>/dev/null)" ]; then CONTINUE=--continue; else CONTINUE=; fi`;
-    const env = `${PROXY.baseUrlEnv}=${PROXY.baseUrl(origin)} ${PROXY.keyEnv}=${key}`;
-    const launch = `${env} claude $CONTINUE --model ${ModelId.parse(model)}`;
-    return `${preset}; ${continuing}; ${launch}`;
   },
 };

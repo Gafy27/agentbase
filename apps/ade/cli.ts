@@ -11,10 +11,9 @@ import { z } from "zod";
 import { Config } from "../../src/config.ts";
 import { driverFor } from "../../src/sandbox/index.ts";
 import { loadRecipe } from "../../src/sandbox/provision.ts";
-import { takeLockWait } from "../../src/local/lock.ts";
-import { configDir } from "../../src/local/run.ts";
+import { takeLockWait } from "./lock.ts";
 import { ADES, adeNamed } from "./ades.ts";
-import { listMachines, machineNamed, providerKeyOf, type MachineRef } from "./state.ts";
+import { adeDir, listMachines, machineNamed, providerKeyOf, type MachineRef } from "./state.ts";
 import { installAde, pauseSandbox, startSandbox } from "./ops.ts";
 import { openTerminal } from "./terminal.ts";
 
@@ -44,7 +43,7 @@ async function run(argv: string[]): Promise<void> {
     case "down": {
       if (!name) throw new Error(USAGE);
       const machine = machineNamed(name);
-      const release = await takeLockWait(configDir(), name);
+      const release = await takeLockWait(adeDir(), name);
       try {
         await pauseSandbox(driverOf(machine).driver, machine.sandboxId);
         console.log(`${name} is paused`);
@@ -58,7 +57,7 @@ async function run(argv: string[]): Promise<void> {
       const ade = adeNamed(values.ade);
       const machine = machineNamed(name);
       const { driver, ttl } = driverOf(machine);
-      const release = await takeLockWait(configDir(), name);
+      const release = await takeLockWait(adeDir(), name);
       try {
         await startSandbox(driver, machine.sandboxId);
         await installAde(driver, machine.sandboxId, ade);

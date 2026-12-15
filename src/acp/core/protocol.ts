@@ -1,4 +1,4 @@
-// The ACP wire shapes the adapter reads and writes (ACP v1, pinned in P21.1). Each enum is the one place its values are written; code
+// The ACP wire shapes the adapter reads and writes (ACP v1). Each enum is the one place its values are written; code
 // reads them as `Enum.enum.name`, never as a typed string. Error codes come from config.ts.
 
 import { isAbsolute } from "node:path";
@@ -28,7 +28,7 @@ export { StopReason } from "../../agent/events.ts";
 export const ContentType = z.enum(["text", "resource_link", "resource"]);
 export const SessionUpdate = z.enum(["agent_message_chunk"]);
 
-/** The two options a permission request offers (P21.4). Each id is also the option's kind. */
+/** The two options a permission request offers. Each id is also the option's kind. */
 export const OptionId = z.enum(["allow_once", "reject_once"]);
 const Outcome = z.enum(["selected", "cancelled"]);
 /** The client's answer to a permission request: one of the offered options, or cancelled. Anything else is not an answer and is a deny. */

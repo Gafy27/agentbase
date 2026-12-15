@@ -1,4 +1,4 @@
-// `agentbase acp --check` (P21.5 step 5): how a call that did not answer is shown. Each one is the same text the adapter shows on a thread.
+// `agentbase acp --check`: how a call that did not answer is shown. Each one is the same text the adapter shows on a thread.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";

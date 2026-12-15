@@ -1,4 +1,4 @@
-// Freestyle: resizes a running VM to any size up to the Pro plan's per-VM maximum (32 vCPU, 64 GiB). Not pairable: no local runner.
+// Freestyle: resizes a running VM to any size up to the Pro plan's per-VM maximum (32 vCPU, 64 GiB).
 
 import { Freestyle } from "freestyle";
 import type { SandboxProvider } from "../sandbox.ts";

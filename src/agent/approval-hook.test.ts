@@ -1,4 +1,4 @@
-// The approval hook, run for real (P21.4): the shell script under sh with jq, as the sandbox runs it, with the mailbox in a temporary folder.
+// The approval hook, run for real: the shell script under sh with jq, as the sandbox runs it, with the mailbox in a temporary folder.
 // The answer is written as the server writes it (a temporary name, renamed into place), and once by hand, as the agent could write it: the
 // hook accepts both, because the sandbox is the boundary and not the hook. The server's side is in turns.test.ts and the adapter in adapter.test.ts.
 

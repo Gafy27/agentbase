@@ -1,4 +1,4 @@
-// Claude Code's login (P3.3, P19.4): the shape of its credentials file, and the login on a laptop as Claude Code keeps it. The file holds the
+// Claude Code's login: the shape of its credentials file, and the login on a laptop as Claude Code keeps it. The file holds the
 // refresh token too, which is what lets a sandbox keep the login current.
 
 import { spawnSync } from "node:child_process";
@@ -41,5 +41,5 @@ export function localLogin(): string {
   }
   const file = join(homedir(), ".claude", CREDENTIALS_FILE);
   if (existsSync(file)) return readFileSync(file, "utf8");
-  throw new Error("no Claude Code login on this computer: run claude and sign in, then run login claude-code again");
+  throw new Error("no Claude Code login on this computer: run claude and sign in, then run agentbase login claude again");
 }

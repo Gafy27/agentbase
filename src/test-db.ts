@@ -1,4 +1,4 @@
-// The one test helper for storage (phase-20 P20.5.1). A fresh SQLite file in a temporary directory, migrated, with its one user.
+// The one test helper for storage. A fresh SQLite file in a temporary directory, migrated, with its one user.
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

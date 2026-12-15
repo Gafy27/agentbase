@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Config } from "../config.ts";
 import { shellAdapter, type Driver } from "./adapter.ts";
-import { ensureImage, ImageBuildError, loadRecipe, parseRecipe, runSteps, Tool, type BuildLock, type BuildState, type ImageBuilder } from "./provision.ts";
+import { dockerfileText, ensureImage, ImageBuildError, loadRecipe, parseRecipe, renderDockerfile, runSteps, Tool, type BuildLock, type BuildState, type ImageBuilder } from "./provision.ts";
 
 const recipe = parseRecipe("FROM x\nRUN apt-get update\nRUN npm i -g y\n");
 
@@ -220,4 +220,22 @@ test("a sized build another worker holds is waited for under the sized name, the
   assert.deepEqual(states, ["waiting"]);
   assert.equal(calls.some((c) => c.startsWith("build")), false);
   assert.ok(l.calls.length > 0 && l.calls.every((c) => c.startsWith(`claim ${target.name} `)));
+});
+
+test("image.args replace the Dockerfile's ARG defaults, and a changed value names a new image", () => {
+  const text = ["FROM x", "ARG TOOL_VERSION=1.0.0", "ARG OTHER=a", "RUN install tool@${TOOL_VERSION} ${OTHER}", ""].join("\n");
+  const rendered = renderDockerfile(text, { TOOL_VERSION: "2.0.0" });
+  assert.ok(rendered.includes("ARG TOOL_VERSION=2.0.0"));
+  assert.ok(rendered.includes("ARG OTHER=a"));
+  assert.deepEqual(parseRecipe(rendered).steps, ["install tool@2.0.0 a"]);
+  assert.notEqual(parseRecipe(rendered).image, parseRecipe(text).image);
+  assert.throws(() => renderDockerfile(text, { TOOL_VERSOIN: "2.0.0" }), /does not declare/);
+});
+
+test("the shipped Dockerfile's versions can be overridden from config.json", () => {
+  const base = loadRecipe({});
+  const bumped = loadRecipe({ CODEX_VERSION: "9.9.9" });
+  assert.ok(bumped.steps.join("\n").includes("@openai/codex@9.9.9"));
+  assert.notEqual(bumped.image, base.image);
+  assert.ok(dockerfileText({ GH_VERSION: "3.0.0" }).includes("ARG GH_VERSION=3.0.0"));
 });

@@ -1,4 +1,4 @@
-// P15.2 D12.4: a test-only connector, registered beside the real ones, is served end to end by the unchanged core. It needs a folder of
+// A test-only connector, registered beside the real ones, is served end to end by the unchanged core. It needs a folder of
 // its own and one line in the registry's list, and nothing here changes the core.
 
 import { test } from "node:test";
@@ -27,8 +27,8 @@ const example = defineConnector({
   refusal: { body: { error: "{message}" }, types: {} },
   messages: { missing: "the example connection is missing or broken", unreachable: "example could not be reached" },
   env: {
-    EXAMPLE_URL: { schema: z.url().optional(), roles: ["proxy"] },
-    EXAMPLE_UPSTREAM: { schema: z.url(), roles: ["proxy"] },
+    EXAMPLE_URL: { schema: z.url().optional() },
+    EXAMPLE_UPSTREAM: { schema: z.url() },
   },
   connect: "secret",
   hooks: () => ({}),
@@ -54,7 +54,7 @@ async function setup() {
   return { db, url, placeholder, seen, close, user, machine };
 }
 
-test("a test-only connector is served end to end: the placeholder is swapped for the sealed key (D12.4)", async () => {
+test("a test-only connector is served end to end: the placeholder is swapped for the sealed key", async () => {
   const t = await setup();
   const res = await request(t.url, HOST, "POST", "/v1/echo/hello", { authorization: `Bearer ${t.placeholder}` }, "{}");
   assert.equal(res.status, 200);
@@ -62,7 +62,7 @@ test("a test-only connector is served end to end: the placeholder is swapped for
   t.close();
 });
 
-test("the test-only connector refuses what its routes do not name, in its own shape (D6, L2)", async () => {
+test("the test-only connector refuses what its routes do not name, in its own shape", async () => {
   const t = await setup();
   const res = await request(t.url, HOST, "GET", "/v1/echo/hello", { authorization: `Bearer ${t.placeholder}` });
   assert.equal(res.status, 404);
@@ -71,7 +71,7 @@ test("the test-only connector refuses what its routes do not name, in its own sh
   t.close();
 });
 
-// P15.2 D11 (Step 0 of P15.1): one host shared by connections, the connection named in the path, which must be the placeholder's own.
+// One host shared by connections, the connection named in the path, which must be the placeholder's own.
 const shared = defineConnector({
   name: "shared",
   host: "SHARED_URL",
@@ -82,15 +82,15 @@ const shared = defineConnector({
   refusal: { body: { error: "{message}" }, types: {} },
   messages: { missing: "the shared connection is missing or broken", unreachable: "shared could not be reached" },
   env: {
-    SHARED_URL: { schema: z.url().optional(), roles: ["proxy"] },
-    SHARED_UPSTREAM: { schema: z.url(), roles: ["proxy"] },
+    SHARED_URL: { schema: z.url().optional() },
+    SHARED_UPSTREAM: { schema: z.url() },
   },
   connect: "secret",
   hooks: () => ({}),
 });
 const SHARED_HOST = "agentbase-shared.test";
 
-test("host-and-connection: the path names the connection, and only the placeholder's own connection is served (P15.2 D11, L2)", async () => {
+test("host-and-connection: the path names the connection, and only the placeholder's own connection is served", async () => {
   const t = await setup();
   const seenShared: string[] = [];
   const upstream = http.createServer((req, res) => {

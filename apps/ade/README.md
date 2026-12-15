@@ -22,7 +22,7 @@ Create the machine in agentbase first. This module opens and pauses existing san
 ## Tests
 
 ```
-node --test apps/ade/*.test.ts
+node --test "apps/ade/*.test.ts"
 npx tsc -p apps/ade/tsconfig.json
 ```
 
@@ -34,4 +34,4 @@ The tests use a fake driver, so they don't touch real sandboxes.
 - Herdr's installer runs without the SHA-256 check that instaADE does.
 - The SSH key is written to a 0700 run dir for the length of the session, then removed.
 - Only the E2B pty path has been run live. The SSH path has not.
-- The local pairing store (`~/.config/agentbase/store.json`) still has an invalid `unknown` entry. The module doesn't read it, but other `agentbase` commands that read it will fail until it's removed.
+

@@ -1,4 +1,4 @@
-// InstaBox (P3.1 D5). Pause is called suspend and keeps memory and processes.
+// InstaBox. Pause is called suspend and keeps memory and processes.
 // The public API fixes the size (4 vCPU, 8 GiB) and refuses others, so the spec's size is not sent.
 // Auto-suspend is left at InstaBox's default. The free plan cannot change it (403 spec_not_allowed when sent), and it
 // pauses a sandbox after 30 idle minutes. A harness waiting on a model API can look idle to it; a paid plan can turn it
@@ -14,7 +14,7 @@ import { runSteps } from "../provision.ts";
 /** The states a listing reports. A sandbox between states (starting, suspending, ...) reports none: the next sync reads it again. */
 const STATES: Partial<Record<MachineState, ListedState>> = { running: "running", suspended: "paused", stopped: "paused" };
 
-/** P8.1 D5: every call takes the key the worker opened for it; nothing is read from the environment. */
+/** every call takes the key the server opened for it; nothing is read from the environment. */
 export function instaboxDriver(cfg: Config, apiKey: string, base: string): Driver {
   const attach = (id: string, resume: boolean) => Sandbox.connect(id, { apiKey, resume });
   const buildMs = cfg.timeouts.imageBuildMinutes * 60_000;

@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { Config, ServiceAde } from "../config.ts";
+import type { Config, ServiceAde, ServiceAdeSettings } from "../config.ts";
 import type { PortAddress } from "../sandbox/port.ts";
 import type { Supervisor } from "../sandbox/sandbox.ts";
 import { quote } from "../sandbox/shell.ts";
@@ -47,8 +47,13 @@ export const PUBLIC_URL_ENV = "AGENTBASE_PUBLIC_URL_FILE";
 export interface ServiceAdeDef {
   /** The config key (`ades.<name>`). Lowercase letters, digits and dashes. It names the unit, the probe and the data directory. */
   readonly name: string;
-  /** This ADE's block of the config (src/config.ts `ades`). */
-  settings(cfg: Config): ServiceAde;
+  /** This ADE's block of the config (src/config.ts `ades`). The unit and probe directory are chosen by serviceSettings. */
+  settings(cfg: Config): ServiceAdeSettings;
+  /**
+   * Names an older build installed this ADE under, which the root step moves away from: a systemd unit of another name is stopped and
+   * removed before the current one starts, and the probe is removed from another directory. Absent when there were none.
+   */
+  readonly legacy?: { readonly units: readonly string[]; readonly probeDirs: readonly string[] };
   /** The name a window shows. */
   readonly label: string;
   /** Where the ADE keeps the list of machines it pairs with, in its own words, for the note a delete shows: "Settings → Environments". */
@@ -89,6 +94,24 @@ export interface ServiceAdeDef {
   /** The desktop app's version on this computer, or null when it is not installed. */
   desktopVersion(cfg: Config): Promise<Version | null>;
 }
+
+/** Where an idle probe goes on a provider with no activity directory of its own. agentbase's own path on the sandbox. */
+export const AGENTBASE_PROBE_DIR = "/usr/local/lib/agentbase/activity.d";
+
+/**
+ * One ADE's settings for one provider: config.json's block, with the unit (default agentbase-<name>) and the probe directory (config, else
+ * the provider's own activity directory, else AGENTBASE_PROBE_DIR) chosen.
+ */
+export function serviceSettings(def: ServiceAdeDef, cfg: Config, provider: { activityProbeDir?(cfg: Config): string }): ServiceAde {
+  const own = def.settings(cfg);
+  return { ...own, unit: own.unit ?? `agentbase-${def.name}`, probeDir: own.probeDir ?? provider.activityProbeDir?.(cfg) ?? AGENTBASE_PROBE_DIR };
+}
+
+/** The units and probe directories an older build used that differ from the current ones. */
+const legacyOf = (def: ServiceAdeDef, svc: ServiceAde) => ({
+  units: (def.legacy?.units ?? []).filter((u) => u !== svc.unit),
+  probeDirs: (def.legacy?.probeDirs ?? []).filter((d) => d !== svc.probeDir),
+});
 
 /** The semver comparison: negative, zero or positive as `a` is older, equal or newer than `b`. A release is newer than its pre-releases. */
 export function compareVersions(a: Version, b: Version): number {
@@ -250,7 +273,7 @@ export const REVIVE_LOOPS_SCRIPT = [
 /** The shell test that is true while the service runs. */
 const running = (def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor): string =>
   supervisor === "systemd"
-    ? `systemctl is-active -q ${svc.unit}`
+    ? [svc.unit, ...legacyOf(def, svc).units].map((unit) => `systemctl is-active -q ${unit}`).join(" || ")
     : `pid=$(cat "$dir/pid" 2>/dev/null || true); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null`;
 
 /** What the stage step prints, on its own line, when it staged a change: the staging directory, then 0 or 1 for relink, changed, running, first. */
@@ -361,14 +384,18 @@ export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Versio
  */
 export function rootScript(def: ServiceAdeDef, svc: ServiceAde, version: Version | null, supervisor: Supervisor, staged: Staged): string {
   const dir = quote(staged.dir);
+  const legacy = legacyOf(def, svc);
   const lines = [
     "set -eu",
+    ...legacy.probeDirs.map((d) => `rm -f ${d}/${def.name}`),
     `install -d -m 0755 ${svc.probeDir}`,
     `install -m 0755 ${dir}/${def.name}-probe ${svc.probeDir}/${def.name}`,
     ...(version && staged.relink ? [`ln -sfn "${svc.prefix}/${version}/${def.binary}" ${svc.bin}`] : []),
   ];
   if (supervisor === "systemd") {
     lines.push(
+      // A unit an older build installed under another name holds the port: it stops and goes before the current one starts.
+      ...legacy.units.map((u) => `if [ -e /etc/systemd/system/${u}.service ]; then systemctl disable --now -q ${u} 2>/dev/null || true; rm -f /etc/systemd/system/${u}.service; fi`),
       `install -m 0644 ${dir}/${def.name}.service /etc/systemd/system/${svc.unit}.service`,
       "systemctl daemon-reload",
       `systemctl enable -q ${svc.unit}`,

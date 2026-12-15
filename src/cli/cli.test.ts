@@ -13,7 +13,7 @@ function cli(home: string, ...args: string[]) {
   return spawnSync(process.execPath, [BIN, ...args], { env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8" });
 }
 
-test("init writes config.json at 0600 with a token and a sealing key, creates the database, and refuses to run twice (P20.1.4, P20.2)", (t) => {
+test("init writes config.json at 0600 with a token and a sealing key, creates the database, and refuses to run twice", (t) => {
   const home = mkdtempSync(join(tmpdir(), "agentbase-init-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const first = cli(home, "init");
@@ -30,7 +30,7 @@ test("init writes config.json at 0600 with a token and a sealing key, creates th
   assert.match(second.stderr, /already exists/);
 });
 
-test("the commands that talk to the service need init first, and say so (P20.2)", (t) => {
+test("the commands that talk to the service need init first, and say so", (t) => {
   const home = mkdtempSync(join(tmpdir(), "agentbase-noinit-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const res = cli(home, "machines", "list");
@@ -38,17 +38,19 @@ test("the commands that talk to the service need init first, and say so (P20.2)"
   assert.match(res.stderr, /run agentbase init/);
 });
 
-test("the command table is init, one command per agent, acp, sessions, machines, provider, connect and login per agent; the rest is gone (P20.3.1, P21.2)", (t) => {
+test("the command table is init, one command per agent, acp, sessions, machines, provider, connect and login per agent; the rest is gone", (t) => {
   const home = mkdtempSync(join(tmpdir(), "agentbase-usage-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const usage = cli(home, "--help").stdout;
-  assert.deepEqual(usage.split("\n").slice(1).filter(Boolean).map((l) => l.trim().replace(/^agentbase /, "")), [
-    "init", "acp", "claude", "codex", "grok", "daemon", "sessions", "login claude", "login codex", "login grok", "machines create", "machines list", "machines delete",
-    "provider add", "provider list", "provider remove", "connect", "connect list", "disconnect",
+  const names = usage.split("\n").filter((l) => l.startsWith("  agentbase ")).map((l) => l.trim().replace(/^agentbase /, "").split(/ [<\[-]/)[0]);
+  assert.deepEqual(names, [
+    "init", "serve", "provider add", "provider list", "provider remove", "machines create", "machines list", "machines delete",
+    "login claude", "login codex", "login grok", "claude", "codex", "grok", "sessions", "connect", "connect list", "disconnect", "acp", "daemon",
   ]);
+  assert.match(usage, /^providers: .*\bdevice\b/m, "the provider list comes from the registry, plus device");
 });
 
-test("provider add takes no device: a device is a machine, and the key prompt is never reached (docs/device-sandboxes.md)", (t) => {
+test("provider add takes no device: a device is a machine, and the key prompt is never reached (docs/devices.md)", (t) => {
   const home = mkdtempSync(join(tmpdir(), "agentbase-device-provider-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const res = cli(home, "provider", "add", "device", "fitlet");

@@ -59,7 +59,7 @@ interface FakeState {
   streams: number[];
 }
 
-/** The id of the tool call the fake's "approve" and "timeout" prompts hold (P21.4). */
+/** The id of the tool call the fake's "approve" and "timeout" prompts hold. */
 const REQUEST = "0123456789abcdef";
 /** Short reconnect waits, so the tests run fast; the defaults are in config.ts (timeouts.streamReconnect*). */
 const RECONNECT = { firstMs: 1, maxMs: 4, growth: 2, attempts: 3 };
@@ -122,7 +122,7 @@ async function fakeServer(): Promise<{ state: FakeState; url: string; close: () 
         emit({ kind: "approval_request", request: REQUEST, tool: "Bash", tool_kind: "execute", input: { command: "ls" } });
         held = new Promise<void>((done) => (release = done));
       } else if (text === "gone") {
-        // The server stored an error whose code names a cause: the client gets that cause's one text (P21.5).
+        // The server stored an error whose code names a cause: the client gets that cause's one text.
         emit({ kind: "error", code: "sandbox_gone", message: "the sandbox of laptop is gone; start a new session" });
       } else if (text === "restart") {
         // The server restarts mid-turn: the first stream is dropped after its first event, and the turn ends on the next one.
@@ -598,7 +598,7 @@ test("session/cancel ends the turn as cancelled, not as an error", async (t) => 
   assert.deepEqual(fake.state.cancels, ["s1"]);
 });
 
-// --- Approvals (P21.4): the client decides; only allow_once lets the tool call run, anything else is a deny ---
+// --- Approvals: the client decides; only allow_once lets the tool call run, anything else is a deny ---
 
 /** A session with one prompt that holds a tool call for the client. Returns the permission request the client receives. */
 async function awaitingApproval(t: TestContext, prompt: string) {

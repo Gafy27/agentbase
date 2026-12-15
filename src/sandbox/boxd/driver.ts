@@ -14,7 +14,7 @@ import { waitFor } from "../wait.ts";
 const STATES: Partial<Record<MachineStatus, ListedState>> = { running: "running", suspended: "paused", hibernated: "paused", stopped: "paused" };
 
 /**
- * One client per key, endpoint and region. A client holds a gRPC connection, and a driver is built for every call (P8.1 D5), so a client made
+ * One client per key, endpoint and region. A client holds a gRPC connection, and a driver is built for every call, so a client made
  * per driver would open a connection per call. Its per-request deadline is the longest call a driver makes, a build step; every other call
  * is held to the provider-call deadline by shellAdapter.
  */
@@ -29,7 +29,7 @@ const clientFor = (cfg: Config, apiKey: string) => {
   return client;
 };
 
-/** P8.1 D5: every call takes the key the worker opened for it; nothing is read from the environment. */
+/** every call takes the key the server opened for it; nothing is read from the environment. */
 export function boxdDriver(cfg: Config, apiKey: string, base: string): Driver {
   const boxd = clientFor(cfg, apiKey);
   const callMs = cfg.timeouts.providerCallSeconds * 1000;

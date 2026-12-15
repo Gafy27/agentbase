@@ -23,7 +23,7 @@ const Problem = z.object({
 });
 
 function describe(status: number, body: unknown): string {
-  if (status === 401) return "not authorized: the token in config.json is not the one the service holds; run agentbase init again";
+  if (status === 401) return "not authorized: the server holds a different token than this config.json; check that both use the same AGENTBASE_HOME, then restart agentbase serve";
   const problem = Problem.safeParse(body);
   if (!problem.success) return `request failed (HTTP ${status})`;
   return [problem.data.error, ...problem.data.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`)].join("\n");

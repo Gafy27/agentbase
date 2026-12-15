@@ -1,5 +1,5 @@
 // The Vercel key: an access token and the team and project its sandboxes belong to. Vercel's API needs all three on every call, so the
-// connection stores them together (composeKey, src/sandbox/sandbox.ts) and nothing is read from the environment (P8.1 D5).
+// connection stores them together (composeKey, src/sandbox/sandbox.ts) and nothing is read from the environment.
 
 import { z } from "zod";
 import type { KeyField } from "../sandbox.ts";

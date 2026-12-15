@@ -3,13 +3,14 @@
 
 import { useState } from "react";
 import { api } from "../api/index.ts";
-import { AGENTS, CLI_COMMAND, type AgentEntry } from "../constants.ts";
+import { CLI_COMMAND } from "../constants.ts";
 import { useLoad } from "../hooks.ts";
-import { Subscriptions } from "../schemas.ts";
+import { Agents, Subscriptions, type AgentEntry } from "../schemas.ts";
 import { Button, Logo, Notice, Status } from "../components/ui.tsx";
 import { Terminal } from "../components/Terminal.tsx";
 
 export function AgentsView() {
+  const agents = useLoad(() => api.call("GET", "/agents", Agents), []);
   const subs = useLoad(() => api.call("GET", "/subscriptions", Subscriptions), []);
   const [signing, setSigning] = useState<AgentEntry | null>(null);
   const [finished, setFinished] = useState(false);
@@ -22,9 +23,10 @@ export function AgentsView() {
 
   return (
     <>
+      {agents.error && <Notice tone="error">{agents.error}</Notice>}
       {subs.error && <Notice tone="error">{subs.error}</Notice>}
       <ul className="list">
-        {AGENTS.map((a) => {
+        {(agents.data ?? []).map((a) => {
           const signedIn = subs.data?.some((s) => s.provider === a.provider);
           return (
             <li key={a.name} className="item static">

@@ -1,4 +1,4 @@
-// The sandbox adapter (P3.1 D2). A provider SDK supplies six calls (a Driver); everything else a turn needs (start a
+// The sandbox adapter. A provider SDK supplies six calls (a Driver); everything else a turn needs (start a
 // detached process, read its log from a byte offset, check it, kill it) is plain shell run through the driver's `exec`.
 // So a provider needs no process or file API of its own, and adding one means writing one Driver.
 
@@ -17,7 +17,7 @@ import type { PortAddress } from "./port.ts";
 /** Providers size memory in MiB or GiB; a record names GiB. */
 export const MIB_PER_GIB = 1024;
 
-/** L1: the provider tag that carries the machine row id. */
+/** the provider tag that carries the machine row id. */
 export const TAG = "agentbase_machine";
 /** A machine row id is a uuid, so a tag that is not one belongs to no machine (a listing ignores it). */
 const MachineId = z.uuid();
@@ -69,7 +69,7 @@ export const asRoot = (command: string): string =>
 export const rootExec = (driver: Pick<Driver, "exec" | "execAsRoot">) =>
   driver.execAsRoot ? (id: string, command: string) => driver.execAsRoot!(id, command) : (id: string, command: string) => driver.exec(id, asRoot(command));
 
-/** The snapshot or template a sandbox starts from: the spec's own image, else the base image named by the recipe (P6.1 D3). */
+/** The snapshot or template a sandbox starts from: the spec's own image, else the base image named by the recipe. */
 export const imageName = (spec: Pick<SandboxRecord, "image">, base: string) => spec.image ?? base;
 
 /**

@@ -51,7 +51,7 @@ test("a row that fails its schema throws on read and is not coerced", (t) => {
   assert.throws(() => listMachines(db, db.user));
 });
 
-// P20.5.4: with one user, this is the guard against a query that forgot its user_id filter. Each table gets a row for the user
+// with one user, this is the guard against a query that forgot its user_id filter. Each table gets a row for the user
 // and a row for a second user; the user's read must return only the user's row.
 const scoped: { table: string; write: (db: TempDb, user: string, name: string) => void; names: (db: TempDb, user: string) => string[] }[] = [
   {

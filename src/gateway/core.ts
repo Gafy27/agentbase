@@ -1,4 +1,4 @@
-// The gateway core (P15.2 D1, D4, D5, D6, L1-L5). One pipeline for every connector: the request's host picks a definition, the
+// The gateway core. One pipeline for every connector: the request's host picks a definition, the
 // placeholder is checked against it, a route is matched and its check runs, the credential is resolved, and the request is relayed.
 // The core names no connector; everything a connector is comes from its definition.
 
@@ -15,11 +15,11 @@ import { defaultOpener, readBody, relay, Slots, type Opener, type Pin, type Refu
 import { guard, systemResolver, type Resolver } from "./ssrf.ts";
 import { registry } from "./registry.ts";
 
-/** The tuning knobs of the gateway as a whole (P12.1 D9, D7). Each process that serves connectors parses them. */
+/** The tuning knobs of the gateway as a whole. Each process that serves connectors parses them. */
 export const GatewayTuning = z.object({
-  /** D9: requests in flight per credential. The owner sets and measures it (B-79). */
+  /** requests in flight per credential. The owner sets and measures it. */
   AGENTBASE_PROXY_MAX_IN_FLIGHT: z.coerce.number().int().positive().default(8),
-  /** D7: the longest one request may run. */
+  /** the longest one request may run. */
   AGENTBASE_PROXY_REQUEST_MS: z.coerce.number().int().positive().default(600_000),
   AGENTBASE_PROXY_RETRY_AFTER_S: z.coerce.number().int().positive().default(1),
 });
@@ -31,15 +31,15 @@ const GatewayKeys = GatewayTuning.extend({ sealKey: z.custom<Buffer>((v) => Buff
 /** What the core holds for one served definition: its hooks, its routes and its refusal shape, all built once. */
 interface Served { def: Definition; hooks: Hooks; env: Env; compiled: Compiled; shape: Shape; upstreams: Record<string, string> }
 
-/** The request's headers without the placeholder, any address the client named itself (L1), or a header the gateway is about to set (P15.1 D5). */
+/** The request's headers without the placeholder, any address the client named itself, or a header the gateway is about to set. */
 const forwarded = (req: http.IncomingMessage, def: Definition, owned: string[]): http.OutgoingHttpHeaders =>
   Object.fromEntries(Object.entries(req.headers).filter(([name]) => name !== "host" && !def.presentedIn.includes(name) && !owned.includes(name)));
 
-/** The response headers a connector never relays (P15.1 D5): the names in the definition, removed from the upstream's answer. */
+/** The response headers a connector never relays: the names in the definition, removed from the upstream's answer. */
 const withoutHeaders = (headers: http.OutgoingHttpHeaders, names: string[]): http.OutgoingHttpHeaders =>
   Object.fromEntries(Object.entries(headers).filter(([name]) => !names.includes(name)));
 
-/** P15.1 D5: an upstream redirect is a failure and is never followed; an auth refusal breaks the connection, so later turns skip it. */
+/** an upstream redirect is a failure and is never followed; an auth refusal breaks the connection, so later turns skip it. */
 const judge = (def: Definition, status: number): Refusal | null => {
   if (status >= 300 && status < 400) return { status: 502, message: def.messages.unreachable };
   if (status === 401 || status === 403) {
@@ -49,7 +49,7 @@ const judge = (def: Definition, status: number): Refusal | null => {
   return null;
 };
 
-/** The upstream a user-host connection's sealed blob names, or null when the blob is not one (P15.1 D1). */
+/** The upstream a user-host connection's sealed blob names, or null when the blob is not one. */
 const storedOf = (plain: string): UserHostStored | null => {
   try {
     const parsed = UserHostStored.safeParse(JSON.parse(plain));
@@ -59,13 +59,13 @@ const storedOf = (plain: string): UserHostStored | null => {
   }
 };
 
-/** What the core reaches outside itself: the resolver for addresses and the opener for requests. Tests inject them (P15.1 D4). */
+/** What the core reaches outside itself: the resolver for addresses and the opener for requests. Tests inject them. */
 export interface Seams { resolve?: Resolver; opener?: Opener }
 
 /** A credential for one request: its token and slot, how it is presented, and, for a user-host connection, the upstream it names. */
 interface Cred { token: string; slot: string; auth: Auth; target?: URL }
 
-/** A raw request path with an empty segment or a dot segment is refused before routing, as is an absolute-form target (P12.1 D10). */
+/** A raw request path with an empty segment or a dot segment is refused before routing, as is an absolute-form target. */
 export const unsafeTarget = (rawUrl: string): boolean => rawUrl.startsWith("http") || /\/\/|\/\.\.?(\/|$)/.test(rawUrl.split("?")[0]!);
 
 /**
@@ -84,7 +84,7 @@ export function presented(headers: http.IncomingHttpHeaders, names: string[]): s
   return candidates.map(String).find((c) => Placeholder.safeParse(c).success);
 }
 
-/** The headers that carry an upstream's own address are rewritten to the public one, so a client follows the gateway (D7, L4). */
+/** The headers that carry an upstream's own address are rewritten to the public one, so a client follows the gateway. */
 const rewriteAddresses = (headers: http.IncomingHttpHeaders, names: string[], pairs: [from: string, to: string][]): http.OutgoingHttpHeaders => {
   const out: http.OutgoingHttpHeaders = { ...headers };
   for (const name of names) {
@@ -120,7 +120,7 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
   const slots = new Slots(knobs.AGENTBASE_PROXY_MAX_IN_FLIGHT);
   const upstreamOf = (s: Served, name: string) => String(cfg[s.upstreams[name]!]);
 
-  /** The credential a proxied route uses (D4): the connection's sealed key. */
+  /** The credential a proxied route uses: the connection's sealed key. */
   async function credential(s: Served, route: Route, caller: Caller): Promise<Cred | ConnectorRefused> {
     if (!caller.connection_id || !caller.connection_sealed) return new ConnectorRefused(401, s.def.messages.missing);
     const plain = open(knobs.sealKey, Buffer.from(caller.connection_sealed));
@@ -141,17 +141,17 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
     const placeholder = presented(req.headers, s.def.presentedIn);
     const caller = placeholder ? placeholderCaller(db, placeholder) : null;
     if (!caller) return refuse(res, s.shape, 401, "unknown placeholder, or its turn is over");
-    // L2: a placeholder works only on the connector it was minted for, so a copy cannot reach another connector's host.
+    // a placeholder works only on the connector it was minted for, so a copy cannot reach another connector's host.
     if (caller.connector !== s.def.name) return refuse(res, s.shape, 401, "this placeholder belongs to another connector");
     const hit = findRoute(s.compiled, req.method ?? "", url);
     if (!hit) return refuse(res, s.shape, 404, "no such route");
     const { route } = hit;
-    // P15.2 D11, L2: with one host for many connections, the connection the path names must be the placeholder's own.
+    // with one host for many connections, the connection the path names must be the placeholder's own.
     if (s.def.addressing === "host-and-connection" && hit.params.connection !== caller.connection_id) {
       return refuse(res, s.shape, 401, "this placeholder is not for that connection");
     }
 
-    // Writes are checked before any credential is minted or byte is sent (L5). A check reads only as much of the body as it needs.
+    // Writes are checked before any credential is minted or byte is sent. A check reads only as much of the body as it needs.
     let read: { head: Buffer; ended: boolean } | undefined;
     if (route.check) {
       const check = route.check;
@@ -169,7 +169,7 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
       if (cred.breaks && caller.connection_id) await breakToolConnection(db, caller.user_id, caller.connection_id, cred.breaks);
       return refuse(res, s.shape, cred.status, cred.message);
     }
-    // P15.1 D4, L3: a user-host address is checked on every request, after DNS and for an IP literal. The request then goes to the address
+    // a user-host address is checked on every request, after DNS and for an IP literal. The request then goes to the address
     // that passed, so a later answer from DNS cannot move it.
     let pin: Pin | undefined;
     if (cred.target) {
@@ -183,7 +183,7 @@ export function createGateway(db: Db, cfg: Record<string, unknown>, defs: Defini
       ? Object.entries(s.def.rewrite.to).map(([name, suffix]): [string, string] => [trimSlash(upstreamOf(s, name)), `${trimSlash(String(cfg[s.def.host!]))}${suffix}`])
       : [];
     const path = url.pathname.slice(route.strip?.length ?? 0) + url.search;
-    // A header the gateway sets is never taken from the client (P15.1 D5).
+    // A header the gateway sets is never taken from the client.
     const owned = typeof cred.auth === "object" && "header" in cred.auth ? [cred.auth.header.toLowerCase()] : [];
     relay({
       req, res, read, requestMs: knobs.AGENTBASE_PROXY_REQUEST_MS, release: () => slots.release(cred.slot),

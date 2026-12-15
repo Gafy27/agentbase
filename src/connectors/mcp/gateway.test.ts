@@ -1,4 +1,4 @@
-// P15.1 D2, D4, D5, G2-G4, L1-L3, L7: the MCP connection through the gateway core. The resolver and the opener are injected: the opener
+// The MCP connection through the gateway core. The resolver and the opener are injected: the opener
 // reaches a local stand-in for the server, and the guard's decisions are the real ones.
 
 import { test } from "node:test";
@@ -68,7 +68,7 @@ async function setup() {
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 
-test("a session reaches the stored server through the gateway: the sealed header is applied, the client's own is dropped, and the path and query are the stored ones (P15.1 D2, D5, L1)", async () => {
+test("a session reaches the stored server through the gateway: the sealed header is applied, the client's own is dropped, and the path and query are the stored ones", async () => {
   const t = await setup();
   const res = await request(t.url, HOST, "POST", `/mcp/${t.connection}/extra/path?x=1`, { ...bearer(t.placeholder), "x-api-key": "client-tries-its-own" }, "{}");
   assert.equal(res.status, 200);
@@ -80,7 +80,7 @@ test("a session reaches the stored server through the gateway: the sealed header
   t.close();
 });
 
-test("each request is checked after DNS: an answer that later points at a private address is refused, and that request is never sent (G3, P15.1 D4)", async () => {
+test("each request is checked after DNS: an answer that later points at a private address is refused, and that request is never sent", async () => {
   const t = await setup();
   assert.equal((await request(t.url, HOST, "POST", `/mcp/${t.connection}`, bearer(t.placeholder), "{}")).status, 200);
   t.setAnswers(["10.0.0.9"]);
@@ -92,7 +92,7 @@ test("each request is checked after DNS: an answer that later points at a privat
   t.close();
 });
 
-test("an IP literal stored for a connection is refused on the request, with no DNS lookup (G3, P15.1 D4)", async () => {
+test("an IP literal stored for a connection is refused on the request, with no DNS lookup", async () => {
   const t = await setup();
   const literal = await saveToolConnection(t.db, t.user, {
     connector: "mcp", account: "literal", sealed: seal(KEY, JSON.stringify({ url: "https://10.0.0.5/mcp", header: { name: "X-Api-Key", value: SECRET } })), details: { host: "10.0.0.5" },
@@ -106,7 +106,7 @@ test("an IP literal stored for a connection is refused on the request, with no D
   t.close();
 });
 
-test("a redirect from the server is a failure and is not followed (P15.1 D5, G3)", async () => {
+test("a redirect from the server is a failure and is not followed", async () => {
   const t = await setup();
   t.setReply(() => ({ status: 302, headers: { location: "http://127.0.0.1:9/elsewhere" }, body: "" }));
   const res = await request(t.url, HOST, "POST", `/mcp/${t.connection}`, bearer(t.placeholder), "{}");
@@ -117,7 +117,7 @@ test("a redirect from the server is a failure and is not followed (P15.1 D5, G3)
   t.close();
 });
 
-test("the server's auth challenge and cookies are never relayed (P15.1 D5)", async () => {
+test("the server's auth challenge and cookies are never relayed", async () => {
   const t = await setup();
   t.setReply(() => ({ status: 200, headers: { "www-authenticate": 'Basic realm="x"', "set-cookie": "session=abc", "x-kept": "yes" }, body: "ok" }));
   const res = await request(t.url, HOST, "POST", `/mcp/${t.connection}`, bearer(t.placeholder), "{}");
@@ -128,7 +128,7 @@ test("the server's auth challenge and cookies are never relayed (P15.1 D5)", asy
   t.close();
 });
 
-test("a 401 refuses the request, marks the connection broken, and later turns skip it; saving it again clears the mark (P15.1 D5, G4)", async () => {
+test("a 401 refuses the request, marks the connection broken, and later turns skip it; saving it again clears the mark", async () => {
   const t = await setup();
   t.setReply(() => ({ status: 401, body: "no" }));
   const refused = await request(t.url, HOST, "POST", `/mcp/${t.connection}`, bearer(t.placeholder), "{}");
@@ -145,7 +145,7 @@ test("a 401 refuses the request, marks the connection broken, and later turns sk
   t.close();
 });
 
-test("usage and refusals hold no URL, header value, query string or token (L7)", async () => {
+test("usage and refusals hold no URL, header value, query string or token", async () => {
   const t = await setup();
   await request(t.url, HOST, "POST", `/mcp/${t.connection}?token=q1-private`, bearer(t.placeholder), "{}");
   t.setReply(() => ({ status: 403, body: "no" }));
@@ -156,7 +156,7 @@ test("usage and refusals hold no URL, header value, query string or token (L7)",
   t.close();
 });
 
-test("a placeholder works only on the connection its path names, and only GET, POST and DELETE are routed (P15.1 D2, L2)", async () => {
+test("a placeholder works only on the connection its path names, and only GET, POST and DELETE are routed", async () => {
   const t = await setup();
   const other = await saveToolConnection(t.db, t.user, { connector: "mcp", account: "other", sealed: seal(KEY, JSON.stringify(STORED)), details: { host: "mcp.example.test" } });
   const wrong = await request(t.url, HOST, "POST", `/mcp/${other}`, bearer(t.placeholder), "{}");
@@ -168,7 +168,7 @@ test("a placeholder works only on the connection its path names, and only GET, P
   t.close();
 });
 
-test("a user-host connector names no upstream from env, and its routes name none either (P15.1 D2)", () => {
+test("a user-host connector names no upstream from env, and its routes name none either", () => {
   assert.doesNotThrow(() => checkDefinition(mcp));
   assert.throws(() => checkDefinition({ ...mcp, upstreams: { x: "AGENTBASE_MCP_URL" } }), /takes no upstream/);
   assert.throws(() => checkDefinition({ ...mcp, routes: [{ ...mcp.routes[0]!, upstream: "x" }] }), /names an upstream or auth/);

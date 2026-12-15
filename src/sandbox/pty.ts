@@ -1,6 +1,6 @@
 // A pseudo-terminal in a sandbox: a process the provider runs with a tty. The caller writes to it, resizes it and reads its output
-// in order. The terminal panes (src/cli/panes.ts) run on it. A driver implements `openPty` (src/sandbox/<name>/driver.ts); one without it
-// has no terminal, and the panes command says so.
+// in order. Interactive terminals (src/session/terminal.ts) run on it. A driver implements `openPty` (src/sandbox/<name>/driver.ts); one without it
+// has no relayed terminal, and a session on it says so.
 
 import { z } from "zod";
 

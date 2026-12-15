@@ -1,11 +1,11 @@
-// The one config (P20.2). Every default value in the app lives in this schema; code reads values from a parsed Config and never from
-// a literal. The file is config.json in dataDir, written by `init` with mode 0600. No environment variable is read (Q6).
+// The one config. Every default value in the app lives in this schema; code reads values from a parsed Config and never from
+// a literal. The file is config.json in the data directory, written by `init` with mode 0600. The one environment variable read is
+// AGENTBASE_HOME, which moves the data directory (default ~/.agentbase); everything else is in the file.
 
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { DEFAULT_AGENT } from "./agents/registry.ts";
 
 const Positive = z.number().int().positive();
 
@@ -13,7 +13,7 @@ const Positive = z.number().int().positive();
 export const RANDOM_BYTES = 32;
 
 /**
- * Fixed values of the ACP adapter (P21.2): JSON-RPC error codes, the HTTP status it checks, the server route it calls, and the scheme a
+ * Fixed values of the ACP adapter: JSON-RPC error codes, the HTTP status it checks, the server route it calls, and the scheme a
  * git origin is written in. They are protocol constants, not settings, and are written once, here.
  */
 export const Protocol = {
@@ -45,11 +45,13 @@ const Connectors = z.object({
 export const ServiceAde = z.object({
   prefix: z.string().min(1).default("/opt/t3"),
   bin: z.string().min(1).default("/usr/local/bin/t3"),
-  unit: z.string().min(1).default("t3-instabox"),
+  /** The systemd unit name. Unset: agentbase-<ade name>. A unit an older build installed under another name is moved (ServiceAdeDef.legacy). */
+  unit: z.string().min(1).optional(),
   port: Positive.max(65535).default(3774),
   /** The project directory the server runs in. Made by the launcher. A shell word: `$HOME` is expanded on the sandbox. */
   workdir: z.string().min(1).default("$HOME/workspace"),
-  probeDir: z.string().min(1).default("/usr/local/lib/instabox/activity.d"),
+  /** Where the idle probe is installed. Unset: the provider's own activity directory when it has one (InstaBox), else agentbase's. */
+  probeDir: z.string().min(1).optional(),
   releases: z.url().default("https://github.com/pingdotgg/t3code/releases/download"),
   pairLabel: z.string().min(1).default("agentbase"),
   /** How long a `--version` may take before it counts as not answering. */
@@ -57,11 +59,24 @@ export const ServiceAde = z.object({
   /** How long the setup waits for the server to answer after its unit starts. */
   startSeconds: Positive.default(60),
 });
-export type ServiceAde = z.infer<typeof ServiceAde>;
+export type ServiceAdeSettings = z.infer<typeof ServiceAde>;
+/** One service ADE's settings with the unit and the probe directory chosen (src/ades/core.ts serviceSettings). */
+export type ServiceAde = ServiceAdeSettings & { unit: string; probeDir: string };
+
+/** A provider's allowed sizes, as config.json overrides them: pairs of vCPU and GiB, or a range for each. */
+const SizesOverride = z.union([
+  z.strictObject({ pairs: z.array(z.tuple([Positive, Positive])).min(1) }),
+  z.strictObject({ cpu: z.tuple([Positive, Positive]), memory: z.tuple([Positive, Positive]) }),
+]);
+/** The size a record gets when it names none. null keeps the image's own size. */
+const DefaultSizeOverride = z.strictObject({ cpu: Positive.nullable(), memory_gib: Positive.nullable() });
+/** One model an agent runs, as its CLI names it. */
+const ModelOverride = z.strictObject({ id: z.string().min(1), name: z.string().min(1) });
 
 export const Config = z
   .object({
-    dataDir: z.string().min(1).default(join(homedir(), ".agentbase")),
+    /** Where config.json, the database and per-machine state live: AGENTBASE_HOME when set, else ~/.agentbase. */
+    dataDir: z.string().min(1).default(() => process.env.AGENTBASE_HOME || join(homedir(), ".agentbase")),
     dbFile: z.string().min(1).optional(),
     host: z.string().min(1).default("127.0.0.1"),
     port: z.number().int().min(1).max(65535).default(3000),
@@ -69,7 +84,7 @@ export const Config = z
     gatewayPort: z.number().int().min(1).max(65535).default(3001),
     /** The local token the CLI sends. `init` generates it. */
     token: z.string().min(1).optional(),
-    /** The key that seals stored secrets. `init` generates it (Q6). */
+    /** The key that seals stored secrets. `init` generates it. */
     sealKey: z.string().min(1).optional(),
     connectors: Connectors.prefault({}),
     /** Settings every sandbox provider shares (src/sandbox/adapter.ts). */
@@ -80,10 +95,22 @@ export const Config = z
          * chunk travels as base64, a third larger, so the default stays well under the smallest cap. A longer log is read over more polls.
          */
         pollChunkBytes: Positive.default(256 * 1024),
+        /** How long a sandbox runs with nothing attached before it pauses, when its machine names no --timeout-minutes. */
+        idleMinutes: Positive.default(10),
+        /** Allowed sizes per provider, replacing the provider's own list (src/sandbox/<name>/index.ts). Keys are provider names. */
+        sizes: z.record(z.string(), SizesOverride).default({}),
+        /** The size per provider a machine gets when it names none, replacing the provider's own default. */
+        defaultSizes: z.record(z.string(), DefaultSizeOverride).default({}),
       })
       .prefault({}),
     /** The InstaBox template a base snapshot is built on. It must provide Node 22 and apt. */
-    instabox: z.object({ template: z.string().min(1).default("universal") }).prefault({}),
+    instabox: z
+      .object({
+        template: z.string().min(1).default("universal"),
+        /** The directory InstaBox's guest agent reads activity probes from, to decide whether a sandbox is idle. */
+        activityProbeDir: z.string().startsWith("/").default("/usr/local/lib/instabox/activity.d"),
+      })
+      .prefault({}),
     /** Freestyle (src/sandbox/freestyle/): the VM user that system steps run as (the base snapshot's build, an ADE's install). */
     freestyle: z.object({ rootUser: z.string().min(1).default("root") }).prefault({}),
     /** Agent37 (src/sandbox/agent37/): its control plane, its command endpoint, and what a new instance is made of. */
@@ -109,7 +136,13 @@ export const Config = z
       })
       .prefault({}),
     /** Boat (src/sandbox/boat/): its API. */
-    boat: z.object({ api: z.url().default("https://boat.dev/api/v1") }).prefault({}),
+    boat: z
+      .object({
+        api: z.url().default("https://boat.dev/api/v1"),
+        /** The longest command timeout Boat accepts (it answers 400 invalid_timeout above it). */
+        maxCommandSeconds: Positive.default(600),
+      })
+      .prefault({}),
     /**
      * Vercel Sandbox (src/sandbox/vercel/): the image a base snapshot is built on (an Ubuntu image with Node and apt), the CPU it runs on
      * (the recipe's downloads are amd64), the region (the project's own when unset), and how long one session may run before Vercel stops
@@ -128,6 +161,13 @@ export const Config = z
      * `port`, and paired from the desktop app. One block per ADE; the ADE's own code and files are in its folder (src/ades/<name>/).
      */
     ades: z.object({ t3: ServiceAde.prefault({}) }).prefault({}),
+    /** Per agent (src/agents/<name>/index.ts): the models it offers, replacing the agent's own list. The first is the default. */
+    agents: z.record(z.string(), z.strictObject({ models: z.array(ModelOverride).min(1).optional() })).default({}),
+    /**
+     * The base image (image/Dockerfile): values for its ARGs, replacing the defaults written there, such as a newer agent CLI version.
+     * A changed value is a new image name, so each provider account builds it once.
+     */
+    image: z.object({ args: z.record(z.string().regex(/^[A-Z][A-Z0-9_]*$/), z.string().regex(/^[A-Za-z0-9._-]+$/)).default({}) }).prefault({}),
     ssrf: z
       .object({
         names: z.array(z.string().min(1)).default(["localhost", "metadata", "metadata.google.internal"]),
@@ -150,6 +190,12 @@ export const Config = z
         devicePollSeconds: Positive.default(25),
         /** How long a command sent to a device may take before the caller gives up on it. */
         deviceCommandSeconds: Positive.default(600),
+        /** How long a device daemon waits after a failed request before it asks again. */
+        deviceRetrySeconds: Positive.default(5),
+        /** How long a machine list keeps the states it read from the providers before it asks them again. */
+        machineSyncSeconds: Positive.default(10),
+        /** How long the CLI waits before it reattaches to a session whose connection dropped. */
+        reattachSeconds: Positive.default(3),
         /** The turn pump (src/agent/turns.ts): its first wait after a poll that read nothing, the longest wait, and the factor each wait grows by. */
         turnPollMs: Positive.default(250),
         turnPollMaxMs: Positive.default(5000),
@@ -158,9 +204,9 @@ export const Config = z
         turnProviderRetries: Positive.default(3),
         /** How often an open event stream looks for events stored since its last one. */
         eventStreamMs: Positive.default(250),
-        /** How long a tool call waits for an answer from the client before the hook denies it (P21.4). */
+        /** How long a tool call waits for an answer from the client before the hook denies it. */
         approvalSeconds: Positive.default(600),
-        /** The agent's own hook timeout is this much longer than the hook's deadline, so the hook's deny always comes first (P21.4). */
+        /** The agent's own hook timeout is this much longer than the hook's deadline, so the hook's deny always comes first. */
         approvalGraceSeconds: Positive.default(10),
         /**
          * The ACP adapter's reconnect when its event stream drops, as when the server restarts (src/acp/core/adapter.ts): the first wait, the
@@ -172,9 +218,16 @@ export const Config = z
         streamReconnectAttempts: Positive.default(30),
       })
       .prefault({}),
-    limits: z.object({ inFlight: Positive.default(8), retryAfterSeconds: Positive.default(1) }).prefault({}),
-    /** The agent a session runs when it names none (src/agents/registry.ts). Its models are the agent's own. */
-    defaultAgent: z.string().min(1).default(DEFAULT_AGENT),
+    limits: z
+      .object({
+        inFlight: Positive.default(8),
+        retryAfterSeconds: Positive.default(1),
+        /** How long a stored agent login stays usable. Its access token expires sooner; the refresh token keeps it current. */
+        loginDays: Positive.default(365),
+      })
+      .prefault({}),
+    /** The agent a session runs when it names none. Unset: the first agent in the registry (src/agents/registry.ts). */
+    defaultAgent: z.string().min(1).optional(),
   })
   .transform((c) => ({
     ...c,

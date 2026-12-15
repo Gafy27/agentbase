@@ -1,17 +1,19 @@
-// Daytona (P3.1 D3, D4). A sandbox starts from a snapshot; container sandboxes stop rather than pause, and files survive.
-// CPU and memory can be set only when creating from an image, not from a snapshot (P1.1 B-14), so the snapshot's size applies.
+// Daytona. A sandbox starts from a snapshot; container sandboxes stop rather than pause, and files survive.
+// CPU and memory can be set only when creating from an image, not from a snapshot, so the snapshot's size applies.
 
 import { randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Daytona, DaytonaNotFoundError, Image, type SandboxState } from "@daytonaio/sdk";
 import type { Config } from "../../config.ts";
 import { imageName, TAG, type Driver, type ListedState } from "../adapter.ts";
-import { DOCKERFILE } from "../provision.ts";
+import { dockerfileText } from "../provision.ts";
 
 /** The states a listing reports. A sandbox between states (starting, stopping, archiving, ...) reports none: the next sync reads it again. */
 const STATES: Partial<Record<SandboxState, ListedState>> = { started: "running", stopped: "paused", paused: "paused", archived: "paused" };
 
-/** P8.1 D5: the client is built with the key the worker opened for it; nothing is read from the environment. */
+/** the client is built with the key the server opened for it; nothing is read from the environment. */
 export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver {
   const daytona = new Daytona({ apiKey });
   return {
@@ -26,7 +28,15 @@ export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver
     },
     async buildImage(name, _steps, log) {
       // Built from the same Dockerfile the other providers take their RUN steps from, so the snapshot holds the same tools.
-      await daytona.snapshot.create({ name, image: Image.fromDockerfile(fileURLToPath(DOCKERFILE)) }, { onLogs: log });
+      // The SDK reads a file, so the Dockerfile with the configured ARG values is written to a directory of its own and removed after.
+      const dir = mkdtempSync(join(tmpdir(), "agentbase-image-"));
+      try {
+        const file = join(dir, "Dockerfile");
+        writeFileSync(file, dockerfileText(cfg.image.args));
+        await daytona.snapshot.create({ name, image: Image.fromDockerfile(file) }, { onLogs: log });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     },
     async create(spec, tag) {
       const box = await daytona.create({

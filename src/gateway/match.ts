@@ -1,4 +1,4 @@
-// Compiles route patterns and matches a request against a definition's routes (P15.2 D3). The first matching route wins; denies are
+// Compiles route patterns and matches a request against a definition's routes. The first matching route wins; denies are
 // checked first. A bad pattern throws when the registry loads, so a route that cannot match never reaches a request.
 
 import type { Route } from "./definition.ts";

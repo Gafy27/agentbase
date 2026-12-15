@@ -55,6 +55,6 @@ export interface AgentServer {
    */
   events(id: string, after: number, turn?: string): AsyncIterable<StoredEvent>;
   cancel(id: string): Promise<void>;
-  /** The client's decision on a tool call the hook holds (P21.4). */
+  /** The client's decision on a tool call the hook holds. */
   answer(id: string, request: string, decision: Decision): Promise<void>;
 }

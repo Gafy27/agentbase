@@ -1,5 +1,5 @@
-// Freestyle (P3.1, P8.1). A VM is paused by suspend, which keeps its memory, and started again by resume. Each VM carries the
-// machine tag as metadata, so the listing can match it to its machine row (P3.1 L1). The image is a snapshot slug, built from the
+// Freestyle. A VM is paused by suspend, which keeps its memory, and started again by resume. Each VM carries the
+// machine tag as metadata, so the listing can match it to its machine row. The image is a snapshot slug, built from the
 // recipe the first time a connection needs it (provision.ts). Hardware is set when the snapshot is made, and the builder has the
 // platform's default size; a spec's cpu and memory are applied with a resize after create, and a resize only grows, so a smaller
 // size than the snapshot's is refused.
@@ -14,7 +14,7 @@ const FIREWALL: FirewallSpec = { rules: [{ action: "allow", source: {}, destinat
 /** The states a listing reports. A VM between states (starting, pausing) reports none: the next sync reads it again. */
 const STATES: Partial<Record<VmState, ListedState>> = { running: "running", paused: "paused", stopped: "paused" };
 
-/** P8.1 D5: the client is built with the key the worker opened for it; nothing is read from the environment. */
+/** the client is built with the key the server opened for it; nothing is read from the environment. */
 export function freestyleDriver(cfg: Config, apiKey: string, base: string): Driver {
   const freestyle = new Freestyle({ apiKey });
   /** One command run to completion. Freestyle's own limit is 30 s unless one is sent; a status of null means that limit ended it. */

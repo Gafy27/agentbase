@@ -6,9 +6,9 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { attachKindOf, type SshCredentials } from "../../src/sandbox/attach.ts";
 import type { Driver } from "../../src/sandbox/adapter.ts";
-import { makeRunDir } from "../../src/local/lock.ts";
-import { ephemeralKey } from "../../src/local/tunnel.ts";
-import { configDir } from "../../src/local/run.ts";
+import { makeRunDir } from "./lock.ts";
+import { ephemeralKey } from "./ssh-key.ts";
+import { adeDir } from "./state.ts";
 
 const KEY_FILE = "id";
 const CERT_FILE = "id-cert.pub";
@@ -35,7 +35,7 @@ export function sshArgs(creds: SshCredentials, paths: { key: string; cert: strin
 async function sshTerminal(driver: Driver, id: string, command: string, ttlSeconds: number): Promise<void> {
   const key = ephemeralKey(`agentbase-ade-${id}`);
   const creds = await driver.sshCredentials!(id, key.publicKey, ttlSeconds);
-  const dir = await makeRunDir(configDir());
+  const dir = await makeRunDir(adeDir());
   const paths = { key: join(dir, KEY_FILE), cert: join(dir, CERT_FILE), known: join(dir, KNOWN_FILE) };
   try {
     await writeFile(paths.key, key.privatePem, { mode: 0o600 });

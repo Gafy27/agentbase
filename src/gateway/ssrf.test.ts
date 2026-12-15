@@ -1,4 +1,4 @@
-// P15.1 D4, G3: the SSRF guard. Every test injects its resolver, so no test reaches live DNS.
+// the SSRF guard. Every test injects its resolver, so no test reaches live DNS.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -31,7 +31,7 @@ test("allowed IPv6: a public address", () => {
   assert.equal(guard.blockedAddress("2a00:1450:4001::200e"), false);
 });
 
-test("mapped and embedded IPv4 forms are judged by the IPv4 address they carry (G3)", () => {
+test("mapped and embedded IPv4 forms are judged by the IPv4 address they carry", () => {
   for (const address of ["::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:169.254.169.254", "::ffff:10.0.0.1", "::127.0.0.1", "::a9fe:a9fe",
     "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "2002:7f00:1::", "2002:a9fe:a9fe::1"]) {
     assert.equal(guard.blockedAddress(address), true, address);
@@ -48,7 +48,7 @@ test("an IPv6 address with a zone index is judged by its address; an unparseable
   assert.equal(parseV6("1:2:3:4:5:6:7:8"), (1n << 112n) | (2n << 96n) | (3n << 80n) | (4n << 64n) | (5n << 48n) | (6n << 32n) | (7n << 16n) | 8n);
 });
 
-test("names: localhost, the metadata names and the blocked suffixes are refused, whatever their case or trailing dot (G3)", () => {
+test("names: localhost, the metadata names and the blocked suffixes are refused, whatever their case or trailing dot", () => {
   for (const name of ["localhost", "LOCALHOST.", "metadata", "metadata.google.internal", "app.localhost", "svc.internal"]) {
     assert.equal(guard.blockedName(name), true, name);
   }
@@ -57,14 +57,14 @@ test("names: localhost, the metadata names and the blocked suffixes are refused,
   }
 });
 
-test("an IP literal is checked without any lookup (G3)", async () => {
+test("an IP literal is checked without any lookup", async () => {
   assert.deepEqual(await guard.pin("127.0.0.1", never), { ok: false, reason: "address" });
   assert.deepEqual(await guard.pin("[::1]", never), { ok: false, reason: "address" });
   assert.deepEqual(await guard.pin("[::ffff:169.254.169.254]", never), { ok: false, reason: "address" });
   assert.deepEqual(await guard.pin("8.8.8.8", never), { ok: true, address: "8.8.8.8", family: 4 });
 });
 
-test("a blocked name is refused before any lookup (G3)", async () => {
+test("a blocked name is refused before any lookup", async () => {
   assert.deepEqual(await guard.pin("localhost", never), { ok: false, reason: "name" });
   assert.deepEqual(await guard.pin("metadata.google.internal", never), { ok: false, reason: "name" });
 });
@@ -73,18 +73,18 @@ test("a name that resolves to a public address is pinned to it", async () => {
   assert.deepEqual(await guard.pin("mcp.example.test", answers("93.184.216.34")), { ok: true, address: "93.184.216.34", family: 4 });
 });
 
-test("a name with any blocked address among its answers is refused, even when another answer is public (G3)", async () => {
+test("a name with any blocked address among its answers is refused, even when another answer is public", async () => {
   assert.deepEqual(await guard.pin("mixed.example.test", answers("93.184.216.34", "10.0.0.5")), { ok: false, reason: "address" });
   assert.deepEqual(await guard.pin("v6.example.test", answers("::ffff:127.0.0.1")), { ok: false, reason: "address" });
 });
 
-test("a name that does not resolve, or whose lookup fails, is refused (G3)", async () => {
+test("a name that does not resolve, or whose lookup fails, is refused", async () => {
   assert.deepEqual(await guard.pin("nowhere.example.test", answers()), { ok: false, reason: "unresolved" });
   const failing: Resolver = async () => { throw new Error("ENOTFOUND"); };
   assert.deepEqual(await guard.pin("nowhere.example.test", failing), { ok: false, reason: "unresolved" });
 });
 
-test("a later DNS answer that points at a private address is refused on the request that asks (G3, a rebinding answer)", async () => {
+test("a later DNS answer that points at a private address is refused on the request that asks (a rebinding answer)", async () => {
   let asked = 0;
   const rebinding: Resolver = async () => (++asked === 1 ? [{ address: "93.184.216.34", family: 4 }] : [{ address: "10.0.0.9", family: 4 }]);
   assert.equal((await guard.pin("rebind.example.test", rebinding)).ok, true, "the first request is allowed");
@@ -100,7 +100,7 @@ test("the policy is zod data: a caller's own lists replace the defaults, and a b
   assert.throws(() => GuardPolicy.parse({ suffixes: ["internal"] }), "a suffix starts with a dot");
 });
 
-test("UserUrl: https only, with no user name or password (P15.1 D1)", () => {
+test("UserUrl: https only, with no user name or password", () => {
   assert.equal(UserUrl.safeParse("https://mcp.example.com/mcp").success, true);
   assert.equal(UserUrl.safeParse("http://mcp.example.com/mcp").success, false);
   assert.equal(UserUrl.safeParse("https://user:pass@mcp.example.com/mcp").success, false);

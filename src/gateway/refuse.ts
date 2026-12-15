@@ -1,4 +1,4 @@
-// Refusals in the shape each connector's client reads (P15.2 D6). A definition's body is a template with `{message}` and `{type}`;
+// Refusals in the shape each connector's client reads. A definition's body is a template with `{message}` and `{type}`;
 // the core fills it and checks at load that the result is JSON and carries the message.
 
 import type http from "node:http";

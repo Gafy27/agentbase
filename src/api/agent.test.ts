@@ -1,4 +1,4 @@
-// The agent-session routes over HTTP (P21.3 steps 2 and 4): a session, a turn, the 409 for a second turn, cancel, the SSE stream and its
+// The agent-session routes over HTTP: a session, a turn, the 409 for a second turn, cancel, the SSE stream and its
 // resume, and the /machines view. The provider is a fake sandbox whose process prints a fixed log and stays alive until it is cancelled.
 
 import { test } from "node:test";
@@ -117,7 +117,7 @@ test("a session takes a permission policy: an unknown one is a 400; an answer wi
   assert.equal((await call("POST", `/agent-sessions/${edits.body.id}/approvals`, { request: "0123456789abcdef", decision: "allow" })).status, 409);
 });
 
-test("the check names each cause that would stop a session: here Claude is missing in the sandbox, and an unknown machine is a 404 with its cause (P21.5)", async (t) => {
+test("the check names each cause that would stop a session: here Claude is missing in the sandbox, and an unknown machine is a 404 with its cause", async (t) => {
   const { call } = await setup(t);
   const checked = await call("POST", "/machines/dev/check");
   assert.equal(checked.status, 200);

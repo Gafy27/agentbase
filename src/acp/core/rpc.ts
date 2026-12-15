@@ -1,5 +1,5 @@
 // Newline-delimited JSON-RPC 2.0 on a pair of streams (ACP stdio). A request gets exactly one reply; a notification gets none. The adapter
-// also sends requests of its own (`request`, P21.4): the client's reply to each comes back as a response with the same id. Nothing else is
+// also sends requests of its own (`request`): the client's reply to each comes back as a response with the same id. Nothing else is
 // written to the output.
 
 import { createInterface } from "node:readline";

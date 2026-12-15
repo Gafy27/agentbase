@@ -1,5 +1,5 @@
-// The streaming relay and the in-flight slots (P10.1 D7, D9; P12.1 D7, D9). Bodies are streamed both ways and never read whole, except
-// the start a route's check asks for, which is held until the check decides (P12.1 L3, L4).
+// The streaming relay and the in-flight slots. Bodies are streamed both ways and never read whole, except
+// the start a route's check asks for, which is held until the check decides.
 
 import http from "node:http";
 import https from "node:https";
@@ -52,7 +52,7 @@ export function readBody(req: http.IncomingMessage, settle: (head: Buffer, ended
   });
 }
 
-/** Opens one upstream request. Injected, so tests can stand in for the network (P15.1 D4: the address is pinned by the caller). */
+/** Opens one upstream request. Injected, so tests can stand in for the network (the address is pinned by the caller). */
 export type Opener = (target: URL, options: http.RequestOptions, onAnswer: (answer: http.IncomingMessage) => void) => http.ClientRequest;
 export const defaultOpener: Opener = (target, options, onAnswer) => (target.protocol === "https:" ? https : http).request(target, options, onAnswer);
 
@@ -74,9 +74,9 @@ export interface RelayOptions {
   /** The bytes a check already read, and whether that was the whole body. */
   read?: { head: Buffer; ended: boolean };
   open?: Opener;
-  /** When set, the connection is made to this address and to no other (P15.1 D4). */
+  /** When set, the connection is made to this address and to no other. */
   pin?: Pin;
-  /** Decides an upstream answer before it is relayed: a refusal replaces it (P15.1 D5). Absent: every answer is relayed. */
+  /** Decides an upstream answer before it is relayed: a refusal replaces it. Absent: every answer is relayed. */
   judge?: (status: number) => Refusal | null;
   /** Sends a refusal from `judge`, and records what it breaks, before the response ends. */
   refuse?: (r: Refusal) => Promise<void>;
@@ -88,7 +88,7 @@ const pinnedLookup = (pin: Pin) => (_host: string, options: { all?: boolean }, c
   else callback(null, pin.address, pin.family);
 };
 
-/** Streams one request to its upstream and back. Usage is not metered here: the tables that held it are gone (phase-20 D7). */
+/** Streams one request to its upstream and back. Usage is not metered here: the tables that held it are gone. */
 export function relay(o: RelayOptions): void {
   const { req, res, read } = o;
   let settled = false;

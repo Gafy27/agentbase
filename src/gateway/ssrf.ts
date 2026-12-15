@@ -1,4 +1,4 @@
-// The SSRF guard (P15.1 D4, L3, L4). One module for every user-supplied address: the API checks it when a connection is added, and the
+// The SSRF guard. One module for every user-supplied address: the API checks it when a connection is added, and the
 // gateway core checks it on every request, after DNS and for an IP literal, and connects to the address it checked. It refuses private,
 // loopback, link-local, shared, documentation and metadata addresses in IPv4 and IPv6, in their mapped and embedded forms too, and the
 // names that point at this host or at a cloud's metadata service. Its lists are zod data (GuardPolicy), not code.
@@ -7,7 +7,7 @@ import dns from "node:dns/promises";
 import net from "node:net";
 import { z } from "zod";
 
-/** The addresses a name resolves to. Injected, so tests never reach live DNS (P15.1 D4). */
+/** The addresses a name resolves to. Injected, so tests never reach live DNS. */
 export type Resolver = (name: string) => Promise<{ address: string; family: 4 | 6 }[]>;
 
 /** The system's answer: every A and AAAA address the name has. */
@@ -32,7 +32,7 @@ export type GuardPolicy = z.output<typeof GuardPolicy>;
 
 export type Pinned = { ok: true; address: string; family: 4 | 6 } | { ok: false; reason: "name" | "address" | "unresolved" };
 
-/** A user-supplied upstream: https, with no user name or password in it (P15.1 D1, L7). */
+/** A user-supplied upstream: https, with no user name or password in it. */
 export const UserUrl = z.url({ protocol: /^https$/ }).max(2048).refine((text) => {
   try {
     const url = new URL(text);
@@ -107,7 +107,7 @@ export function createGuard(policy: GuardPolicy = GuardPolicy.parse({})) {
     blockedAddress,
     blockedName,
     /**
-     * Decides where a request to `hostname` may go (P15.1 D4, L3). A name is refused by its text, then resolved, and every address it has
+     * Decides where a request to `hostname` may go. A name is refused by its text, then resolved, and every address it has
      * is checked: one blocked address refuses the name. An IP literal is checked without any lookup. The returned address is the one
      * the connection is made to, so a second answer from DNS cannot change the target.
      */

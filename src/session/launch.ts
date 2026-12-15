@@ -1,4 +1,4 @@
-// The launch planner (P18.1), for one user's machine. It wires the user's tool connections into the harness: a placeholder per connection
+// The launch planner, for one user's machine. It wires the user's tool connections into the harness: a placeholder per connection
 // (minted for the session, so the gateway knows the caller and which session it serves), the gateway addresses, and the permissions. The model login is not here:
 // it is placed in the sandbox by src/agents/login.ts, and the launch only names where the agent finds it.
 
@@ -31,7 +31,7 @@ export const LaunchInput = z.object({
 export type LaunchInput = z.infer<typeof LaunchInput>;
 
 export interface LaunchPlan {
-  /** Connector placeholders and gateway addresses. Never a credential (L1). */
+  /** Connector placeholders and gateway addresses. Never a credential. */
   env: Record<string, string>;
   spec: HarnessSpec;
   /** Files the sandbox needs before the harness runs (the GitHub helpers and token file), and the directories to put first on its PATH. */
@@ -88,7 +88,7 @@ async function planTools(db: Db, cfg: LaunchConfig, user: string) {
   return { planned, notices };
 }
 
-/** Plans one launch for the user's machine. Each connection gets its own placeholder, bound to the machine (P19.2 D1). */
+/** Plans one launch for the user's machine. Each connection gets its own placeholder, bound to the machine. */
 export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput): Promise<LaunchPlan> {
   const { planned, notices } = await planTools(db, cfg, input.user);
   const env: Record<string, string> = {};
@@ -100,9 +100,10 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
   for (const tool of planned) {
     const placeholder = mintPlaceholder(db, input.user, input.machine, tool.name, tool.connection.id, tool.scope, input.session);
     const given = { address: tool.address, placeholder, connection: tool.connection, scope: tool.scope, session: input.session, key: tool.key };
-    // Git providers share one helper and one gitconfig; assemble them together so hosts do not overwrite each other.
-    // Still apply the connector's sandbox env (Bitbucket's API key/URL) before the shared git block overwrites GIT_CONFIG_*.
-    if (isGitProvider(tool.name) && tool.key !== undefined) {
+    // Git forges share one helper and one gitconfig, assembled once below for every forge, so hosts never overwrite each other.
+    // A forge's own environment (Bitbucket's API key and URL) still comes from its hooks.
+    if (isGitProvider(tool.name)) {
+      if (tool.key === undefined) throw new Error(`${tool.name}: the connection's token was not opened`);
       const provider = gitProvider(tool.name)!;
       gitBindings.push({ provider, token: tool.key, details: tool.connection.details });
       Object.assign(env, tool.hooks.sandbox?.(given) ?? {});
@@ -131,7 +132,7 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
     mcp_servers: [],
     permissions: DEFAULT_PERMISSIONS,
   };
-  // The servers are wired in, and each one's tools are allowed. The spec's deny rules still apply (P15.1 D6).
+  // The servers are wired in, and each one's tools are allowed. The spec's deny rules still apply.
   const spec: HarnessSpec = {
     ...base,
     mcp_servers: servers,

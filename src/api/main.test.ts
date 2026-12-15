@@ -1,4 +1,4 @@
-// P20.4.5: the one process answers an authorised request, refuses an unauthorised one, and on SIGTERM exits 0 with the database unlocked.
+// the one process answers an authorised request, refuses an unauthorised one, and on SIGTERM exits 0 with the database unlocked.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -32,7 +32,7 @@ test("one process: authorised request answered, unauthorised refused, SIGTERM ex
     const token = randomBytes(32).toString("base64url");
     writeFileSync(join(dataDir, "config.json"), JSON.stringify({ token, sealKey: randomBytes(32).toString("base64"), port, gatewayPort }), { mode: 0o600 });
 
-    const child = spawn(process.execPath, [MAIN], { env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [MAIN], { env: { ...process.env, HOME: home, AGENTBASE_HOME: dataDir }, stdio: ["ignore", "pipe", "pipe"] });
     const exited = once(child, "exit");
     await new Promise<void>((done, fail) => {
       child.stdout.on("data", (chunk) => { if (String(chunk).includes("API on")) done(); });

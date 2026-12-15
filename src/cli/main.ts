@@ -1,4 +1,4 @@
-// The `agentbase` CLI (P20.1, P20.3.1): init, run (attach) and machines, plus the provider keys and connections a session needs. A
+// The `agentbase` CLI: init, run (attach) and machines, plus the provider keys and connections a session needs. A
 // thin client of the local API: one command table, and each command is a few lines.
 
 import { spawnSync } from "node:child_process";
@@ -36,7 +36,7 @@ const columns = (cells: (string | number | null)[]) => cells.map((c) => String(c
 const flag = (args: string[], name: string) => { const at = args.indexOf(name); return at >= 0 ? args[at + 1] : undefined; };
 
 /**
- * `init` (P20.1.4): writes config.json with a new local token and sealing key (P20.2), then creates the database and its one user row.
+ * `init`: writes config.json with a new local token and sealing key, then creates the database and its one user row.
  * It refuses to run twice, so a token is never replaced under a running service.
  */
 async function init(): Promise<void> {
@@ -77,8 +77,9 @@ const AgentSessionView = AgentSessionRow.pick({ id: true, agent: true, repo: tru
 const DeviceMade = MachineView.extend({ token: z.string().min(1) });
 
 /**
- * `machines create <name> --provider <e2b|daytona|instabox|freestyle|agent37|boxd|boat|vercel> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`,
- * or `machines create <name> --provider device` (docs/device-sandboxes.md): a computer the owner runs the daemon on, whose token is shown once.
+ * `machines create <name> --provider <provider> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`, where the
+ * provider is any name in the sandbox registry (src/sandbox/index.ts),
+ * or `machines create <name> --provider device` (docs/devices.md): a computer the owner runs the daemon on, whose token is shown once.
  */
 async function machinesCreate(args: string[]): Promise<void> {
   const spec = MachineFlags.parse({
@@ -100,7 +101,7 @@ async function machinesCreate(args: string[]): Promise<void> {
 
 async function machinesList(): Promise<void> {
   const rows = await api("GET", "/machines", z.array(MachineView));
-  if (rows.length === 0) console.log("no machines yet: machines create <name> --provider <provider>");
+  if (rows.length === 0) console.log(`no machines yet: machines create <name> --provider <${providerNames()}>`);
   for (const m of rows) console.log(columns([m.name, m.provider, m.state]));
 }
 
@@ -110,7 +111,7 @@ async function machinesDelete([name]: string[]): Promise<void> {
 }
 
 /**
- * P8.1 D2: reads one line with echo off. It needs a terminal, so the key never comes from a flag, an argument or a pipe that
+ * reads one line with echo off. It needs a terminal, so the key never comes from a flag, an argument or a pipe that
  * a shell history or a process list could keep.
  */
 function hiddenLine(question: string): Promise<string> {
@@ -155,7 +156,7 @@ async function askFields(fields: readonly KeyField[]): Promise<Record<string, st
 const SandboxProviderInfo = z.object({ name: z.string(), keyFields: z.array(z.object({ name: z.string(), label: z.string(), secret: z.boolean() })).optional() });
 
 /**
- * P8.1: the key is sent once, checked by the server, sealed and never printed or saved here. A provider whose key has parts (its keyFields,
+ * the key is sent once, checked by the server, sealed and never printed or saved here. A provider whose key has parts (its keyFields,
  * as the service lists them) is asked one part at a time, the secret ones hidden.
  */
 async function providerAdd([provider, name]: string[]): Promise<void> {
@@ -180,7 +181,7 @@ async function providerRemove([provider, name]: string[]): Promise<void> {
   console.log(`removed ${p} connection ${connection}`);
 }
 
-// --- Connections (P12.1 D5, D12). A connector that takes a key reads it hidden. Which connectors exist, and how each connects, is the
+// --- Connections. A connector that takes a key reads it hidden. Which connectors exist, and how each connects, is the
 // service's answer (GET /connectors), not a list here. ---
 
 const ConnectorList = z.array(z.object({
@@ -192,8 +193,9 @@ const ToolSaved = z.object({ id: z.uuid(), connector: z.string(), account: z.str
 /** `connect <connector>`: a key (or token) is typed once, hidden. The connector's kind comes from the service. */
 async function connect([name]: string[]): Promise<void> {
   const connector = need(name, "connector");
-  const found = (await api("GET", "/connectors", ConnectorList)).find((c) => c.name === connector);
-  if (!found) throw new CliError(`no connector named ${connector}: connect list shows the connections`);
+  const offered = await api("GET", "/connectors", ConnectorList);
+  const found = offered.find((c) => c.name === connector);
+  if (!found) throw new CliError(`no connector named ${connector}; this server has ${offered.map((c) => c.name).join(", ")}`);
   if (found.connect === "secret") {
     const extras: Record<string, string> = {};
     const optional = (found.fields ?? []).filter((f) => !f.secret);
@@ -218,7 +220,7 @@ async function connect([name]: string[]): Promise<void> {
 }
 
 /**
- * P15.1 D8: an address and its header are typed here, one field at a time, as the service lists them. A secret field is typed hidden, as a
+ * an address and its header are typed here, one field at a time, as the service lists them. A secret field is typed hidden, as a
  * key is, so it never comes from a flag, an argument or a pipe.
  */
 async function connectUpstream(name: string, fields: readonly KeyField[]): Promise<void> {
@@ -245,7 +247,7 @@ async function disconnect(args: string[]): Promise<void> {
 }
 
 /**
- * `login <agent> [--api-key]` (P3.3 D2, owner-only): the agent's login on this computer, as the agent keeps it (src/agents/<name>/login.ts),
+ * `login <agent> [--api-key]`: the agent's login on this computer, as the agent keeps it (src/agents/<name>/login.ts),
  * or with --api-key a key typed hidden, made into the agent's login file. It is sent to the service, which stores it sealed. A sign-in holds
  * the refresh token too, which is what lets a sandbox keep the login current.
  */
@@ -270,7 +272,7 @@ async function apiKeyLogin(agent: AgentProvider): Promise<string> {
 }
 
 /**
- * `<agent> <machine> [--repo <url>] [--resume <session>]`: the agent in a machine, in this terminal (P18.2). A new session works in its own
+ * `<agent> <machine> [--repo <url>] [--resume <session>]`: the agent in a machine, in this terminal. A new session works in its own
  * git worktree of `--repo` when one is named, and has its own conversation. `--resume` picks up an earlier session (see `sessions`).
  * Several sessions can run on one machine. Its exit code is this command's.
  */
@@ -289,7 +291,7 @@ async function sessions([name]: string[]): Promise<void> {
 }
 
 /**
- * `daemon --token <token>` (docs/device-sandboxes.md, step 3): runs on the computer that is a device. The token comes from --token or
+ * `daemon --token <token>` (docs/devices.md): runs on the computer that is a device. The token comes from --token or
  * AGENTBASE_DEVICE_TOKEN. It is never printed.
  */
 async function daemon(args: string[]): Promise<void> {
@@ -305,30 +307,49 @@ async function daemon(args: string[]): Promise<void> {
   await serveDevice(base, token, stop.signal);
 }
 
-/** One command per agent, named as its binary is: `claude <machine>`, `codex <machine>`, and `login claude`, `login codex`. */
-const commands = new Map<string, Command>([
-  ["init", init],
-  ["acp", acp],
-  ...AGENT_LIST.map((a) => [a.binary, agentCommand(a)] as const),
-  ["daemon", daemon],
-  ["sessions", sessions],
-  ...AGENT_LIST.map((a) => [`login ${a.binary}`, (args: string[]) => login(a, args)] as const),
-  ["machines create", machinesCreate],
-  ["machines list", machinesList],
-  ["machines delete", machinesDelete],
-  ["provider add", providerAdd],
-  ["provider list", providerList],
-  ["provider remove", providerRemove],
-  ["connect", connect],
-  ["connect list", connectList],
-  ["disconnect", disconnect],
+/** `serve`: the server, loaded only for this command so the others start fast. */
+const serve: Command = async () => (await import("../api/serve.ts")).serve();
+
+/** A command: what it runs, the arguments it takes, and the one line `--help` shows for it. */
+interface CommandEntry { run: Command; args: string; help: string }
+
+const providerNames = () => [...SandboxProviderName.options, "device"].join("|");
+
+/** Every command, in the order `--help` lists them. One command per agent, named as its binary is: `claude <machine>`, `login claude`. */
+const commands = new Map<string, CommandEntry>([
+  ["init", { run: init, args: "", help: "create the data dir, config.json (token, sealing key) and the database; runs once" }],
+  ["serve", { run: serve, args: "", help: "run the API and the connector gateway in this terminal (Ctrl-C stops them)" }],
+  ["provider add", { run: providerAdd, args: "<provider> [name]", help: "save a sandbox provider key (typed hidden)" }],
+  ["provider list", { run: providerList, args: "", help: "list saved sandbox provider keys" }],
+  ["provider remove", { run: providerRemove, args: "<provider> [name]", help: "remove a sandbox provider key" }],
+  ["machines create", { run: machinesCreate, args: "<name> --provider <provider> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]", help: "create a machine on a sandbox provider, or register a device" }],
+  ["machines list", { run: machinesList, args: "", help: "list machines and their state" }],
+  ["machines delete", { run: machinesDelete, args: "<name>", help: "delete a machine and its sandbox" }],
+  ...AGENT_LIST.map((a) => [`login ${a.binary}`, { run: (args: string[]) => login(a, args), args: a.login.fromApiKey ? "[--api-key]" : "", help: a.login.fromApiKey ? `store your ${a.name} sign-in from this computer, or an API key with --api-key` : `store your ${a.name} sign-in from this computer` }] as const),
+  ...AGENT_LIST.map((a) => [a.binary, { run: agentCommand(a), args: "<machine> [--repo <url>] [--resume <session>] [--verbose]", help: `run ${a.name} on a machine in this terminal` }] as const),
+  ["sessions", { run: sessions, args: "<machine>", help: "list agent sessions on a machine, newest first" }],
+  ["connect", { run: connect, args: "<connector>", help: "connect a connector (an unknown name lists the ones the server has)" }],
+  ["connect list", { run: connectList, args: "", help: "list your connections" }],
+  ["disconnect", { run: disconnect, args: "<connector> [--account A]", help: "remove a connection" }],
+  ["acp", { run: acp, args: "--machine <name> [--client <id>] [--permissions ask|edits|all] [--cwd <path>] [--check]", help: "serve an ACP agent on stdio for editors such as Zed" }],
+  ["daemon", { run: daemon, args: "--token <token> [--server <url>]", help: "run on a computer registered as a device machine" }],
 ]);
 
 const PackageFile = z.object({ version: z.string() });
 /** The package's version, from its own package.json. */
 const version = () => PackageFile.parse(JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))).version;
 
-const usage = () => `usage:\n${[...commands.keys()].map((k) => `  agentbase ${k}`).join("\n")}`;
+const usage = () => {
+  const lines = [...commands].map(([name, c]) => [`agentbase ${name}${c.args ? " " + c.args : ""}`, c.help] as const);
+  return [
+    "usage: agentbase <command> [arguments]",
+    "",
+    ...lines.map(([call, help]) => `  ${call}\n      ${help}`),
+    "",
+    `providers: ${providerNames()}`,
+    "agentbase --version prints the version.",
+  ].join("\n");
+};
 
 /** Two-word commands are matched first (`machines list`), then one-word ones (`run`). */
 export async function run(argv: string[]): Promise<void> {
@@ -338,5 +359,5 @@ export async function run(argv: string[]): Promise<void> {
   const pair = commands.get(`${first} ${second}`);
   const command = pair ?? commands.get(first);
   if (!command) throw new CliError(usage());
-  await command(pair ? rest : second ? [second, ...rest] : []);
+  await command.run(pair ? rest : second ? [second, ...rest] : []);
 }

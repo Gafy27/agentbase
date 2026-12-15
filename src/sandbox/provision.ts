@@ -1,4 +1,4 @@
-// Automatic base-image provisioning (P6.1). A provider with no Dockerfile build (InstaBox, Freestyle) gets its image from image/Dockerfile's
+// Automatic base-image provisioning. A provider with no Dockerfile build (InstaBox, Freestyle) gets its image from image/Dockerfile's
 // RUN steps: run them in a fresh builder, check the tools, save a snapshot named after the steps. The first sandbox create on a
 // connection whose account has no such snapshot builds it. This file has no SDK import; each driver supplies hasImage and
 // buildImage, which keeps the logic testable with a fake.
@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { AGENT_LIST } from "../agents/registry.ts";
+import { runtimeConfig } from "../runtime.ts";
 
 /** The base image's Dockerfile (image/Dockerfile). The recipe is read from it, and a provider that builds Dockerfiles (E2B, Daytona) builds it as it is. */
 export const DOCKERFILE = new URL("../../image/Dockerfile", import.meta.url);
@@ -89,7 +90,7 @@ export interface ProvisionOptions {
   progress: (state: BuildState) => Promise<void> | void;
 }
 
-/** A provider error while looking for or building an image. It fails the turn that needed the image (P2.1 D3). */
+/** A provider error while looking for or building an image. It fails the turn that needed the image. */
 export class ImageBuildError extends Error {
   constructor(image: string, cause: unknown) {
     super(`base image ${image}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
@@ -175,5 +176,19 @@ export function parseRecipe(dockerfile: string): Recipe {
   return { image: `agentbase-${createHash("sha256").update(steps.join("\n")).digest("hex").slice(0, HASH_LENGTH)}`, steps };
 }
 
-/** The recipe of image/Dockerfile. */
-export const loadRecipe = () => parseRecipe(readFileSync(DOCKERFILE, "utf8"));
+/**
+ * A Dockerfile with ARG defaults replaced by `args` (config.json's image.args). An ARG the file does not declare throws, so a misspelled
+ * override is not dropped silently.
+ */
+export function renderDockerfile(text: string, args: Readonly<Record<string, string>>): string {
+  const declared = new Set([...text.matchAll(/^ARG\s+(\w+)=/gm)].map((m) => m[1]!));
+  const unknown = Object.keys(args).filter((name) => !declared.has(name));
+  if (unknown.length > 0) throw new Error(`image.args names ${unknown.join(", ")}, which image/Dockerfile does not declare (it has ${[...declared].join(", ")})`);
+  return text.replace(/^ARG\s+(\w+)=\S*$/gm, (line, name: string) => (name in args ? `ARG ${name}=${args[name]}` : line));
+}
+
+/** image/Dockerfile, with the configured ARG values (config.json's image.args) in place of its defaults. */
+export const dockerfileText = (args: Readonly<Record<string, string>> = runtimeConfig().image.args) => renderDockerfile(readFileSync(DOCKERFILE, "utf8"), args);
+
+/** The recipe of image/Dockerfile, with the configured ARG values. */
+export const loadRecipe = (args: Readonly<Record<string, string>> = runtimeConfig().image.args) => parseRecipe(dockerfileText(args));

@@ -1,4 +1,4 @@
-// The vocabulary of agent sessions (P21.3). Every event kind, stop reason, tool kind and turn state is a zod enum written once here. The
+// The vocabulary of agent sessions. Every event kind, stop reason, tool kind and turn state is a zod enum written once here. The
 // server stores and streams these events, and the ACP adapter reads them, so both import this file and nothing else spells them out.
 
 import { z } from "zod";
@@ -39,7 +39,7 @@ export const NewEvent = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal(EventKind.enum.tool_start), tool_id: z.string(), name: z.string(), tool_kind: ToolKind, input: z.unknown(), diff: Diff.optional() }),
   z.object({ kind: z.literal(EventKind.enum.tool_end), tool_id: z.string(), status: ToolStatus, output: z.string() }),
   z.object({ kind: z.literal(EventKind.enum.plan), entries: z.array(PlanEntry) }),
-  /** A tool call the hook holds for the client (P21.4). `request` is the id the answer names. */
+  /** A tool call the hook holds for the client. `request` is the id the answer names. */
   z.object({ kind: z.literal(EventKind.enum.approval_request), request: z.string().min(1), tool: z.string(), tool_kind: ToolKind, input: z.unknown() }),
   z.object({ kind: z.literal(EventKind.enum.turn_end), reason: StopReason }),
   z.object({ kind: z.literal(EventKind.enum.error), code: z.string().min(1), message: z.string() }),

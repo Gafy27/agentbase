@@ -22,9 +22,9 @@ export interface AdapterOptions {
   reconnect: Reconnect;
   machine: string;
   policy: PermissionMode;
-  /** The profile's protocol version to answer when the client asks for one this adapter does not implement (P21.5). */
+  /** The profile's protocol version to answer when the client asks for one this adapter does not implement. */
   preferredVersion?: number;
-  /** The profile's rewrite of the client's cwd before the project is resolved (P21.5). Identity when no profile says otherwise. */
+  /** The profile's rewrite of the client's cwd before the project is resolved. Identity when no profile says otherwise. */
   normalizeCwd?: (cwd: string) => string;
   /** A repository to use when the client's cwd is not inside one (`agentbase acp --cwd`). A cwd inside a repository always wins. */
   fallbackCwd?: string;
@@ -39,13 +39,13 @@ type ApprovalEvent = Extract<StoredEvent, { kind: typeof EventKind.enum.approval
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Allowed only by the option the client selected to allow once. A cancel, the reject option, or any other reply is a deny (P21.4). */
+/** Allowed only by the option the client selected to allow once. A cancel, the reject option, or any other reply is a deny. */
 const decisionOf = (value: unknown): Decision => {
   const reply = PermissionReply.safeParse(value);
   return reply.success && "optionId" in reply.data.outcome && reply.data.outcome.optionId === OptionId.enum.allow_once ? Decision.enum.allow : Decision.enum.deny;
 };
 
-/** An error event the server stored. A code that names a cause is that cause's one text (P21.5); any other error keeps its message. */
+/** An error event the server stored. A code that names a cause is that cause's one text; any other error keeps its message. */
 const errorOf = (event: Extract<StoredEvent, { kind: typeof EventKind.enum.error }>, machine: string): RpcFailure => {
   const cause = Cause.safeParse(event.code);
   return cause.success ? failure(cause.data, machine) : new RpcFailure(Protocol.rpc.internal, event.message);
@@ -221,7 +221,7 @@ export function createAdapter(opts: AdapterOptions) {
   };
 
   /**
-   * Asks the client about one tool call the hook holds (P21.4), then sends the decision to the server, which releases the hook. It runs
+   * Asks the client about one tool call the hook holds, then sends the decision to the server, which releases the hook. It runs
    * alongside the turn, so the turn does not wait on the person at the client, and a cancelled turn does not wait on a client that never
    * answers. An answer that comes after the hook has given up is refused by the server and logged.
    */

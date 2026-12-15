@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Config, type ServiceAde } from "../config.ts";
-import { AdeBusyError, BUSY_MARK, PROBE_FAILED_MARK, compareVersions, installService, installScript, pairService, parseVersion, readServer, readStaged, rootScript, setupId, stageScript, STAGED_MARK, startScript, Version, type AdeOps, type ServiceAdeDef, type Staged } from "./core.ts";
+import { AGENTBASE_PROBE_DIR, AdeBusyError, BUSY_MARK, PROBE_FAILED_MARK, compareVersions, installService, installScript, pairService, parseVersion, readServer, readStaged, rootScript, serviceSettings, setupId, stageScript, STAGED_MARK, startScript, Version, type AdeOps, type ServiceAdeDef, type Staged } from "./core.ts";
 import { asRoot } from "../sandbox/adapter.ts";
 
 const V = (v: string) => Version.parse(v);
-const svc: ServiceAde = Config.parse({}).ades.t3;
+const svc: ServiceAde = { ...Config.parse({}).ades.t3, unit: "agentbase-demo", probeDir: AGENTBASE_PROBE_DIR };
 
 /** A definition with a fixed link and code, for the flows. */
 const def: ServiceAdeDef = {
@@ -314,4 +314,27 @@ test("the service's agents use their default homes, where agentbase keeps their 
   const env = { HOME: home, PATH: "/usr/bin:/bin", CLAUDE_CONFIG_DIR: "/elsewhere/claude", CODEX_HOME: "/elsewhere/codex", GROK_HOME: "/elsewhere/grok" };
   const seen = execFileSync("/bin/sh", [join(home, ".local/share/demo-agentbase/start")], { env, encoding: "utf8" }).trim();
   assert.equal(seen, "homes:unset:unset:unset");
+});
+
+test("a unit and probe directory left unset are agentbase's own, or the provider's activity directory", () => {
+  const cfg = Config.parse({});
+  const plain = serviceSettings(def, cfg, {});
+  assert.equal(plain.unit, "agentbase-demo");
+  assert.equal(plain.probeDir, AGENTBASE_PROBE_DIR);
+  assert.equal(serviceSettings(def, cfg, { activityProbeDir: () => "/opt/guest/activity.d" }).probeDir, "/opt/guest/activity.d");
+  const set = serviceSettings(def, Config.parse({ ades: { t3: { unit: "mine", probeDir: "/srv/probes" } } }), { activityProbeDir: () => "/opt/guest/activity.d" });
+  assert.deepEqual([set.unit, set.probeDir], ["mine", "/srv/probes"]);
+});
+
+test("an install moves away from the unit and probe directory an older build used", () => {
+  const old = { ...def, legacy: { units: ["demo-old"], probeDirs: ["/var/lib/old/activity.d"] } };
+  const root = rootScript(old, svc, V("0.1.12"), "systemd", staged({ first: true }));
+  const stop = root.indexOf("systemctl disable --now -q demo-old");
+  assert.ok(stop > 0, "the old unit is stopped and disabled");
+  assert.ok(root.includes("rm -f /etc/systemd/system/demo-old.service"));
+  assert.ok(stop < root.indexOf(`systemctl start ${svc.unit}`), "before the new unit starts");
+  assert.ok(root.includes("rm -f /var/lib/old/activity.d/demo"), "the probe leaves the old directory");
+  assert.ok(stageScript(old, svc, V("0.1.12"), "systemd").includes("systemctl is-active -q demo-old"), "a running old unit counts as running, so a busy ADE is not moved");
+  const same = { ...def, legacy: { units: [svc.unit], probeDirs: [svc.probeDir] } };
+  assert.ok(!rootScript(same, svc, V("0.1.12"), "systemd", staged({ first: true })).includes("disable --now"), "a legacy name equal to the current one is left alone");
 });

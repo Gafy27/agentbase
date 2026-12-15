@@ -1,16 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { REPO_CONNECTORS } from "./constants.ts";
 import { ApiReply, Connector, DesktopSettings, Machine, PairingLink, PtyData, ServiceAdes, Subscriptions } from "./schemas.ts";
 
-test("repository connectors include GitHub, GitLab and Bitbucket", () => {
-  assert.deepEqual([...REPO_CONNECTORS], ["github", "gitlab", "bitbucket"]);
+test("a connector is a git forge only when the server says so", () => {
+  assert.equal(Connector.parse({ name: "gitlab", connect: "secret", git: true }).git, true);
+  assert.equal(Connector.parse({ name: "firecrawl", connect: "secret" }).git, false);
 });
 
-test("a machine must name a known provider and a state the server reports", () => {
+test("a machine must name a provider and a state the server reports", () => {
   const base = { name: "dev", provider: "e2b", state: "running", kind: "sandbox", paired_ades: [] };
   assert.equal(Machine.parse(base).name, "dev");
-  assert.throws(() => Machine.parse({ ...base, provider: "aws" }));
+  assert.throws(() => Machine.parse({ ...base, provider: "" }));
   assert.throws(() => Machine.parse({ ...base, state: "ready" }));
   assert.equal(Machine.parse({ ...base, state: "paused" }).state, "paused");
 });

@@ -1,4 +1,4 @@
-// A port a sandbox publishes, and the address a computer reaches it at (the shape of SshAccess in src/local/tunnel.ts). A provider that can
+// A port a sandbox publishes, and the address a computer reaches it at. A provider that can
 // publish a port gives the `publishPort` call (its own folder, src/sandbox/<name>/driver.ts); one that cannot leaves it out, and a caller
 // that needs a port says so by the provider's name.
 

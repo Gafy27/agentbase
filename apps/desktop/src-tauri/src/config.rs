@@ -8,7 +8,8 @@ use std::path::PathBuf;
 // Defaults for the values the server's config schema (src/config.ts) fills in when config.json leaves them out.
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 3000;
-// The CLI reads config.json from here (src/cli/config.ts: configPath), so the shell does too.
+// The CLI reads config.json from AGENTBASE_HOME, else ~/.agentbase (src/config.ts: dataDir), so the shell does too.
+const HOME_ENV: &str = "AGENTBASE_HOME";
 const DATA_DIR: &str = ".agentbase";
 const SERVER_FILE: &str = "config.json";
 const DESKTOP_FILE: &str = "desktop.json";
@@ -22,7 +23,10 @@ struct ServerFile {
 }
 
 fn data_dir() -> PathBuf {
-    std::env::home_dir().unwrap_or_default().join(DATA_DIR)
+    match std::env::var_os(HOME_ENV) {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => std::env::home_dir().unwrap_or_default().join(DATA_DIR),
+    }
 }
 
 fn read_server_file() -> Result<ServerFile, String> {

@@ -1,32 +1,17 @@
 // The few pieces every view uses: a status word with its dot, a button, a notice, and a provider or agent logo.
 
 import { useEffect, type ButtonHTMLAttributes, type ReactNode } from "react";
-import claudeCode from "../assets/logos/claude-code.svg";
-import codex from "../assets/logos/codex.svg";
-import github from "../assets/logos/github.svg";
-import gitlab from "../assets/logos/gitlab.svg";
-import bitbucket from "../assets/logos/bitbucket.svg";
-import grok from "../assets/logos/grok.svg";
-import e2b from "../assets/logos/e2b.png";
-import daytona from "../assets/logos/daytona.png";
-import freestyle from "../assets/logos/freestyle.png";
-import instabox from "../assets/logos/instabox.svg";
-import vercel from "../assets/logos/vercel.svg";
 
-/** The logo of each agent, repository connector and sandbox provider, by the name the API uses. A name without a logo shows none. */
-const LOGOS: Record<string, string> = {
-  "claude-code": claudeCode,
-  codex,
-  grok,
-  github,
-  gitlab,
-  bitbucket,
-  e2b,
-  daytona,
-  freestyle,
-  instabox,
-  vercel,
-};
+/**
+ * The logo of each agent, repository connector and sandbox provider, by the name the API uses: the file in assets/logos named after it
+ * (claude-code.svg for claude-code). A new provider's logo is one file there; a name without a logo shows none.
+ */
+const LOGOS: Record<string, string> = Object.fromEntries(
+  Object.entries(import.meta.glob<string>("../assets/logos/*.{svg,png}", { eager: true, import: "default" })).map(([path, url]) => [
+    path.slice(path.lastIndexOf("/") + 1).replace(/\.[^.]+$/, ""),
+    url,
+  ]),
+);
 
 export function Logo({ name, size = 18 }: { name: string; size?: number }) {
   const src = LOGOS[name];

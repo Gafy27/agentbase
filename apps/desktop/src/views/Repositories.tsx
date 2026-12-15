@@ -1,10 +1,9 @@
-// Repositories: GitHub, GitLab and Bitbucket. Connect opens the connector's form; the token is sent once and the API seals it.
+// Repositories: every git forge the server registers (GitHub, GitLab, Bitbucket, ...). Connect opens the connector's form; the token is sent once and the API seals it.
 
 import { useState, type FormEvent } from "react";
 import { z } from "zod";
 import { api } from "../api/index.ts";
 import { seg } from "../api/client.ts";
-import { REPO_CONNECTORS } from "../constants.ts";
 import { useLoad } from "../hooks.ts";
 import { Connection, ConnectionSaved, Connections, Connectors, type Connector } from "../schemas.ts";
 import { Button, Dialog, Logo, Notice, Status } from "../components/ui.tsx";
@@ -14,7 +13,7 @@ export function RepositoriesView() {
   const connections = useLoad(() => api.call("GET", "/connections", Connections), []);
   const [form, setForm] = useState<string | null>(null);
   const [error, setError] = useState<string | undefined>();
-  const repos = (connectors.data ?? []).filter((c) => (REPO_CONNECTORS as readonly string[]).includes(c.name));
+  const repos = (connectors.data ?? []).filter((c) => c.git);
 
   async function disconnect(connection: Connection) {
     setError(undefined);

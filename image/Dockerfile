@@ -1,7 +1,7 @@
-# The service's base image (P3.1 D1, P6.1). Its name is agentbase-<first 12 hex of sha256 of the RUN steps below, ARGs filled in>, so a
-# changed step is a new image. InstaBox, Freestyle, Agent37, boxd, Boat and Vercel build it from these RUN steps the first time a connection needs it; E2B and
-# Daytona need it built from this file and published under that name (npm run release-check prints it). The image must hold no
-# sign-in (P6.1 D2). Harness versions are pinned because headless flags change between releases (P3.2 B-10): bump them here.
+# The service's base image. Its name is agentbase-<first 12 hex of sha256 of the RUN steps below, ARGs filled in>, so a
+# changed step is a new image. Every provider builds it on the account the first time a connection needs it: E2B (a template) and
+# Daytona (a snapshot) from this file, InstaBox, Freestyle, Agent37, boxd, Boat and Vercel from its RUN steps. The image must hold no
+# sign-in. Harness versions are pinned because headless flags change between releases: bump them here.
 # Grok is xAI's unified CLI, as its own installer (https://x.ai/cli/unified/install.sh) fetches it: the binary is agent-host, checked against
 # the release's .sha256 of the decoded bytes, and run as grok. Its version is the one src/agents/grok was checked against: bump them together.
 FROM node:22-bookworm-slim

@@ -1,4 +1,4 @@
-// The registry of client profiles. A new client is one file here and one in docs/acp-clients.md; the profile id enum is read from this list.
+// The registry of client profiles. A new client is one file here and one in docs/acp.md; the profile id enum is read from this list.
 
 import { z } from "zod";
 import { generic } from "./generic.ts";

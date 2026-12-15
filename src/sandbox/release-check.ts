@@ -1,16 +1,14 @@
-// The release check (P6.1 D8). After a tag is published, it starts one sandbox per provider from the image the service would
+// The release check. After a tag is published, it starts one sandbox per provider from the image the service would
 // use, runs the probes below, and destroys the sandbox. It sends no model request and uses no model key. Run it by hand:
 //   npm run release-check
-// It asks for each provider's key on the terminal, hidden; no environment variable is read. The worker itself
-// reads no key from the environment (P8.1 D5); this operator check is the one place that does. It prints the image name each
-// provider needs: E2B and Daytona have it published by hand under that name; the providers that build it from the recipe's RUN steps
-// (InstaBox, Freestyle, Agent37, boxd, Boat) build it here if it is missing.
+// It asks for each provider's key on the terminal, hidden; no environment variable is read. It prints the image name each
+// provider needs and builds it on the account if it is missing.
 
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { DEFAULT_TIMEOUT_MINUTES, KeyedProvider, type SandboxRecord } from "./record.ts";
+import { defaultIdleMinutes, KeyedProvider, type SandboxRecord } from "./record.ts";
 import { Config } from "../config.ts";
 import { AGENT_LIST } from "../agents/registry.ts";
 import { imageName, rootExec, type Driver } from "./adapter.ts";
@@ -193,7 +191,7 @@ async function main(): Promise<number> {
   }
   let failed = 0;
   for (const { provider, key } of keys) {
-    const spec: SandboxRecord = { provider, cpu: null, memory_gib: null, timeout_minutes: DEFAULT_TIMEOUT_MINUTES, image: null, connection: null };
+    const spec: SandboxRecord = { provider, cpu: null, memory_gib: null, timeout_minutes: defaultIdleMinutes(), image: null, connection: null };
     console.log(`${provider}: ${imageName(spec, recipe.image)}`);
     const driver = driverFor(provider, cfg, key, recipe.image);
     const findings = await (async () => {
