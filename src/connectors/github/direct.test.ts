@@ -158,7 +158,7 @@ async function world(t: TestContext) {
   const cacheDir = join(home, "cache");
   // The environment git gets in the sandbox: the hook's settings, with the helper pointed at the stand-in's host and this test's token file.
   const gitEnv = (cacheDirPath: string): Record<string, string> => ({
-    ...(githubHooks().sandbox!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "" }) as Record<string, string>),
+    ...assembleGitSandbox([{ provider: githubGitProvider, token: "" }]).env,
     PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1", AGENTBASE_GIT_CACHE_DIR: cacheDirPath,
     GIT_CONFIG_COUNT: "3",
     GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "",
@@ -172,7 +172,7 @@ type World = Awaited<ReturnType<typeof world>>;
 
 /** Writes the GitHub cache entry the launch writes for a token. Returns the cache dir gitEnv should use. */
 function placeToken(w: World, token: string, subdir = "default"): string {
-  const files = githubHooks().sandboxFiles!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "", key: token }).files;
+  const files = assembleGitSandbox([{ provider: githubGitProvider, token }]).files;
   const file = files.find((f) => f.path === CACHE_FILE)!;
   const dir = join(w.cacheDir, subdir);
   mkdirSync(dir, { recursive: true });
@@ -193,17 +193,20 @@ test("GitHub is a personal token connection, like Bitbucket: a direct credential
 });
 
 test("the token is in the sandbox's token file alone, owner-only; the environment carries git's settings and no token", () => {
-  const files = githubHooks().sandboxFiles!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "", key: WRITE_TOKEN }).files;
+  const files = assembleGitSandbox([{ provider: githubGitProvider, token: WRITE_TOKEN }]).files;
   const file = files.find((f) => f.path === CACHE_FILE)!;
   assert.equal(file.mode, "600", "the token file is written owner-only");
   assert.deepEqual(JSON.parse(file.content), { id: "github", hosts: ["github.com"], username: "x-access-token", token: WRITE_TOKEN });
-  const env = githubHooks().sandbox!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "" }) as Record<string, string>;
+  const env = assembleGitSandbox([{ provider: githubGitProvider, token: WRITE_TOKEN }]).env;
   assert.ok(!Object.values(env).some((v) => v.includes(WRITE_TOKEN)), "the token is not in the environment");
   assert.equal(files.filter((f) => f.content.includes(WRITE_TOKEN)).length, 1, "the token is in the token file alone");
 });
 
-test("a connection with no key is refused by the hook: the launch never writes a sandbox without its token", () => {
-  assert.throws(() => githubHooks().sandboxFiles!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "" }), /token was not opened/);
+test("GitHub's connector places nothing itself: the shared git assembly writes the token, the helper and gh", () => {
+  const hooks = githubHooks();
+  assert.equal(hooks.sandbox, undefined);
+  assert.equal(hooks.sandboxFiles, undefined);
+  assert.equal(hooks.systemFiles, undefined);
 });
 
 // --- real git, through the helper, against the stand-in ---
@@ -287,7 +290,7 @@ test("gh gets the token for its own run only: the wrapper sets GH_TOKEN for the 
 });
 
 test("the system files put git's helper and gh's wrapper where every shell finds them, with no token in them (docs/connectors.md)", () => {
-  const system = githubHooks().systemFiles!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "", key: WRITE_TOKEN });
+  const system = assembleGitSandbox([{ provider: githubGitProvider, token: WRITE_TOKEN }]).systemFiles;
   const config = system.find((f) => f.path === GIT_SYSTEM_CONFIG)!;
   const wrapper = system.find((f) => f.path === GH_WRAPPER)!;
   assert.equal(config.mode, "644");
