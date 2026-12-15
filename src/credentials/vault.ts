@@ -1,6 +1,6 @@
-// Encryption for stored subscription tokens. Owner decision: they are kept in Postgres, encrypted, not in a secret
-// store. AES-256-GCM. The key is sealKey: 32 random bytes, base64. The API and
-// the worker must read the same key. Lose the key and the stored tokens cannot be opened; the owner must sign in again.
+// Encryption for stored secrets (agent logins, provider keys, connector tokens). They are kept in the SQLite database, sealed with
+// AES-256-GCM. The key is sealKey in config.json: 32 random bytes, base64, written by init. Lose the key and the stored secrets
+// cannot be opened; each must be added again.
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { z } from "zod";

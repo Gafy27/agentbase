@@ -1,5 +1,5 @@
 // The sandbox providers. Each is a folder in the common shape (src/sandbox/sandbox.ts), listed in SANDBOX_LIST here. Adding one is
-// a folder and one line here; nothing else names a provider. A worker builds a driver from a key the worker opened for one connection, so it
+// a folder and one line here; nothing else names a provider. The server builds a driver from a key it opened for one connection, so it
 // never reads a provider key from its environment.
 
 import { z } from "zod";

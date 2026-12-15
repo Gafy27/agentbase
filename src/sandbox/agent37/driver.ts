@@ -14,7 +14,7 @@ const STATES: Partial<Record<string, ListedState>> = { running: "running", sleep
 /** States an instance does not come back from. */
 const ENDED = new Set<string>(["failed", "deleting", "deleted"] satisfies Agent37Status[]);
 
-/** the client is built with the key the worker opened for it; nothing is read from the environment. */
+/** the client is built with the key the server opened for it; nothing is read from the environment. */
 export function agent37Driver(cfg: Config, apiKey: string, base: string): Driver {
   const agent37 = agent37Client(cfg.agent37, apiKey, agent37Options(cfg));
   const instance = (template: string, extra: { resources?: { cpu: number; memory: number }; metadata?: Record<string, string> } = {}) =>

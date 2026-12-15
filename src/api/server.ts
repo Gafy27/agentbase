@@ -161,9 +161,9 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   },
 
   "GET /subscriptions": async (c) => [200, listSubscriptions(c.db, c.user)],
-  // The sizes each sandbox provider allows (src/sandbox/sandbox.ts), so a form offers only those.
-  /** The registered agents, so clients list them instead of keeping their own copy: name, label, CLI binary, login provider and models. */
+  // The registered agents, so clients list them instead of keeping their own copy: name, label, CLI binary, login provider and models.
   "GET /agents": async () => [200, AGENT_LIST.map((a) => ({ name: a.name, label: a.label, binary: a.binary, provider: a.login.provider, apiKey: a.login.fromApiKey !== undefined, models: a.models }))],
+  // The sizes each sandbox provider allows (src/sandbox/sandbox.ts), so a form offers only those, and the fields of a key with several.
   "GET /sandbox-providers": async () => [200, SANDBOX_LIST.map((p) => ({ name: p.name, sizes: p.limits.sizes, ...(p.keyFields && { keyFields: p.keyFields }) }))],
 
   // The login file of an agent, which the person copies into their sandboxes (src/agents/login.ts). The token is never sent back.

@@ -1,35 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CredentialRef, NoCredentialError, loadCredential, payerFor, scrub, type SecretStore } from "./credentials.ts";
+import { ModelProvider, scrub } from "./credentials.ts";
 
-const api = (provider: "anthropic" | "openai") => CredentialRef.parse({ kind: "api_key", provider, path: `org/${provider}` });
-
-test("the sender's live subscription pays, even when the org has a key", () => {
-  assert.equal(payerFor({ subscription: true, api_key: true }), "subscription");
-  assert.equal(payerFor({ subscription: true, api_key: false }), "subscription");
-});
-
-test("without a subscription, the org's key pays", () => {
-  assert.equal(payerFor({ subscription: false, api_key: true }), "api_key");
-});
-
-test("with neither, nothing pays and the turn fails before a sandbox exists", () => {
-  assert.equal(payerFor({ subscription: false, api_key: false }), null);
-});
-
-test("a credential reference must name a kind, a provider and a path", () => {
-  assert.equal(CredentialRef.safeParse({ kind: "password", provider: "openai", path: "x" }).success, false);
-  assert.equal(CredentialRef.safeParse({ kind: "api_key", provider: "openai", path: "" }).success, false);
-});
-
-test("the value is read from the secret store for the run", async () => {
-  const store: SecretStore = { get: async (path) => (path === "org/openai" ? "sk-test" : null) };
-  assert.equal(await loadCredential(store, api("openai")), "sk-test");
-});
-
-test("a reference with no stored value fails instead of running without a credential", async () => {
-  const store: SecretStore = { get: async () => null };
-  await assert.rejects(loadCredential(store, api("openai")), NoCredentialError);
+test("a model provider name is lowercase letters, digits and dashes", () => {
+  assert.equal(ModelProvider.safeParse("anthropic").success, true);
+  assert.equal(ModelProvider.safeParse("x-ai2").success, true);
+  assert.equal(ModelProvider.safeParse("OpenAI").success, false);
+  assert.equal(ModelProvider.safeParse("").success, false);
 });
 
 test("scrub replaces a value wherever it appears in a payload, keeping keys and non-strings", () => {

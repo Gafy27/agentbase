@@ -246,7 +246,7 @@ async function disconnect(args: string[]): Promise<void> {
 }
 
 /**
- * `login <agent> [--api-key]` (owner-only): the agent's login on this computer, as the agent keeps it (src/agents/<name>/login.ts),
+ * `login <agent> [--api-key]`: the agent's login on this computer, as the agent keeps it (src/agents/<name>/login.ts),
  * or with --api-key a key typed hidden, made into the agent's login file. It is sent to the service, which stores it sealed. A sign-in holds
  * the refresh token too, which is what lets a sandbox keep the login current.
  */

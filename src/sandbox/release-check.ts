@@ -1,8 +1,7 @@
 // The release check. After a tag is published, it starts one sandbox per provider from the image the service would
 // use, runs the probes below, and destroys the sandbox. It sends no model request and uses no model key. Run it by hand:
 //   npm run release-check
-// It asks for each provider's key on the terminal, hidden; no environment variable is read. The worker itself
-// reads no key from the environment; this operator check is the one place that does. It prints the image name each
+// It asks for each provider's key on the terminal, hidden; no environment variable is read. It prints the image name each
 // provider needs: E2B and Daytona have it published by hand under that name; the providers that build it from the recipe's RUN steps
 // (InstaBox, Freestyle, Agent37, boxd, Boat) build it here if it is missing.
 

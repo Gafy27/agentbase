@@ -14,7 +14,7 @@ const FIREWALL: FirewallSpec = { rules: [{ action: "allow", source: {}, destinat
 /** The states a listing reports. A VM between states (starting, pausing) reports none: the next sync reads it again. */
 const STATES: Partial<Record<VmState, ListedState>> = { running: "running", paused: "paused", stopped: "paused" };
 
-/** the client is built with the key the worker opened for it; nothing is read from the environment. */
+/** the client is built with the key the server opened for it; nothing is read from the environment. */
 export function freestyleDriver(cfg: Config, apiKey: string, base: string): Driver {
   const freestyle = new Freestyle({ apiKey });
   /** One command run to completion. Freestyle's own limit is 30 s unless one is sent; a status of null means that limit ended it. */

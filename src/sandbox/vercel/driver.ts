@@ -24,7 +24,7 @@ const KEEP = 0;
 
 const isMissing = (err: unknown) => err instanceof APIError && (err.response.status === 404 || err.response.status === 410);
 
-/** every call takes the key the worker opened for it (a team, a project and a token); nothing is read from the environment. */
+/** every call takes the key the server opened for it (a team, a project and a token); nothing is read from the environment. */
 export function vercelDriver(cfg: Config, apiKey: string, base: string): Driver {
   const creds = parseVercelKey(apiKey);
   const v = cfg.vercel;

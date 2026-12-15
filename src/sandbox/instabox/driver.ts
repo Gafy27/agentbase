@@ -14,7 +14,7 @@ import { runSteps } from "../provision.ts";
 /** The states a listing reports. A sandbox between states (starting, suspending, ...) reports none: the next sync reads it again. */
 const STATES: Partial<Record<MachineState, ListedState>> = { running: "running", suspended: "paused", stopped: "paused" };
 
-/** every call takes the key the worker opened for it; nothing is read from the environment. */
+/** every call takes the key the server opened for it; nothing is read from the environment. */
 export function instaboxDriver(cfg: Config, apiKey: string, base: string): Driver {
   const attach = (id: string, resume: boolean) => Sandbox.connect(id, { apiKey, resume });
   const buildMs = cfg.timeouts.imageBuildMinutes * 60_000;

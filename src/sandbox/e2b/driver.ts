@@ -1,5 +1,5 @@
 // E2B. CPU and memory are fixed per template build, so a sized spec names a template variant of its image.
-// Pausing keeps memory; every exec renews the timeout, so auto-pause fires only after the worker stops polling.
+// Pausing keeps memory; every exec renews the timeout, so auto-pause fires only after the server stops polling.
 
 import { readFileSync } from "node:fs";
 import { GuestUnresponsiveError, NotFoundError, Sandbox, Template } from "e2b";
@@ -41,7 +41,7 @@ const SERVICE_READY = [
   "exit 1",
 ].join("\n");
 
-/** every call takes the key the worker opened for it; nothing is read from the environment. */
+/** every call takes the key the server opened for it; nothing is read from the environment. */
 export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
   const timeoutMs = cfg.timeouts.safetyNetMinutes * 60_000;
   // A sandbox paused while its guest agent was not responding cannot come back with its memory (the SDK's GuestUnresponsiveError). The

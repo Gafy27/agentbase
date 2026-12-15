@@ -29,7 +29,7 @@ const clientFor = (cfg: Config, apiKey: string) => {
   return client;
 };
 
-/** every call takes the key the worker opened for it; nothing is read from the environment. */
+/** every call takes the key the server opened for it; nothing is read from the environment. */
 export function boxdDriver(cfg: Config, apiKey: string, base: string): Driver {
   const boxd = clientFor(cfg, apiKey);
   const callMs = cfg.timeouts.providerCallSeconds * 1000;

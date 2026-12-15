@@ -11,7 +11,7 @@ import { DOCKERFILE } from "../provision.ts";
 /** The states a listing reports. A sandbox between states (starting, stopping, archiving, ...) reports none: the next sync reads it again. */
 const STATES: Partial<Record<SandboxState, ListedState>> = { started: "running", stopped: "paused", paused: "paused", archived: "paused" };
 
-/** the client is built with the key the worker opened for it; nothing is read from the environment. */
+/** the client is built with the key the server opened for it; nothing is read from the environment. */
 export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver {
   const daytona = new Daytona({ apiKey });
   return {
