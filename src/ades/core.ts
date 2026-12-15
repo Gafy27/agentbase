@@ -37,6 +37,8 @@ export interface AdeOps {
  * A preload reads it (named by PUBLIC_URL_ENV) to know which requests came through the published port. It is replaced by a rename.
  */
 export const PUBLIC_URL_FILE = "public-url";
+/** The file, beside the launcher, that holds the PATH the provider's exec gives the sandbox user: the launcher runs the service with it. */
+export const PATH_FILE = "path";
 /** The variable the launcher sets, for a preload, to the path of PUBLIC_URL_FILE. */
 export const PUBLIC_URL_ENV = "AGENTBASE_PUBLIC_URL_FILE";
 
@@ -159,7 +161,12 @@ function parts(def: ServiceAdeDef, svc: ServiceAde) {
   const launcher = [
     "#!/bin/sh",
     "set -eu",
-    'export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"',
+    // The service starts the agent CLIs (T3 runs claude and codex), so it gets the PATH agentbase's own commands run with on this sandbox,
+    // which the stage step records (PATH_FILE): that is where the image put them, which differs by provider (an npm prefix, a version
+    // manager). The fixed entries are the floor, for a setup from before the record.
+    `recorded=$(cat "${dir}/${PATH_FILE}" 2>/dev/null || true)`,
+    'PATH="$HOME/.local/bin${recorded:+:$recorded}:/usr/local/bin:/usr/bin:/bin"',
+    "export PATH",
     // The preload is loaded by the launcher, so both supervisors (the systemd unit runs this launcher too) get it.
     ...(preload ? [`export ${PUBLIC_URL_ENV}="${dir}/${PUBLIC_URL_FILE}"`, `export NODE_OPTIONS="${preload.option(`${dir}/${preload.file}`)}"`] : []),
     ...identityLines(def),
@@ -250,6 +257,9 @@ export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Versio
     ...identityLines(def),
     'new=$(mktemp -d)',
     "busy=0",
+    // The PATH this exec runs with, absolute entries only (an empty or relative entry would search the service's working directory).
+    "recorded=; set -f; IFS=:; for entry in $PATH; do case \"$entry\" in /*) recorded=\"${recorded:+$recorded:}$entry\" ;; esac; done; unset IFS; set +f",
+    `printf '%s\\n' "$recorded" > "$new/${PATH_FILE}"`,
     `cat > "$new/${def.name}-probe" <<'__PROBE_EOF__'`,
     p.probe.replace(/\n$/, ""),
     "__PROBE_EOF__",
@@ -259,6 +269,7 @@ export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Versio
     ...(version ? [`if [ "$(readlink ${svc.bin})" != "${svc.prefix}/$v/${def.binary}" ]; then relink=1; fi`] : []),
     "changed=0",
     `cmp -s "$new/${def.name}-probe" "$probe" || changed=1`,
+    `cmp -s "$new/${PATH_FILE}" "$dir/${PATH_FILE}" || changed=1`,
     ...(p.preload ? [`cmp -s "$new/${p.preload.file}" "$dir/${p.preload.file}" || changed=1`] : []),
     ...(supervisor === "systemd" ? [`cmp -s "$new/${def.name}.service" /etc/systemd/system/${svc.unit}.service || changed=1`] : []),
     `[ "$(cat "$dir/setup" 2>/dev/null)" = "${id}" ] || changed=1`,
@@ -291,6 +302,8 @@ export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Versio
     "S",
     '  chmod 0700 "$dir/start"',
     ...(supervisor === "process" ? [`  cat > "$dir/run" <<'R'`, `#!/bin/sh`, `while :; do sh "$HOME/.local/share/${def.name}-agentbase/start"; sleep 3; done`, "R"] : []),
+    `  cp "$new/${PATH_FILE}" "$dir/${PATH_FILE}.new"`,
+    `  mv -f "$dir/${PATH_FILE}.new" "$dir/${PATH_FILE}"`,
     ...(p.preload ? [`  cp "$new/${p.preload.file}" "$dir/${p.preload.file}.new"`, `  mv -f "$dir/${p.preload.file}.new" "$dir/${p.preload.file}"`] : []),
     "  )",
     `  echo "${STAGED_MARK} $new $relink $changed $running $first"`,

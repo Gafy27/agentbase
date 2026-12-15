@@ -243,3 +243,39 @@ test("the stage step runs the new probe with its runtime and the server's data d
   assert.ok(!s.includes("python3"));
   assert.ok(s.indexOf(PROBE_FAILED_MARK) > 0 && s.indexOf(BUSY_MARK) > 0);
 });
+
+test("the service runs with the PATH the provider's exec gives the sandbox user, absolute entries only, so it finds the agent CLIs wherever the image put them", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = mkdtempSync(join(tmpdir(), "ade-path-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const printer: ServiceAdeDef = { ...def, launch: () => "printenv PATH" };
+  const local = { ...svc, workdir: "$HOME/workspace", probeDir: join(home, "probe.d"), bin: join(home, "bin", "demo") };
+  const env = { HOME: home, PATH: `/opt/agents/bin::.:relative/bin:${process.env.PATH}` };
+  const out = execFileSync("/bin/sh", ["-c", stageScript(printer, local, null, "process")], { env, encoding: "utf8" });
+  assert.match(out, new RegExp(`^${STAGED_MARK} `, "m"));
+  const recorded = readFileSync(join(home, ".local/share/demo-agentbase/path"), "utf8").trim();
+  assert.equal(recorded, `/opt/agents/bin:${process.env.PATH}`, "empty and relative entries are dropped");
+  const seen = execFileSync("/bin/sh", [join(home, ".local/share/demo-agentbase/start")], { env: { HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8" }).trim();
+  assert.equal(seen, `${home}/.local/bin:${recorded}:/usr/local/bin:/usr/bin:/bin`, "a systemd unit or a bare exec still gets the recorded PATH");
+
+  // What the root and start steps leave behind, so the next stage step sees this setup in place.
+  const { mkdirSync, copyFileSync, writeFileSync } = await import("node:fs");
+  const stagedDir = out.match(new RegExp(`^${STAGED_MARK} (\\S+)`, "m"))![1]!;
+  mkdirSync(local.probeDir, { recursive: true });
+  copyFileSync(join(stagedDir, "demo-probe"), join(local.probeDir, "demo"));
+  writeFileSync(join(home, ".local/share/demo-agentbase/setup"), `${setupId(printer, local)}\n`);
+  rmSync(stagedDir, { recursive: true, force: true });
+  const again = execFileSync("/bin/sh", ["-c", stageScript(printer, local, null, "process")], { env, encoding: "utf8" });
+  assert.match(again, new RegExp(`^${STAGED_MARK} \\S+ 0 0 `, "m"), "the same PATH is no change");
+  const moved = execFileSync("/bin/sh", ["-c", stageScript(printer, local, null, "process")], { env: { ...env, PATH: `/opt/other/bin:${process.env.PATH}` }, encoding: "utf8" });
+  assert.match(moved, new RegExp(`^${STAGED_MARK} \\S+ 0 1 `, "m"), "a new PATH is a change, so the service restarts with it");
+  for (const o of [again, moved]) rmSync(o.match(new RegExp(`^${STAGED_MARK} (\\S+)`, "m"))![1]!, { recursive: true, force: true });
+});
+
+test("a launcher from before the PATH record still starts with the fixed floor", () => {
+  const s = stageScript(def, svc, null, "process");
+  assert.ok(s.includes('PATH="$HOME/.local/bin${recorded:+:$recorded}:/usr/local/bin:/usr/bin:/bin"'));
+});
