@@ -2,11 +2,13 @@
 // CPU and memory can be set only when creating from an image, not from a snapshot, so the snapshot's size applies.
 
 import { randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Daytona, DaytonaNotFoundError, Image, type SandboxState } from "@daytonaio/sdk";
 import type { Config } from "../../config.ts";
 import { imageName, TAG, type Driver, type ListedState } from "../adapter.ts";
-import { DOCKERFILE } from "../provision.ts";
+import { dockerfileText } from "../provision.ts";
 
 /** The states a listing reports. A sandbox between states (starting, stopping, archiving, ...) reports none: the next sync reads it again. */
 const STATES: Partial<Record<SandboxState, ListedState>> = { started: "running", stopped: "paused", paused: "paused", archived: "paused" };
@@ -26,7 +28,15 @@ export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver
     },
     async buildImage(name, _steps, log) {
       // Built from the same Dockerfile the other providers take their RUN steps from, so the snapshot holds the same tools.
-      await daytona.snapshot.create({ name, image: Image.fromDockerfile(fileURLToPath(DOCKERFILE)) }, { onLogs: log });
+      // The SDK reads a file, so the Dockerfile with the configured ARG values is written to a directory of its own and removed after.
+      const dir = mkdtempSync(join(tmpdir(), "agentbase-image-"));
+      try {
+        const file = join(dir, "Dockerfile");
+        writeFileSync(file, dockerfileText(cfg.image.args));
+        await daytona.snapshot.create({ name, image: Image.fromDockerfile(file) }, { onLogs: log });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     },
     async create(spec, tag) {
       const box = await daytona.create({

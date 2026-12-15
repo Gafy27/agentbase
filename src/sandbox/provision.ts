@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { AGENT_LIST } from "../agents/registry.ts";
+import { runtimeConfig } from "../runtime.ts";
 
 /** The base image's Dockerfile (image/Dockerfile). The recipe is read from it, and a provider that builds Dockerfiles (E2B, Daytona) builds it as it is. */
 export const DOCKERFILE = new URL("../../image/Dockerfile", import.meta.url);
@@ -175,5 +176,19 @@ export function parseRecipe(dockerfile: string): Recipe {
   return { image: `agentbase-${createHash("sha256").update(steps.join("\n")).digest("hex").slice(0, HASH_LENGTH)}`, steps };
 }
 
-/** The recipe of image/Dockerfile. */
-export const loadRecipe = () => parseRecipe(readFileSync(DOCKERFILE, "utf8"));
+/**
+ * A Dockerfile with ARG defaults replaced by `args` (config.json's image.args). An ARG the file does not declare throws, so a misspelled
+ * override is not dropped silently.
+ */
+export function renderDockerfile(text: string, args: Readonly<Record<string, string>>): string {
+  const declared = new Set([...text.matchAll(/^ARG\s+(\w+)=/gm)].map((m) => m[1]!));
+  const unknown = Object.keys(args).filter((name) => !declared.has(name));
+  if (unknown.length > 0) throw new Error(`image.args names ${unknown.join(", ")}, which image/Dockerfile does not declare (it has ${[...declared].join(", ")})`);
+  return text.replace(/^ARG\s+(\w+)=\S*$/gm, (line, name: string) => (name in args ? `ARG ${name}=${args[name]}` : line));
+}
+
+/** image/Dockerfile, with the configured ARG values (config.json's image.args) in place of its defaults. */
+export const dockerfileText = (args: Readonly<Record<string, string>> = runtimeConfig().image.args) => renderDockerfile(readFileSync(DOCKERFILE, "utf8"), args);
+
+/** The recipe of image/Dockerfile, with the configured ARG values. */
+export const loadRecipe = (args: Readonly<Record<string, string>> = runtimeConfig().image.args) => parseRecipe(dockerfileText(args));

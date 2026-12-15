@@ -1,12 +1,11 @@
 // E2B. CPU and memory are fixed per template build, so a sized spec names a template variant of its image.
 // Pausing keeps memory; every exec renews the timeout, so auto-pause fires only after the server stops polling.
 
-import { readFileSync } from "node:fs";
 import { GuestUnresponsiveError, NotFoundError, Sandbox, Template } from "e2b";
 import type { Config } from "../../config.ts";
 import { imageName, MIB_PER_GIB, sizedImage, TAG, type Driver } from "../adapter.ts";
 import { PortAddress } from "../port.ts";
-import { DOCKERFILE } from "../provision.ts";
+import { dockerfileText } from "../provision.ts";
 import { quote } from "../shell.ts";
 
 // The process supervisor's loop (src/ades/core.ts, `$HOME/.local/share/<name>-agentbase/run`). systemd is not on this image.
@@ -96,7 +95,7 @@ export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
       // No systemd on this image. The start command brings a process-supervised service back after a cold boot (a pause
       // that kept no memory). It stays running so the loop it starts is not reaped, and it claims `$dir/starting` so a
       // connect does not start a second copy.
-      const template = Template().fromDockerfile(readFileSync(DOCKERFILE, "utf8")).setStartCmd(SERVICE_WATCH, SERVICE_READY);
+      const template = Template().fromDockerfile(dockerfileText(cfg.image.args)).setStartCmd(SERVICE_WATCH, SERVICE_READY);
       await Template.build(template, name, {
         apiKey,
         onBuildLogs: (entry) => log(entry.message),
