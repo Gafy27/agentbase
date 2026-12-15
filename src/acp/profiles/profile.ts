@@ -1,4 +1,4 @@
-// A client profile (P21.5, design 5): what differs for one client, as data that zod checks and two pure functions. A profile receives plain
+// A client profile: what differs for one client, as data that zod checks and two pure functions. A profile receives plain
 // values only. It has no reference to the server, the machine or the event stream, so it cannot reach them. The core reads it through
 // `adapterSettings`, and nothing else in the core knows a profile exists.
 
@@ -6,7 +6,7 @@ import { z } from "zod";
 import { PermissionMode } from "../../agent/approvals.ts";
 import { SandboxId } from "../../sandbox/record.ts";
 
-/** The executable every client starts (design 5). It is the same on every machine. */
+/** The executable every client starts. It is the same on every machine. */
 export const COMMAND = "agentbase";
 
 /** The data of a profile. Checked when the registry loads, so a bad profile fails at startup, not on a thread. */

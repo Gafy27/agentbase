@@ -1,4 +1,4 @@
-// Client profiles (P21.5): the registry checks each profile's data, the cards and entries match the design, and a profile that is not in the
+// Client profiles: the registry checks each profile's data, the cards and entries match the design, and a profile that is not in the
 // registry runs through the same core without any change to it.
 
 import assert from "node:assert/strict";

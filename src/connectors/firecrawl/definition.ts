@@ -1,4 +1,4 @@
-// Firecrawl as a connector definition (P12.1 D9): a sealed key, and the versioned API's scrape, crawl, map, search, extract and batch routes.
+// Firecrawl as a connector definition: a sealed key, and the versioned API's scrape, crawl, map, search, extract and batch routes.
 
 import { z } from "zod";
 import { defineConnector } from "../../gateway/definition.ts";

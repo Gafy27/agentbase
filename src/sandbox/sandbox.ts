@@ -50,8 +50,8 @@ export interface SandboxProvider {
   readonly limits: Limits;
   /** The parts of the key, when it is more than one API key (an account's ids beside its token). Absent: the key is one API key. */
   readonly keyFields?: readonly KeyField[];
-  /** The driver for one call, built from the key the worker opened for it (P8.1 D5). The base is the recipe's image name (src/sandbox/provision.ts). */
+  /** The driver for one call, built from the key the worker opened for it. The base is the recipe's image name (src/sandbox/provision.ts). */
   driver(cfg: Config, apiKey: string, base: string): Driver;
-  /** One cheap read-only call with the key (P8.1 D4). The provider's own error, if any, is thrown as it is. */
+  /** One cheap read-only call with the key. The provider's own error, if any, is thrown as it is. */
   check(apiKey: string): Promise<unknown>;
 }

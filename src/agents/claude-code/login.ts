@@ -1,4 +1,4 @@
-// Claude Code's login (P3.3, P19.4): the shape of its credentials file, and the login on a laptop as Claude Code keeps it. The file holds the
+// Claude Code's login: the shape of its credentials file, and the login on a laptop as Claude Code keeps it. The file holds the
 // refresh token too, which is what lets a sandbox keep the login current.
 
 import { spawnSync } from "node:child_process";

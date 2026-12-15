@@ -1,4 +1,4 @@
-// Automatic base-image provisioning (P6.1). A provider with no Dockerfile build (InstaBox, Freestyle) gets its image from image/Dockerfile's
+// Automatic base-image provisioning. A provider with no Dockerfile build (InstaBox, Freestyle) gets its image from image/Dockerfile's
 // RUN steps: run them in a fresh builder, check the tools, save a snapshot named after the steps. The first sandbox create on a
 // connection whose account has no such snapshot builds it. This file has no SDK import; each driver supplies hasImage and
 // buildImage, which keeps the logic testable with a fake.
@@ -89,7 +89,7 @@ export interface ProvisionOptions {
   progress: (state: BuildState) => Promise<void> | void;
 }
 
-/** A provider error while looking for or building an image. It fails the turn that needed the image (P2.1 D3). */
+/** A provider error while looking for or building an image. It fails the turn that needed the image. */
 export class ImageBuildError extends Error {
   constructor(image: string, cause: unknown) {
     super(`base image ${image}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });

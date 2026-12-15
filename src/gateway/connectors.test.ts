@@ -49,7 +49,7 @@ async function setup() {
 
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 
-test("Firecrawl: the placeholder is swapped for the sealed key and the placeholder is never forwarded (P12.1 D9, L1)", async () => {
+test("Firecrawl: the placeholder is swapped for the sealed key and the placeholder is never forwarded", async () => {
   const t = await setup();
   const res = await request(t.url, FIRECRAWL_HOST, "POST", "/v1/scrape", { ...bearer(t.placeholder), "x-api-key": t.placeholder }, "{}");
   assert.equal(res.status, 200);
@@ -58,7 +58,7 @@ test("Firecrawl: the placeholder is swapped for the sealed key and the placehold
   t.close();
 });
 
-test("a placeholder works only on its own connector's host, and other routes are refused in that connector's shape (L2, D2, D10)", async () => {
+test("a placeholder works only on its own connector's host, and other routes are refused in that connector's shape", async () => {
   const t = await setup();
   const notRoute = await request(t.url, FIRECRAWL_HOST, "POST", "/v1/unknown", bearer(t.placeholder), "{}");
   assert.equal(notRoute.status, 404);

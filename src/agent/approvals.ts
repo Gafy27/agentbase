@@ -1,4 +1,4 @@
-// Approvals (P21.4): the permission policy of an agent session, and the round trip a headless turn makes for each tool call it may not run
+// Approvals: the permission policy of an agent session, and the round trip a headless turn makes for each tool call it may not run
 // alone. The hook (approval-hook.sh, in the sandbox) appends each request to the turn's mailbox and waits for an answer file. The server
 // polls the mailbox (src/agent/turns.ts), the adapter asks the client, and the server writes the answer by write-then-rename. No answer
 // by the deadline is a deny. The sandbox is the boundary, not the hook: an answer file written by the agent itself is accepted.

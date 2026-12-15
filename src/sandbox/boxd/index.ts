@@ -11,7 +11,7 @@ export const boxd: SandboxProvider = {
   supervisor: "process",
   limits: { sizes: { pairs: [[1, 4], [2, 8], [4, 16], [8, 32]] }, defaults: { cpu: null, memory_gib: null }, timeout: { min: 1, max: null } },
   driver: boxdDriver,
-  // The key check has no config of its own (P8.1 D4), so it reaches boxd at the schema's default endpoint.
+  // The key check has no config of its own, so it reaches boxd at the schema's default endpoint.
   check: async (apiKey) => {
     const client = new Boxd({ apiKey, baseURL: Config.parse({}).boxd.api });
     try {

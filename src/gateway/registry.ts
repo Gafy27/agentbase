@@ -1,5 +1,5 @@
-// The only file that names the connector folders (P15.2 D1). Adding a connector is one folder and one line here; the core does not change.
-// Each definition is checked when this file loads, so a bad route or refusal stops the process rather than a request (D3, D6).
+// The only file that names the connector folders. Adding a connector is one folder and one line here; the core does not change.
+// Each definition is checked when this file loads, so a bad route or refusal stops the process rather than a request.
 
 import { type Definition } from "./definition.ts";
 import { checkShape } from "./refuse.ts";
@@ -18,7 +18,7 @@ export function checkDefinition(def: Definition): void {
   if (def.credential !== "sealed" && def.routes.length > 0) throw new Error(`${def.name}: a connector that is not sealed has no proxied route`);
   if (def.credential === "direct" && def.host !== undefined) throw new Error(`${def.name}: a direct connector has no gateway address`);
   if (def.kind === "user-host") {
-    // P15.1 D2: a user-host connector's upstream is the connection's own URL and header, so its routes name neither (D1, D4).
+    // a user-host connector's upstream is the connection's own URL and header, so its routes name neither.
     if (Object.keys(def.upstreams).length > 0) throw new Error(`${def.name}: a user-host connector takes no upstream from env`);
     if (def.credential !== "sealed" || def.rewrite) throw new Error(`${def.name}: a user-host connector seals its credential and rewrites nothing`);
     for (const route of def.routes) {

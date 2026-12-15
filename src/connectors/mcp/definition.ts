@@ -1,4 +1,4 @@
-// An MCP server as a connector definition (P15.1 D1-D5, D8). A person or org adds an https address and one sealed header; every session of
+// An MCP server as a connector definition. A person or org adds an https address and one sealed header; every session of
 // that person or org gets the server through the gateway. The gateway serves one host for all of them, and the path names the connection.
 
 import { z } from "zod";
@@ -9,7 +9,7 @@ export default defineConnector({
   name: "mcp",
   kind: "user-host",
   addressing: "host-and-connection",
-  /** The one gateway address every MCP connection shares (P15.1 D2). Deploys set it; the sandbox reaches it. */
+  /** The one gateway address every MCP connection shares. Deploys set it; the sandbox reaches it. */
   host: "AGENTBASE_MCP_URL",
   upstreams: {},
   routes: [
@@ -17,7 +17,7 @@ export default defineConnector({
     { methods: ["GET", "POST", "DELETE"], path: "/mcp/:connection/*rest", operation: "mcp" },
   ],
   credential: "sealed",
-  /** The client presents the placeholder as a bearer token. The gateway sets the sealed header itself (P15.1 D5). */
+  /** The client presents the placeholder as a bearer token. The gateway sets the sealed header itself. */
   presentedIn: ["authorization"],
   refusal: { body: { error: "{message}" }, types: {} },
   messages: {
@@ -40,7 +40,7 @@ export default defineConnector({
   options: McpOptions,
   defaults: {},
   unit: "server",
-  /** Every server the person can use is wired into the turn, each with its own placeholder (P15.1 G1). */
+  /** Every server the person can use is wired into the turn, each with its own placeholder. */
   perTurn: "all",
   hooks: mcpHooks,
 });

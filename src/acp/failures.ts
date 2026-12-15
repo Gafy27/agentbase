@@ -1,4 +1,4 @@
-// The one text of each failure cause (P21.5, design section 9). Every client shows these texts; only the way a client renders them differs.
+// The one text of each failure cause. Every client shows these texts; only the way a client renders them differs.
 // The detail fills the value a text names: a machine, a count, a commit, or the provider's own message. A cause about an agent also names
 // the agent by its binary, which is also its CLI command (src/cli/main.ts), so no text is about one agent.
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# The PreToolUse hook of a headless turn (P21.4). Claude Code runs it before each tool call, with the call as JSON on stdin, and reads the
+# The PreToolUse hook of a headless turn. Claude Code runs it before each tool call, with the call as JSON on stdin, and reads the
 # decision from stdout. Arguments: the approvals folder, the turn id, the tools allowed without asking (space-separated), and the deadline in
 # seconds. A tool on the allow list is allowed at once. Any other call is appended to the turn's mailbox, and the hook waits for the answer
 # file <request>.ans.json, which the server writes. No answer by the deadline is a deny. The hook trusts any answer file it finds: the sandbox

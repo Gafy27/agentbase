@@ -1,4 +1,4 @@
-// How a session's terminal reaches its sandbox (P18.2). Two attach categories (src/sandbox/attach.ts). `pty`: the server opens the
+// How a session's terminal reaches its sandbox. Two attach categories (src/sandbox/attach.ts). `pty`: the server opens the
 // sandbox's pty and relays it over a websocket. `ssh`: the server issues credentials for the CLI's own key, and the CLI connects. Neither
 // path names a provider: each is reached through the sandbox adapter, and a provider in neither category is refused, never tried another way.
 

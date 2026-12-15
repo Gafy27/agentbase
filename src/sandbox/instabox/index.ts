@@ -1,4 +1,4 @@
-// InstaBox (P3.1, P6.1): the public API fixes the size (4 vCPU, 8 GiB) and the pairs a record may name are read as a 2:1 ratio.
+// InstaBox: the public API fixes the size (4 vCPU, 8 GiB) and the pairs a record may name are read as a 2:1 ratio.
 
 import { Sandbox } from "@insforge/instabox-sdk";
 import type { SandboxProvider } from "../sandbox.ts";

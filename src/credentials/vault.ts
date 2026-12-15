@@ -1,5 +1,5 @@
 // Encryption for stored subscription tokens. Owner decision: they are kept in Postgres, encrypted, not in a secret
-// store (this amends P3.3 D1 and G2). AES-256-GCM. The key is sealKey: 32 random bytes, base64. The API and
+// store. AES-256-GCM. The key is sealKey: 32 random bytes, base64. The API and
 // the worker must read the same key. Lose the key and the stored tokens cannot be opened; the owner must sign in again.
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";

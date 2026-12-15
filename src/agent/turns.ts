@@ -1,4 +1,4 @@
-// Agent sessions and turns (P21.3). An agent session is one agent's session (src/agents/registry.ts) on one of the user's machines, driven by the
+// Agent sessions and turns. An agent session is one agent's session (src/agents/registry.ts) on one of the user's machines, driven by the
 // ACP adapter over HTTP. A turn is one headless run of an agent that has headless runs (AgentProvider.headless), in that session's sandbox. A pump in this process starts the run and reads its log by offset;
 // each line's events are stored in one transaction with the new offset, and only then does the event stream send them. The pump runs in the
 // background and resumes from the stored offset, so a provider timeout does not end a turn and a restart loses nothing.
@@ -35,7 +35,7 @@ export interface Timing {
   pollGrowth: number;
   providerRetries: number;
   streamMs: number;
-  /** How long the hook waits for an answer before it denies, and how much longer the agent's own hook timeout is (P21.4). */
+  /** How long the hook waits for an answer before it denies, and how much longer the agent's own hook timeout is. */
   approvalSeconds: number;
   approvalGraceSeconds: number;
 }
@@ -67,7 +67,7 @@ const machineNamed = (db: Db, user: string, name: string): MachineRow => {
   }
 };
 
-/** No subscription login for the user. The text names the fix, which is the same for an expired login (P21.5). */
+/** No subscription login for the user. The text names the fix, which is the same for an expired login. */
 /** The headless runs of the agent with this name. An agent without them cannot run a turn, so it is refused here. */
 const headlessOf = (name: string): HeadlessRun => {
   const run = agentNamed(name).headless;
@@ -89,7 +89,7 @@ export function createAgent(d: AgentDeps) {
   /** The pump of each turn that is running in this process. A turn has at most one. */
   const pumps = new Map<string, Promise<void>>();
 
-  /** Starts a session on a machine. Its conversation begins with its first turn. `all` is refused on a device: a device is not isolated (P21.4). */
+  /** Starts a session on a machine. Its conversation begins with its first turn. `all` is refused on a device: a device is not isolated. */
   function create(user: string, machineName: string, options: { agent?: string; repo?: string; bundle?: { base_sha: string; bytes: Uint8Array }; patch?: Uint8Array; model?: string; policy?: PermissionMode }) {
     const machine = machineNamed(db, user, machineName);
     const agent = agentNamed(options.agent ?? deps.defaultAgent);
@@ -162,7 +162,7 @@ export function createAgent(d: AgentDeps) {
   }
 
   /**
-   * Answers a tool call the hook is holding (P21.4). The answer is written into the sandbox, where the hook reads it. A request this turn did
+   * Answers a tool call the hook is holding. The answer is written into the sandbox, where the hook reads it. A request this turn did
    * not store is a not-found, and no running turn is a conflict. An answer that comes after the hook has denied on its timeout is written and
    * never read.
    */
@@ -175,12 +175,12 @@ export function createAgent(d: AgentDeps) {
   }
 
   /**
-   * What would stop a session on this machine from starting (P21.5 `--check`): the login, the sandbox (started if none runs, as a first turn
-   * would), and the agent in it. No prompt is sent. A device has no runner yet (P21.7), so it is refused rather than reported as ready.
+   * What would stop a session on this machine from starting (`acp --check`): the login, the sandbox (started if none runs, as a first turn
+   * would), and the agent in it. No prompt is sent. A device has no runner yet, so it is refused rather than reported as ready.
    */
   async function check(user: string, machineName: string, agentName?: string): Promise<{ machine: { name: string; kind: string; state: string }; findings: Finding[] }> {
     const machine = machineNamed(db, user, machineName);
-    if (machine.provider === ProviderName.enum.device) throw new ConflictError("checking a device arrives with devices (P21.7)");
+    if (machine.provider === ProviderName.enum.device) throw new ConflictError("checking a device arrives with devices");
     const agent = agentNamed(agentName ?? deps.defaultAgent);
     const findings: Finding[] = [];
     if (!loginFor(db, deps.secret, user, agent)) findings.push({ cause: Cause.enum.login_missing, detail: machine.name, agent: agent.binary });
@@ -414,7 +414,7 @@ export function createAgent(d: AgentDeps) {
    * new offset. A partial last line waits in memory for its end. The loop waits longer while the log is quiet, up to the cap.
    */
   /**
-   * The approval requests the hook wrote to the turn's mailbox since `from` (P21.4), as events, and the offset past their last complete line.
+   * The approval requests the hook wrote to the turn's mailbox since `from`, as events, and the offset past their last complete line.
    * A line that is not a request is passed over, as a line of the log is.
    */
   async function mailbox(user: string, id: string, runner: Runner, proc: { sandbox: string; pid: string }, from: number, headless: HeadlessRun): Promise<{ events: NewEvent[]; next: number } | undefined> {
@@ -432,7 +432,7 @@ export function createAgent(d: AgentDeps) {
   async function follow(user: string, id: string, runner: Runner, proc: { sandbox: string; pid: string; logPath: string }, policy: PermissionMode, headless: HeadlessRun): Promise<void> {
     const normalize = headless.normalizer();
     const approvals = headless.allowedWithoutAsking(policy) !== null;
-    /** The end of the mailbox's last complete line whose request is stored (P21.4). */
+    /** The end of the mailbox's last complete line whose request is stored. */
     let approvalsRead = turnById(db, user, id).approval_offset;
     /** The end of the last complete line whose events are stored: the offset a resumed pump starts from. */
     let stored = turnById(db, user, id).read_offset;
@@ -476,7 +476,7 @@ export function createAgent(d: AgentDeps) {
       recordTurn(db, user, turnById(db, user, id), events, next);
       stored = next;
       const quiet = events.length === 0 && poll.chunk.length === 0;
-      // A tool call waiting for the client leaves the log quiet, so the mailbox is read then (P21.4).
+      // A tool call waiting for the client leaves the log quiet, so the mailbox is read then.
       if (approvals && quiet) {
         const box = await mailbox(user, id, runner, proc, approvalsRead, headless);
         if (box === undefined) return;

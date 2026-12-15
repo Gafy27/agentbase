@@ -42,7 +42,7 @@ test("a 0600 config file loads", () => {
   withFile(0o600, { port: 4000 }, (path) => assert.equal(loadConfig(path).port, 4000));
 });
 
-// P20.2.5: no numeric literal other than 0 and 1, and no URL or path, in src outside config.ts and the tests. Values live in the schema.
+// no numeric literal other than 0 and 1, and no URL or path, in src outside config.ts and the tests. Values live in the schema.
 const SRC = new URL("./", import.meta.url);
 const files = (dir: URL): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -50,8 +50,8 @@ const files = (dir: URL): string[] =>
     return e.isDirectory() ? files(url) : e.name.endsWith(".ts") && !e.name.endsWith(".test.ts") && e.name !== "config.ts" ? [url.pathname] : [];
   });
 
-// Marked todo until P20.2.4 moves the existing literals into the schema; drop the option then, so it fails on any new one.
-test("no literal value outside the config schema", { todo: "P20.2.4: existing literals not yet moved into config.ts" }, () => {
+// Marked todo until the existing literals move into the schema; drop the option then, so it fails on any new one.
+test("no literal value outside the config schema", { todo: "existing literals not yet moved into config.ts (docs/HARDCODING_AUDIT.md)" }, () => {
   const hits: string[] = [];
   const NUMBER = /(?<![\w.$])(?!0\b|1\b)\d+(?:_\d+)*(?![\w.])/; // $2 is an SQL placeholder, not a value
   const URL_OR_PATH = /["'`](?:https?:\/\/|\/|~\/)[^"'`]*["'`]/; // relative imports are not paths

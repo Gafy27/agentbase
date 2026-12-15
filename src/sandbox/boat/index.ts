@@ -16,6 +16,6 @@ export const boat: SandboxProvider = {
     timeout: { min: 1, max: null },
   },
   driver: boatDriver,
-  // The key check has no config of its own (P8.1 D4), so it reaches Boat at the schema's default endpoint.
+  // The key check has no config of its own, so it reaches Boat at the schema's default endpoint.
   check: (apiKey) => new BoatApi(new Configuration({ basePath: Config.parse({}).boat.api, accessToken: apiKey })).sandboxes({ limit: 1 }),
 };

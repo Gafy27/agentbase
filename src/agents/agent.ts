@@ -6,7 +6,7 @@ import type { ModelProvider } from "../credentials/credentials.ts";
 import type { PermissionMode } from "../agent/approvals.ts";
 import type { NewEvent, ToolKind } from "../agent/events.ts";
 
-/** The spec an agent is launched from (P3.2): the model, the instructions, the MCP servers and the tool permissions. */
+/** The spec an agent is launched from: the model, the instructions, the MCP servers and the tool permissions. */
 export const HarnessSpec = z.object({
   run: z.object({ agent: z.string().min(1), model: z.object({ id: z.string() }) }),
   instructions: z.array(z.object({ content: z.object({ text: z.string() }) })),
@@ -32,18 +32,18 @@ export const CredentialKind = z.enum(["subscription", "api-key"]);
 export type CredentialKind = z.infer<typeof CredentialKind>;
 
 /**
- * P18.1 D4: one launch of an agent. A turn has a prompt and may resume a conversation. An interactive session has no prompt; it names its
+ * one launch of an agent. A turn has a prompt and may resume a conversation. An interactive session has no prompt; it names its
  * conversation, new or resumed. A union, so a turn cannot be built without a prompt and an interactive launch cannot carry one.
  */
 export type Launch =
   | { mode: "turn"; prompt: string; resumeId: string | null }
   /**
-   * P21.3: one headless run whose prompt is read from `promptFile` (a shell word), not passed on the command line. Claude Code only.
+   * one headless run whose prompt is read from `promptFile` (a shell word), not passed on the command line. Claude Code only.
    * `configDir` is the shell word for the directory this session's login is in (src/agents/paths.ts).
    */
   | {
       mode: "headless"; promptFile: string; harnessSession: HarnessSession; configDir: string;
-      /** P21.4: what the session may do without asking, and the hook that asks for the rest (null when the policy asks nothing). */
+      /** what the session may do without asking, and the hook that asks for the rest (null when the policy asks nothing). */
       policy: PermissionMode; approval: { command: string; timeoutSeconds: number } | null;
     }
   /** `configDir` is the shell word for the directory this session's login is in (src/agents/paths.ts). */
@@ -75,7 +75,7 @@ export interface AgentLogin {
 
 
 /**
- * What a headless agent's runs need from the core (P21.3, P21.4): which tools a policy runs without asking, the ACP kind of each tool, and
+ * What a headless agent's runs need from the core: which tools a policy runs without asking, the ACP kind of each tool, and
  * how one run's output becomes events. An agent with no headless runs has `headless: null`.
  */
 export interface HeadlessRun {
@@ -96,12 +96,12 @@ export interface AgentProvider {
   readonly dir: string;
   /**
    * The agent's own home when nothing names another: the variable it reads its home from, and the default directory under $HOME. A service
-   * ADE (T3) runs the agent with this home, and agentbase keeps the login there in step with the stored one (src/ades/logins.ts).
+   * ADE runs the agent with this home, and agentbase keeps the login there in step with the stored one (src/ades/logins.ts).
    */
   readonly home: { readonly env: string; readonly dir: string };
   /** The models this agent runs. The first is the default. */
   readonly models: readonly AgentModel[];
-  /** The headless runs this agent makes (P21.3): a turn is one headless run with its prompt in a file. Null: interactive sessions only. */
+  /** The headless runs this agent makes: a turn is one headless run with its prompt in a file. Null: interactive sessions only. */
   readonly headless: HeadlessRun | null;
   readonly login: AgentLogin;
   /** Files a new session's config dir starts from, copied in when absent (src/agents/seed.ts). */

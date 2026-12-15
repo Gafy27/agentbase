@@ -12,7 +12,7 @@ export const agent37: SandboxProvider = {
   supervisor: "process",
   limits: { sizes: { pairs: [[2, 4], [4, 8], [4, 16], [4, 32]] }, defaults: { cpu: null, memory_gib: null }, timeout: { min: 1, max: null } },
   driver: agent37Driver,
-  // The key check has no config of its own (P8.1 D4), so it reaches Agent37 at the schema's default endpoints.
+  // The key check has no config of its own, so it reaches Agent37 at the schema's default endpoints.
   check: (apiKey) => {
     const cfg = Config.parse({});
     return agent37Client(cfg.agent37, apiKey, agent37Options(cfg)).list();

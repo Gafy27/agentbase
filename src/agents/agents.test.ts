@@ -10,7 +10,7 @@ import { grok } from "./grok/index.ts";
 import { AGENT_LIST, agentForLogin, agentNamed } from "./registry.ts";
 import { HarnessSpec } from "./agent.ts";
 
-// The spec an agent runs with (P3.2): one instruction, one MCP server, and allow and deny rules. Written here, so no file is read.
+// The spec an agent runs with: one instruction, one MCP server, and allow and deny rules. Written here, so no file is read.
 const spec = HarnessSpec.parse({
   run: { agent: "claude-code", model: { id: "claude-sonnet-5-5" } },
   instructions: [{ content: { text: "You triage support tickets. For each ticket, read the linked issue,\nlabel it by area and priority, and write one sentence explaining why.\nNever close a ticket." } }],
@@ -36,7 +36,7 @@ function run(command: string, env: Record<string, string> = {}) {
 }
 const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
 
-test("claude code interactive: no print mode and no prompt; the connectors and permissions the spec names; a new or resumed session id (P18.1 D4, L3)", () => {
+test("claude code interactive: no print mode and no prompt; the connectors and permissions the spec names; a new or resumed session id", () => {
   const dir = '"$HOME/.agentbase/sessions/0b6f2c1e-2d4a-4c55-9a0e-6f1f2a3b4c5d/claude"';
   const own = run(claudeCode.command(spec, { mode: "interactive", harnessSession: { id: "s-2", resume: false }, configDir: dir }));
   const fresh = own.args;
@@ -51,14 +51,14 @@ test("claude code interactive: no print mode and no prompt; the connectors and p
   assert.equal(after(fresh, "--permission-mode"), "acceptEdits");
   assert.match(after(fresh, "--append-system-prompt")!, /You triage support tickets/);
   assert.deepEqual(JSON.parse(after(fresh, "--mcp-config")!), { mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${LINEAR_TOKEN}" } } } });
-  // The login file is denied in every launch, whatever the spec says (P21.4).
+  // The login file is denied in every launch, whatever the spec says.
   assert.deepEqual(JSON.parse(after(fresh, "--settings")!).permissions, {
     allow: ["Read", "Grep"],
     deny: ["Bash(rm -rf *)", "Bash(git push --force*)", "Read(**/.credentials.json)", "Edit(**/.credentials.json)", "Write(**/.credentials.json)"],
   });
 });
 
-test("codex: instructions file in a private home, MCP servers as overrides, headers filled from the environment (D4)", () => {
+test("codex: instructions file in a private home, MCP servers as overrides, headers filled from the environment", () => {
   const withServer = { ...asCodex, instructions: [{ content: { text: evil } }], mcp_servers: spec.mcp_servers };
   const { args, config, dir } = run(codex.command(withServer, { mode: "turn", prompt: "go", resumeId: null }), { LINEAR_TOKEN: "tok-en" });
   assert.equal(config, join(dir, ".agentbase/native/codex"));
@@ -69,7 +69,7 @@ test("codex: instructions file in a private home, MCP servers as overrides, head
   assert.throws(() => readFileSync(join(dir, "pwned")));
 });
 
-test("codex resumes with the exec resume subcommand (D1)", () => {
+test("codex resumes with the exec resume subcommand", () => {
   const { args } = run(codex.command(asCodex, { mode: "turn", prompt: "again", resumeId: "t-1" }));
   assert.deepEqual([args[0], args[1]], ["exec", "resume"]);
   assert.deepEqual(args.slice(-3), ["--", "t-1", "again"]);

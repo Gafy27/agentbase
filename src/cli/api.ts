@@ -1,4 +1,4 @@
-// The CLI's one HTTP path (P4.1 D1). Replies are parsed with zod. A refused request becomes an ApiError that keeps the status and the
+// The CLI's one HTTP path. Replies are parsed with zod. A refused request becomes an ApiError that keeps the status and the
 // body, so a caller can read what the server said.
 
 import { z } from "zod";

@@ -1,5 +1,5 @@
-// The one process (phase-20 D5, P20.4): the session API and the connector gateway, over one SQLite handle. Config is read from
-// config.json in the data directory that `init` writes (P20.2). Start it with `npm run start`.
+// The one process: the session API and the connector gateway, over one SQLite handle. Config is read from
+// config.json in the data directory that `init` writes. Start it with `npm run start`.
 
 import type { Server } from "node:http";
 import { join } from "node:path";

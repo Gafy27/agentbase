@@ -36,7 +36,7 @@ export const grok: AgentProvider = {
   },
   headless: null,
   command(spec: HarnessSpec, launch: Launch) {
-    if (launch.mode === "headless") throw new Error("grok takes its prompt on the command line; the file-based headless run is Claude Code only (P21.3)");
+    if (launch.mode === "headless") throw new Error("grok takes its prompt on the command line; the file-based headless run is Claude Code only");
     if (launch.mode === "turn") throw new Error("grok has no turn launch yet: its headless runs are not wired (src/agents/grok/index.ts)");
     if (spec.mcp_servers.length > 0) throw new Error("grok takes no MCP servers from agentbase yet");
     const { harnessSession, configDir } = launch;

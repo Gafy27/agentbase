@@ -1,5 +1,5 @@
-// Claude Code (P3.2, P18.1, P19.2). Everything the spec says goes in on the command line, so nothing is written to disk and nothing can
-// land in the agent's working directory. The launch is interactive (P18.1): the harness's own terminal UI.
+// Claude Code. Everything the spec says goes in on the command line, so nothing is written to disk and nothing can
+// land in the agent's working directory. The launch is interactive: the harness's own terminal UI.
 
 import { z } from "zod";
 import { quote } from "../../sandbox/shell.ts";
@@ -33,11 +33,11 @@ const HEADLESS: HeadlessRun = {
   normalizer: createNormalizer,
 };
 
-/** Q11, proposed option A: edits are allowed; whatever else would prompt is denied, since nobody is there to answer. */
+/** edits are allowed; whatever else would prompt is denied, since nobody is there to answer. */
 const BASELINE_MODE = ClaudeMode.enum.acceptEdits;
 /** The output of a headless run: one JSON object per line (src/agents/claude-code/stream.ts). */
 const OutputFormat = z.enum(["stream-json"]);
-/** The tools that may read or write the login file. They are denied in every launch, whatever the policy (P21.4). */
+/** The tools that may read or write the login file. They are denied in every launch, whatever the policy. */
 const LoginTool = z.enum(["Read", "Edit", "Write"]);
 const LOGIN_DENY = LoginTool.options.map((tool) => `${tool}(**/${CREDENTIALS_FILE})`);
 
@@ -68,7 +68,7 @@ export const claudeCode: AgentProvider = {
       "Anthropic's terms limit Claude subscription tokens to Claude Code and Claude.ai. agentbase spends yours only through the real Claude Code CLI, but your account is the one at risk if Anthropic disagrees. Use an Anthropic API key instead if you need a terms-clean setup.",
   },
   command(spec: HarnessSpec, launch: Launch) {
-    if (launch.mode === "turn") throw new Error("claude-code has no turn launch: its prompts are headless runs (P21.3)");
+    if (launch.mode === "turn") throw new Error("claude-code has no turn launch: its prompts are headless runs");
     const mcpServers = Object.fromEntries(spec.mcp_servers.map(({ name, url, headers }) => [name, { type: "http", url, headers }]));
     const headless = launch.mode === "headless" ? launch : undefined;
     // A headless session allows what its policy allows; any other tool goes to the hook. `all` allows the spec's list (bypass mode).
@@ -79,7 +79,7 @@ export const claudeCode: AgentProvider = {
         hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: headless.approval.command, timeout: headless.approval.timeoutSeconds }] }] },
       }),
     };
-    // P18.1 D4: the flags are the session's own. The login is in launch.configDir, placed there before the command runs (src/agents/login.ts).
+    // the flags are the session's own. The login is in launch.configDir, placed there before the command runs (src/agents/login.ts).
     const mode = headless ? CLAUDE_MODE[headless.policy] : BASELINE_MODE;
     const flags = [
       `--model ${quote(spec.run.model.id)} --permission-mode ${mode}`,

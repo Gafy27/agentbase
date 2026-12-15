@@ -1,4 +1,4 @@
-// Firecrawl's hooks (P12.1 D9): any connection covers a turn, and the sandbox gets the placeholder and the gateway address, never the key.
+// Firecrawl's hooks: any connection covers a turn, and the sandbox gets the placeholder and the gateway address, never the key.
 
 import { z } from "zod";
 import type { Env, Hooks } from "../../gateway/definition.ts";

@@ -1,6 +1,6 @@
-// The sandbox providers (P3.1, P8.1). Each is a folder in the common shape (src/sandbox/sandbox.ts), listed in SANDBOX_LIST here. Adding one is
+// The sandbox providers. Each is a folder in the common shape (src/sandbox/sandbox.ts), listed in SANDBOX_LIST here. Adding one is
 // a folder and one line here; nothing else names a provider. A worker builds a driver from a key the worker opened for one connection, so it
-// never reads a provider key from its environment (P8.1 D5).
+// never reads a provider key from its environment.
 
 import { z } from "zod";
 import type { Config } from "../config.ts";
@@ -47,5 +47,5 @@ export function sandboxAdapters(cfg: Config): Adapters["sandbox"] {
   return (provider, apiKey) => shellAdapter(driverFor(provider, cfg, apiKey, recipe.image), recipe, cfg);
 }
 
-/** P8.1 D4: one cheap read-only call with the key. The provider's error, if any, is thrown as it is. */
+/** one cheap read-only call with the key. The provider's error, if any, is thrown as it is. */
 export const checkKey = (provider: string, apiKey: string) => sandboxNamed(provider).check(apiKey);

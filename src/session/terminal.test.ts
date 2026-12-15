@@ -56,7 +56,7 @@ async function until(check: () => boolean): Promise<void> {
   assert.ok(check(), "the condition came true in time");
 }
 
-test("the terminal endpoint refuses a bad token before it upgrades (P18.2)", async (t) => {
+test("the terminal endpoint refuses a bad token before it upgrades", async (t) => {
   const { base, call } = await setup(t, "pty", "e2b");
   const { session } = (await call("POST", "/agent-session", { name: "dev" })).body;
   const { ws, opened } = connect(base, { name: "dev", session, cols: "80", rows: "24" }, "wrong");
@@ -64,7 +64,7 @@ test("the terminal endpoint refuses a bad token before it upgrades (P18.2)", asy
   await assert.rejects(opened, /401/);
 });
 
-test("a provider with no pty is refused on the terminal path, with a close that names it, and nothing else is tried (P18.2)", async (t) => {
+test("a provider with no pty is refused on the terminal path, with a close that names it, and nothing else is tried", async (t) => {
   const { base, call, fake } = await setup(t, "ssh", "instabox");
   const { session, attach } = (await call("POST", "/agent-session", { name: "dev" })).body;
   assert.equal(attach, "ssh", "the session says it attaches over ssh");
@@ -77,7 +77,7 @@ test("a provider with no pty is refused on the terminal path, with a close that 
   assert.equal(fake.ptys.length, 0, "no pty was opened");
 });
 
-test("a resize frame reaches the pty's resize, input reaches its write, and the session command runs first (P18.2)", async (t) => {
+test("a resize frame reaches the pty's resize, input reaches its write, and the session command runs first", async (t) => {
   const { base, call, fake } = await setup(t, "pty", "e2b");
   const { session, command } = (await call("POST", "/agent-session", { name: "dev" })).body;
   const { ws, opened } = connect(base, { name: "dev", session, cols: "80", rows: "24" });
@@ -94,7 +94,7 @@ test("a resize frame reaches the pty's resize, input reaches its write, and the 
   await until(() => fake.ptys[0]!.writes.includes("ls\n"));
 });
 
-test("the ssh category issues credentials for the CLI's own key, and the pty category refuses it by name (P18.2)", async (t) => {
+test("the ssh category issues credentials for the CLI's own key, and the pty category refuses it by name", async (t) => {
   const ssh = await setup(t, "ssh", "instabox");
   const started = (await ssh.call("POST", "/agent-session", { name: "dev" })).body;
   const issued = await ssh.call("POST", "/agent-session/ssh", { name: "dev", session: started.session, publicKey: "ssh-ed25519 AAAA cli" });
@@ -110,7 +110,7 @@ test("the ssh category issues credentials for the CLI's own key, and the pty cat
   assert.match(refused.body.error, /e2b/);
 });
 
-test("the CLI terminal path has no provider-specific code and reads no provider key from the environment (P18.2)", () => {
+test("the CLI terminal path has no provider-specific code and reads no provider key from the environment", () => {
   const source = readFileSync(new URL("../cli/agent-shell.ts", import.meta.url), "utf8");
   assert.doesNotMatch(source, /process\.env/, "the CLI reads no environment variable");
   assert.doesNotMatch(source, /instabox|e2b|daytona|freestyle|@insforge/i, "the CLI names no provider");

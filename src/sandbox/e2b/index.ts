@@ -1,4 +1,4 @@
-// E2B (P3.1, Q4): a template build fixes the CPU and memory, so a record's size is one of two pairs.
+// E2B: a template build fixes the CPU and memory, so a record's size is one of two pairs.
 
 import { Sandbox } from "e2b";
 import type { SandboxProvider } from "../sandbox.ts";

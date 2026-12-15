@@ -1,4 +1,4 @@
-// The working directory of an agent session on a sandbox (P21). With a repo, the sandbox keeps one clone of it, and each session
+// The working directory of an agent session on a sandbox. With a repo, the sandbox keeps one clone of it, and each session
 // gets its own git worktree on its own branch, so sessions on one machine do not edit the same files. Without a repo, a session gets an
 // empty directory. The shell command returned here runs in the sandbox before the session's login is placed and the agent starts.
 

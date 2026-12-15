@@ -191,7 +191,7 @@ test("GitHub is a personal token connection, like Bitbucket: a direct credential
   assert.deepEqual(githubDefinition.env, {}, "the connector reads no App settings");
 });
 
-test("the token is in the sandbox's token file alone, owner-only; the environment carries git's settings and no token (D7, L1)", () => {
+test("the token is in the sandbox's token file alone, owner-only; the environment carries git's settings and no token", () => {
   const files = githubHooks().sandboxFiles!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "", key: WRITE_TOKEN }).files;
   const file = files.find((f) => f.path === CACHE_FILE)!;
   assert.equal(file.mode, "600", "the token file is written owner-only");
@@ -207,7 +207,7 @@ test("a connection with no key is refused by the hook: the launch never writes a
 
 // --- real git, through the helper, against the stand-in ---
 
-test("real git: a clone and a feature-branch push use the connection's token, with no gateway in the path (D6)", async (t) => {
+test("real git: a clone and a feature-branch push use the connection's token, with no gateway in the path", async (t) => {
   const w = await world(t);
   const token = placeToken(w, WRITE_TOKEN);
   const work = mkdtempSync(join(tmpdir(), "agb-clone-"));
@@ -233,7 +233,7 @@ test("real git: a read token can clone but not push; a push to main is refused b
   assert.notEqual(main.code, 0, "the stand-in refuses main on the wire");
 });
 
-test("a token GitHub does not know is refused on the wire, and git fails rather than going anonymous (D7, fail-closed)", async (t) => {
+test("a token GitHub does not know is refused on the wire, and git fails rather than going anonymous (fail-closed)", async (t) => {
   const w = await world(t);
   const bogus = placeToken(w, "github_pat_nope_0123456789abcdefghijklmnop", "bogus.json");
   const work = mkdtempSync(join(tmpdir(), "agb-bogus-"));
@@ -268,7 +268,7 @@ test("the helper fails when the token file is missing, and store and erase keep 
   assert.equal(readFileSync(join(cacheDir, "github.json"), "utf8"), before, "store and erase leave the token file as it was");
 });
 
-test("gh gets the token for its own run only: the wrapper sets GH_TOKEN for the real gh, and nothing else holds it (D7)", async (t) => {
+test("gh gets the token for its own run only: the wrapper sets GH_TOKEN for the real gh, and nothing else holds it", async (t) => {
   const w = await world(t);
   const cacheDir = placeToken(w, WRITE_TOKEN, "gh");
   // The wrapper with its directory swapped for this test's, and a real gh stand-in that reports the token it was given.
@@ -307,7 +307,7 @@ test("git finds its helper from the system config alone, with no sandbox environ
   assert.equal(pathed.stdout.trim(), "true");
 });
 
-test("the token file is owner-only once placed (D7)", async (t) => {
+test("the token file is owner-only once placed", async (t) => {
   const w = await world(t);
   const cacheDir = placeToken(w, WRITE_TOKEN, "mode");
   assert.equal(statSync(join(cacheDir, "github.json")).mode & 0o777, 0o600);

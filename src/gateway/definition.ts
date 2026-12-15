@@ -1,4 +1,4 @@
-// The shape of a connector definition (P15.2 D2, D3, D5, D6, D7, D9, D10). A definition is reviewed code: its data is parsed by
+// The shape of a connector definition. A definition is reviewed code: its data is parsed by
 // ConnectorDefinition, and its hooks are the few functions data cannot express. Nothing else parses one.
 
 import { z } from "zod";
@@ -14,7 +14,7 @@ export type Env = Record<string, unknown>;
 
 const fn = <T extends (...args: never[]) => unknown>() => z.custom<T>((v) => typeof v === "function");
 
-/** A route's check (D3, D5): reads the start of the body up to `limit` bytes, and says whether the request may go on. */
+/** A route's check: reads the start of the body up to `limit` bytes, and says whether the request may go on. */
 export const Check = z.object({
   limit: z.number().int().min(0),
   refuse: fn<(env: Env) => string>(),
@@ -49,7 +49,7 @@ export const EnvEntry = z.object({
 });
 export type EnvEntry = z.infer<typeof EnvEntry>;
 
-/** P15.1 D1: what a `user-host` connection seals: its upstream URL and one header, the value sealed with the URL. */
+/** what a `user-host` connection seals: its upstream URL and one header, the value sealed with the URL. */
 export const UserHostStored = z.object({
   url: UserUrl,
   header: z.object({ name: z.string().min(1), value: z.string().min(1) }),
@@ -69,26 +69,26 @@ export class ConnectorRefused extends Error {
 export type Coverage = { scope: unknown } | { reason: string };
 /** A file a sandbox is given before its harness runs: an absolute path, its content and its mode (for example 755). */
 export interface SandboxFile { path: string; content: string; mode: string }
-/** A tool server a harness is given: its name, the gateway address it is reached at, and the headers that carry the placeholder (P15.1 D6). */
+/** A tool server a harness is given: its name, the gateway address it is reached at, and the headers that carry the placeholder. */
 export interface ToolServer { name: string; url: string; headers: Record<string, string> }
 /** The connection a turn may use, as the planner reads it. */
 export interface ToolConnection { id: string; account: string; sealed: Uint8Array | null; details: unknown; access: string }
 
-/** The hooks of one connector, built for the process that runs them with that process's env (D5). A tool has `options`, `covers` and `sandbox`. */
+/** The hooks of one connector, built for the process that runs them with that process's env. A tool has `options`, `covers` and `sandbox`. */
 export interface Hooks {
   /** The canonical form of the connector's options (sorted lists, for example). */
   options?(raw: unknown): unknown;
   /** The narrowed scope when the connection covers the options, or the reason it does not. A turn takes the connection's own access. */
   covers?(connection: ToolConnection, options: unknown): Coverage;
-  /** The sandbox's environment for one planned connector: its address and placeholder, never a credential (L1). */
+  /** The sandbox's environment for one planned connector: its address and placeholder, never a credential. */
   sandbox?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string; key?: string }): Record<string, string>;
   /** Files a sandbox needs for its tools, and the directories to put first on its PATH (a connector's helpers, such as a credential helper). */
   sandboxFiles?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string; key?: string }): { files: SandboxFile[]; path: string[] };
   /** Files a sandbox needs in its system (under /etc or /usr/local/bin), placed as root. Best effort: a sandbox without root still launches. */
   systemFiles?(input: { address: string; placeholder: string; connection: ToolConnection; scope: unknown; session: string; key?: string }): SandboxFile[];
-  /** The servers a harness is told about for one planned connection: the gateway address and the placeholder, never the upstream (P15.1 D6). */
+  /** The servers a harness is told about for one planned connection: the gateway address and the placeholder, never the upstream. */
   servers?(input: { address: string; placeholder: string; connection: ToolConnection }): ToolServer[];
-  /** For `upstream` connects: the account name, the stored upstream and the details to list, from the parsed input (P15.1 D1, D8). */
+  /** For `upstream` connects: the account name, the stored upstream and the details to list, from the parsed input. */
   store?(input: unknown): { account: string; stored: UserHostStored; details: Record<string, unknown> };
   /**
    * For `secret` connects with optional extra fields (for example a self-managed forge base URL): account, plaintext to seal, and details.
@@ -99,9 +99,9 @@ export interface Hooks {
 
 export const ConnectorDefinition = z.object({
   name: z.string().regex(/^[a-z][a-z0-9-]{0,30}$/),
-  /** `static` (default): every upstream is fixed in code or deploy env. `user-host` (P15.1 D2): the upstream is the connection's own stored URL. */
+  /** `static` (default): every upstream is fixed in code or deploy env. `user-host`: the upstream is the connection's own stored URL. */
   kind: z.enum(["static", "user-host"]).default("static"),
-  /** `host` (default): the request's host picks the connector. `host-and-connection` (P15.2 D11): one host for many connections; the path
+  /** `host` (default): the request's host picks the connector. `host-and-connection`: one host for many connections; the path
    * names the connection, and it must be the placeholder's own. */
   addressing: z.enum(["host", "host-and-connection"]).default("host"),
   /** The env key that holds the public address a sandbox reaches. Absent: the connector is not served here. */
@@ -122,26 +122,26 @@ export const ConnectorDefinition = z.object({
   refusal: z.object({ body: z.unknown(), types: z.record(z.string(), z.string()).default({}) }),
   /** The messages the core sends when the connector cannot serve the request. `refused` is sent when the upstream refuses the token. */
   messages: z.object({ missing: z.string(), unreachable: z.string(), refused: z.string().optional() }),
-  /** Response headers a `user-host` connector never relays: an upstream's auth challenge and its cookies (P15.1 D5). */
+  /** Response headers a `user-host` connector never relays: an upstream's auth challenge and its cookies. */
   stripResponse: z.array(z.string()).default([]),
   env: z.record(z.string(), EnvEntry),
-  /** Whether a model connector's usage is metered as model usage; every other connector's as connector usage (P10.1 D10, P12.1 D11). */
+  /** Whether a model connector's usage is metered as model usage; every other connector's as connector usage. */
   meter: z.enum(["model", "connector"]).default("connector"),
   /** How a connection is made: none, a hidden key, or fields the person types. */
   connect: z.enum(["none", "secret", "upstream"]),
-  /** For `upstream` connects (P15.1 D8): the fields the API takes for a connection, parsed by the connector. */
+  /** For `upstream` connects: the fields the API takes for a connection, parsed by the connector. */
   input: z.custom<z.ZodType>((v) => v instanceof z.ZodType).optional(),
   /** For `upstream` connects: the fields a client asks for, in order. A `secret` field is typed hidden. The service lists them, so the CLI needs no list of its own. */
   fields: z.array(z.object({ name: z.string(), label: z.string(), secret: z.boolean().default(false) })).optional(),
   /** The connector's options, parsed by its own schema. Absent: the connector takes no options and is not wired by default. */
   options: z.custom<z.ZodType>((v) => v instanceof z.ZodType).optional(),
-  /** The options a turn wires the connector with (P17.1 D2). Absent: the connector is not wired by default. */
+  /** The options a turn wires the connector with. Absent: the connector is not wired by default. */
   defaults: z.unknown().optional(),
   /** The noun for one connection per turn, as the planner names a skipped one. */
   unit: z.string().optional(),
-  /** `one` (default): a turn uses one connection of the connector, and names the others. `all`: every usable connection is wired (P15.1 D3). */
+  /** `one` (default): a turn uses one connection of the connector, and names the others. `all`: every usable connection is wired. */
   perTurn: z.enum(["one", "all"]).default("one"),
-  /** Token shapes the credential scanner refuses (P17.2 D7). */
+  /** Token shapes the credential scanner refuses. */
   secretPatterns: z.array(z.object({ kind: z.string(), re: z.instanceof(RegExp) })).default([]),
   hooks: fn<(env: Env) => Hooks>(),
 });

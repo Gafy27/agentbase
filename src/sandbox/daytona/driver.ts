@@ -1,5 +1,5 @@
-// Daytona (P3.1 D3, D4). A sandbox starts from a snapshot; container sandboxes stop rather than pause, and files survive.
-// CPU and memory can be set only when creating from an image, not from a snapshot (P1.1 B-14), so the snapshot's size applies.
+// Daytona. A sandbox starts from a snapshot; container sandboxes stop rather than pause, and files survive.
+// CPU and memory can be set only when creating from an image, not from a snapshot, so the snapshot's size applies.
 
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ import { DOCKERFILE } from "../provision.ts";
 /** The states a listing reports. A sandbox between states (starting, stopping, archiving, ...) reports none: the next sync reads it again. */
 const STATES: Partial<Record<SandboxState, ListedState>> = { started: "running", stopped: "paused", paused: "paused", archived: "paused" };
 
-/** P8.1 D5: the client is built with the key the worker opened for it; nothing is read from the environment. */
+/** the client is built with the key the worker opened for it; nothing is read from the environment. */
 export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver {
   const daytona = new Daytona({ apiKey });
   return {

@@ -1,4 +1,4 @@
-// Config composed from the definitions (P15.2 D7). A process gets the env keys its role may read, and no other: only the proxy reads a
+// Config composed from the definitions. A process gets the env keys its role may read, and no other: only the proxy reads a
 // connector's signing key. A key marked `needed` must be set when its connector's host is set, checked here for each role.
 
 import { z } from "zod";
@@ -29,11 +29,11 @@ export function envRules(role: Role, defs: Definition[]) {
   };
 }
 
-/** The env a definition's hooks see: only the keys it declares, so a hook cannot read another connector's (D5). */
+/** The env a definition's hooks see: only the keys it declares, so a hook cannot read another connector's. */
 export const envOf = (def: Definition, cfg: Env): Env => Object.fromEntries(Object.keys(def.env).map((key) => [key, cfg[key]]));
 
 /**
- * One process's config: its own keys and every connector key its role may read, checked together (D7). The output is typed by the own
+ * One process's config: its own keys and every connector key its role may read, checked together. The output is typed by the own
  * keys, and the connector keys read as unknown; each connector's hooks parse their own.
  */
 export function processEnv<S extends z.ZodRawShape>(role: Role, own: S, defs: Definition[], check?: (cfg: Env, ctx: z.RefinementCtx) => void) {

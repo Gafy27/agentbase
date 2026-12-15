@@ -1,4 +1,4 @@
-// The runner (P21.3 step 3): what a turn needs from a sandbox, bound to one machine. The sandbox runner wraps the provider adapter (src/ports.ts):
+// The runner: what a turn needs from a sandbox, bound to one machine. The sandbox runner wraps the provider adapter (src/ports.ts):
 // start, poll, kill and run are the adapter's own calls. `ensure` gives the machine's running sandbox, starting one when it has none.
 // A test puts another Runner in its place; a turn never reaches a provider any other way.
 

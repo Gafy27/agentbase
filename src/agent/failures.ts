@@ -1,4 +1,4 @@
-// The failure causes (P21.5). Each cause is named once, here. The server names a cause in an error reply, the ACP adapter and
+// The failure causes. Each cause is named once, here. The server names a cause in an error reply, the ACP adapter and
 // `agentbase acp --check` turn it into one text (src/acp/failures.ts), and every client shows that same text. A cause is never a string
 // typed at a call site: code reads `Cause.enum.name`.
 

@@ -1,4 +1,4 @@
-// P15.2 D12: the definitions are checked as a set, and the core names no connector. These tests run over every registered definition, so a
+// the definitions are checked as a set, and the core names no connector. These tests run over every registered definition, so a
 // new connector is held to the same rules without a test of its own.
 
 import { test } from "node:test";
@@ -11,7 +11,7 @@ import { createGateway } from "./core.ts";
 import { defineConnector } from "./definition.ts";
 import { z } from "zod";
 
-test("every registered definition parses, passes its checks, and has a unique name (D2, D12.2)", () => {
+test("every registered definition parses, passes its checks, and has a unique name", () => {
   assert.ok(registry.length > 0);
   assert.equal(new Set(registry.map((d) => d.name)).size, registry.length);
   for (const def of registry) {
@@ -20,7 +20,7 @@ test("every registered definition parses, passes its checks, and has a unique na
   }
 });
 
-test("no two routes of one connector share a method, path and query (D12.2)", () => {
+test("no two routes of one connector share a method, path and query", () => {
   for (const def of registry) {
     const keys = def.routes.map((r) => `${r.methods === "*" ? "*" : r.methods.join(",")} ${r.path} ${JSON.stringify(r.query ?? {})}`);
     assert.equal(new Set(keys).size, keys.length, `${def.name} has a duplicate route`);
@@ -35,7 +35,7 @@ test("GitHub is a direct connector with no gateway route and no internal path: t
   assert.equal("internal" in github, false, "there is no token path on the gateway");
 });
 
-test("every upstream and host is an env key the definition declares, and every refusal template renders (D6, D7, D12.2)", () => {
+test("every upstream and host is an env key the definition declares, and every refusal template renders", () => {
   for (const def of registry) {
     for (const key of Object.values(def.upstreams)) assert.ok(key in def.env, `${def.name}: ${key}`);
     if (def.host) assert.ok(def.host in def.env, `${def.name}: ${def.host}`);
@@ -43,8 +43,8 @@ test("every upstream and host is an env key the definition declares, and every r
   }
 });
 
-test("the core names no connector: no file under src/gateway/ carries a registered name or a provider-specific literal (D12.3, G1)", () => {
-  // The registry is the one file that names connector folders (D1): it is where a connector is added.
+test("the core names no connector: no file under src/gateway/ carries a registered name or a provider-specific literal", () => {
+  // The registry is the one file that names connector folders: it is where a connector is added.
   const names = [...registry.map((d) => d.name), "bitbucket", "x-access-token", "api.github.com", "github.com"];
   const files = readdirSync(new URL(".", import.meta.url)).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "registry.ts");
   const hits = files.flatMap((file) => {
@@ -54,14 +54,14 @@ test("the core names no connector: no file under src/gateway/ carries a register
   assert.deepEqual(hits, []);
 });
 
-test("every registered connector is static and host-addressed, except the MCP connector, which is user-host on a shared host (P15.2 D2, D11, P15.1 D2)", () => {
+test("every registered connector is static and host-addressed, except the MCP connector, which is user-host on a shared host", () => {
   for (const def of registry) {
     assert.equal(def.kind, def.name === "mcp" ? "user-host" : "static", def.name);
     assert.equal(def.addressing, def.name === "mcp" ? "host-and-connection" : "host", def.name);
   }
 });
 
-test("a host-and-connection definition names :connection in every route, and a shared host is one connector (D11)", () => {
+test("a host-and-connection definition names :connection in every route, and a shared host is one connector", () => {
   const base = {
     name: "shared", host: "SHARED_URL", addressing: "host-and-connection" as const, upstreams: { api: "SHARED_UPSTREAM" },
     routes: [{ methods: ["POST" as const], path: "/shared/x", upstream: "api", operation: "call", auth: "bearer" as const }],

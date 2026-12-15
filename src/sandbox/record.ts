@@ -1,5 +1,5 @@
-// The sandbox record (P5.1 D1, P8.1 D7, P14.1 D3): what a named sandbox, or a session's machine, is made with. zod checks it. Each provider's
-// sizes and timeouts are written down once, in its own folder (src/sandbox/<name>/index.ts), and read from there (P1.1 D7, Q4, P16.1 D1).
+// The sandbox record: what a named sandbox, or a session's machine, is made with. zod checks it. Each provider's
+// sizes and timeouts are written down once, in its own folder (src/sandbox/<name>/index.ts), and read from there.
 
 import { z } from "zod";
 import { SANDBOX_LIST, SandboxProviderName, sandboxNamed, type SandboxProvider } from "./index.ts";
@@ -17,11 +17,11 @@ export type Provider = z.infer<typeof ProviderName>;
 
 /** A name a person chooses: 1 to 63 lowercase letters, digits or dashes, starting with a letter. Sandboxes, connections and bots use it. */
 export const Slug = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, "must be 1 to 63 lowercase letters, digits or dashes, starting with a letter");
-/** P5.1 D1: the id a user chooses for a named sandbox. It never reaches a provider or a shell. */
+/** the id a user chooses for a named sandbox. It never reaches a provider or a shell. */
 export const SandboxId = Slug;
-/** P8.1 D7: the name of a provider connection. */
+/** the name of a provider connection. */
 export const ConnectionName = Slug;
-/** The name `provider add` uses when none is given (P8.1 D2). */
+/** The name `provider add` uses when none is given. */
 export const DEFAULT_CONNECTION = "default";
 
 export const DEFAULT_TIMEOUT_MINUTES = 10;
@@ -63,7 +63,7 @@ export interface SandboxRecord {
   memory_gib: number | null;
   timeout_minutes: number;
   image: string | null;
-  /** P8.1 D7: the provider connection (its stored key) to run on, or null for the provider's only connection. */
+  /** the provider connection (its stored key) to run on, or null for the provider's only connection. */
   connection: string | null;
 }
 
@@ -73,7 +73,7 @@ const RECORDS = SANDBOX_LIST.map(recordFor) as unknown as [z.ZodObject, ...z.Zod
 /** A record as the union has parsed it: its provider, the sizes it names, and the rest. */
 interface Written { provider: string; cpu?: number | null; memory_gib?: number | null; timeout_minutes?: number; image?: string | null; connection?: string | null }
 
-/** P5.1 D1, D7: a sandbox record, checked against its provider's limits, with the defaults filled in. Unknown fields are refused. */
+/** a sandbox record, checked against its provider's limits, with the defaults filled in. Unknown fields are refused. */
 export const SandboxRecordSchema = z.discriminatedUnion("provider", RECORDS).transform((raw): SandboxRecord => {
   const v = raw as unknown as Written;
   const limits = sandboxNamed(v.provider).limits;
@@ -87,7 +87,7 @@ export const SandboxRecordSchema = z.discriminatedUnion("provider", RECORDS).tra
   };
 });
 
-/** A sandbox's size when its record or session names none: the provider's defaults (P5.1 D7). */
+/** A sandbox's size when its record or session names none: the provider's defaults. */
 export const defaultSize = (provider: string) => ({
   cpu: sandboxNamed(provider).limits.defaults.cpu,
   memory_gib: sandboxNamed(provider).limits.defaults.memory_gib,

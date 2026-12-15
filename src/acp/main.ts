@@ -1,6 +1,6 @@
-// `agentbase acp --machine <name> [--client <id>] [--permissions ask|edits|all]` (P21.2): an ACP agent on stdio. The client starts it as a
+// `agentbase acp --machine <name> [--client <id>] [--permissions ask|edits|all]`: an ACP agent on stdio. The client starts it as a
 // subprocess. stdout carries only JSON-RPC; logs go to stderr and to a file in the data folder. `--check` prints the machine's state and each
-// failure that would stop a session starting, and sends no ACP traffic (P21.5).
+// failure that would stop a session starting, and sends no ACP traffic.
 
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

@@ -1,4 +1,4 @@
-// An interactive agent session on one of the user's machines (P18.2, D8). The server places the agent's login in the machine's sandbox
+// An interactive agent session on one of the user's machines. The server places the agent's login in the machine's sandbox
 // through the provider adapter, then returns the command the CLI runs there. The login is never in the response, so the CLI never holds it.
 
 import { randomUUID } from "node:crypto";
@@ -55,7 +55,7 @@ export const SessionStart = z.object({
 });
 export type SessionStart = z.infer<typeof SessionStart>;
 
-/** The provider adapter of a machine, built from the key of its connection (P8.1 D5). A device machine has none. */
+/** The provider adapter of a machine, built from the key of its connection. A device machine has none. */
 export function adapterOf(db: Db, deps: SessionDeps, user: string, machine: MachineRow): SandboxAdapter {
   const provider = sandboxProviderOf(machine.provider);
   const sealed = connectionKey(db, user, provider, machine.connection ?? DEFAULT_CONNECTION);

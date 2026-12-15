@@ -1,4 +1,4 @@
-// Codex (P3.2 D1, D3, D4, D6). Instructions go in the global instructions file of the agent's own home (CODEX_HOME), and the MCP servers go in
+// Codex. Instructions go in the global instructions file of the agent's own home (CODEX_HOME), and the MCP servers go in
 // as -c overrides, so there is no config file to render. Session files are kept (no ephemeral flag): resume needs them.
 
 import { quote } from "../../sandbox/shell.ts";
@@ -56,11 +56,11 @@ export const codex: AgentProvider = {
       const resume = harnessSession.resume ? " resume --last" : "";
       return `${writeInstructions(configDir, spec)} && CODEX_HOME=${configDir} codex${resume} -m ${quote(spec.run.model.id)} --dangerously-bypass-approvals-and-sandbox ${mcp.join(" ")}`;
     }
-    if (launch.mode === "headless") throw new Error("codex takes its prompt on the command line; the file-based headless run is Claude Code only (P21.3)");
+    if (launch.mode === "headless") throw new Error("codex takes its prompt on the command line; the file-based headless run is Claude Code only");
     const { prompt, resumeId } = launch;
     return [
       `${writeInstructions(HOME_DIR, spec)} &&`,
-      // D3: full access, because the provider sandbox is the isolation Codex asks for.
+      // full access, because the provider sandbox is the isolation Codex asks for.
       `CODEX_HOME=${HOME_DIR} codex exec${resumeId ? " resume" : ""} --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox`,
       `-m ${quote(spec.run.model.id)}`,
       ...mcp,

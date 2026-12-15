@@ -1,4 +1,4 @@
-// What the app needs from a sandbox provider (P3.1 D2). A provider is added by writing one adapter of this shape. Agents are
+// What the app needs from a sandbox provider. A provider is added by writing one adapter of this shape. Agents are
 // in src/agents (agent.ts). The one process (src/api/main.ts) has no worker; this file is only the shapes.
 
 import type { KeyedProvider, SandboxRecord } from "./sandbox/record.ts";
@@ -7,19 +7,19 @@ import type { OpenPty } from "./sandbox/pty.ts";
 import type { AttachKind, SshCredentials } from "./sandbox/attach.ts";
 import type { PortAddress } from "./sandbox/port.ts";
 
-/** The provider no longer has the sandbox. The session cannot continue (D5). */
+/** The provider no longer has the sandbox. The session cannot continue. */
 export class SandboxGoneError extends Error {}
 
 
 export interface SandboxAdapter {
-  /** The name of the base image sandboxes start from (P3.1 D1). The machine row records it. */
+  /** The name of the base image sandboxes start from. The machine row records it. */
   readonly imageTag: string;
   /**
    * Builds the base image on this connection's account when `spec` uses it and it is missing, or waits for another worker's
-   * build (P6.1). Absent for a provider with no build step. Throws ImageBuildError.
+   * build. Absent for a provider with no build step. Throws ImageBuildError.
    */
   readonly ensureImage?: (spec: Pick<SandboxRecord, "image" | "cpu" | "memory_gib">, lock: BuildLock, progress: (state: BuildState) => Promise<void> | void) => Promise<void>;
-  /** Creates a sandbox carrying `tag` (the machine row id) as a provider tag (P3.1 L1). Returns the provider's id. */
+  /** Creates a sandbox carrying `tag` (the machine row id) as a provider tag. Returns the provider's id. */
   create(spec: Pick<SandboxRecord, "cpu" | "memory_gib" | "image">, tag: string): Promise<string>;
   /** Every sandbox the service created at this provider, with its tag, and its state at the provider when the provider reports one. */
   list(): Promise<{ id: string; tag: string; state?: "running" | "paused" }[]>;
@@ -54,6 +54,6 @@ export interface SandboxAdapter {
 }
 
 export interface Adapters {
-  /** The sandbox adapter for one provider, built from the key of one connection (P8.1 D5). Nothing here reads the environment. */
+  /** The sandbox adapter for one provider, built from the key of one connection. Nothing here reads the environment. */
   sandbox(provider: KeyedProvider, apiKey: string): SandboxAdapter;
 }

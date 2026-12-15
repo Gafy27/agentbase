@@ -1,9 +1,9 @@
-// The permissions a turn runs with (P14.1 D2). A bot has no instructions (P17.1 D6): its agent runs on its own defaults, and the only
-// text agentbase adds to the system prompt is the memory snapshot (P17.2 D4). The model is the bot's, or the default row (P14.1 D11).
+// The permissions a turn runs with. A bot has no instructions: its agent runs on its own defaults, and the only
+// text agentbase adds to the system prompt is the memory snapshot. The model is the bot's, or the default row.
 
 import type { HarnessSpec } from "../agents/agent.ts";
 
-/** Reads and search, and a shell. Edits go through the agent's own accept-edits mode (P3.2). */
+/** Reads and search, and a shell. Edits go through the agent's own accept-edits mode. */
 const DEFAULT_ALLOWED = ["read", "grep", "glob", "bash"];
 
 export const DEFAULT_PERMISSIONS: HarnessSpec["permissions"] = {

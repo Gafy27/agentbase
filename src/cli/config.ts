@@ -1,4 +1,4 @@
-// Where the CLI finds the local API and its token (P20.2). It reads the same config.json that `init` wrote and the process reads.
+// Where the CLI finds the local API and its token. It reads the same config.json that `init` wrote and the process reads.
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";

@@ -29,7 +29,7 @@ function setup(t: { after: (fn: () => void) => void }) {
   return { db, user, machine, input };
 }
 
-test("with no connections, every connector is named as skipped and none is wired (P18.1 L1)", async (t) => {
+test("with no connections, every connector is named as skipped and none is wired", async (t) => {
   const { db, input } = setup(t);
   const plan = await planLaunch(db, { tools, secret: KEY }, input);
   assert.deepEqual(plan.env, {});
@@ -37,7 +37,7 @@ test("with no connections, every connector is named as skipped and none is wired
   assert.ok(plan.notices.some((n) => n.startsWith("firecrawl: skipped")));
 });
 
-test("a connection is wired as a placeholder bound to the machine, and its tool is allowed (P18.1 L1, P19.2 D1)", async (t) => {
+test("a connection is wired as a placeholder bound to the machine, and its tool is allowed", async (t) => {
   const { db, user, input } = setup(t);
   saveToolConnection(db, user, { connector: "firecrawl", account: "", sealed: seal(KEY, "fc-test-key") });
   const plan = await planLaunch(db, { tools, secret: KEY }, input);

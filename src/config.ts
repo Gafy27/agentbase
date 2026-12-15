@@ -1,5 +1,5 @@
-// The one config (P20.2). Every default value in the app lives in this schema; code reads values from a parsed Config and never from
-// a literal. The file is config.json in dataDir, written by `init` with mode 0600. No environment variable is read (Q6).
+// The one config. Every default value in the app lives in this schema; code reads values from a parsed Config and never from
+// a literal. The file is config.json in dataDir, written by `init` with mode 0600. No environment variable is read.
 
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -13,7 +13,7 @@ const Positive = z.number().int().positive();
 export const RANDOM_BYTES = 32;
 
 /**
- * Fixed values of the ACP adapter (P21.2): JSON-RPC error codes, the HTTP status it checks, the server route it calls, and the scheme a
+ * Fixed values of the ACP adapter: JSON-RPC error codes, the HTTP status it checks, the server route it calls, and the scheme a
  * git origin is written in. They are protocol constants, not settings, and are written once, here.
  */
 export const Protocol = {
@@ -69,7 +69,7 @@ export const Config = z
     gatewayPort: z.number().int().min(1).max(65535).default(3001),
     /** The local token the CLI sends. `init` generates it. */
     token: z.string().min(1).optional(),
-    /** The key that seals stored secrets. `init` generates it (Q6). */
+    /** The key that seals stored secrets. `init` generates it. */
     sealKey: z.string().min(1).optional(),
     connectors: Connectors.prefault({}),
     /** Settings every sandbox provider shares (src/sandbox/adapter.ts). */
@@ -158,9 +158,9 @@ export const Config = z
         turnProviderRetries: Positive.default(3),
         /** How often an open event stream looks for events stored since its last one. */
         eventStreamMs: Positive.default(250),
-        /** How long a tool call waits for an answer from the client before the hook denies it (P21.4). */
+        /** How long a tool call waits for an answer from the client before the hook denies it. */
         approvalSeconds: Positive.default(600),
-        /** The agent's own hook timeout is this much longer than the hook's deadline, so the hook's deny always comes first (P21.4). */
+        /** The agent's own hook timeout is this much longer than the hook's deadline, so the hook's deny always comes first. */
         approvalGraceSeconds: Positive.default(10),
         /**
          * The ACP adapter's reconnect when its event stream drops, as when the server restarts (src/acp/core/adapter.ts): the first wait, the

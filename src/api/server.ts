@@ -1,4 +1,4 @@
-// The session API for one local user (P20.3.5, P20.4.3). Every call is the local user, who presents the token in the config.
+// The session API for one local user. Every call is the local user, who presents the token in the config.
 // Requests are parsed with zod, rows are zod-parsed by the store, and the only other input is the config.
 
 import { timingSafeEqual } from "node:crypto";
@@ -46,7 +46,7 @@ import { adapterOf, runningSandbox } from "../session/interactive.ts";
 
 const MachineCreate = z.looseObject({ name: SandboxId, provider: ProviderName.optional() });
 const SubscriptionAdd = z.strictObject({ provider: ModelProvider, credentials: z.string().min(1) });
-// P8.1 D2: the key arrives once, in this body, and is never returned. Its shape is checked by the provider.
+// the key arrives once, in this body, and is never returned. Its shape is checked by the provider.
 /** A key as one string, or, for a provider whose key has parts (its keyFields), the parts by field name, which the service joins. */
 const ProviderAdd = z
   .strictObject({
@@ -56,14 +56,14 @@ const ProviderAdd = z
     fields: z.record(z.string(), z.string()).optional(),
   })
   .refine((b) => (b.key === undefined) !== (b.fields === undefined), { message: "send either key or fields" });
-// P12.1 D5, P15.1 D8: a secret connector takes its key once; an upstream connector takes its name, address and header.
+// a secret connector takes its key once; an upstream connector takes its name, address and header.
 const ConnectionAdd = z.looseObject({ connector: ConnectorName });
 const ConnectionKey = z.strictObject({ key: z.string().min(1) });
 const ProviderQuery = z.strictObject({ name: ConnectionName.default(DEFAULT_CONNECTION) });
 const AgentSessionBody = z.strictObject({ name: SandboxId, agent: AgentChoice.optional(), model: z.string().min(1).optional(), repo: RepoUrl.optional(), resume: z.uuid().optional() });
 const AgentSessionEndBody = z.strictObject({ name: SandboxId, session: z.uuid() });
 const AgentSshBody = z.strictObject({ name: SandboxId, session: z.uuid(), publicKey: z.string().min(1) });
-// P21.3: a headless session is started with its machine and optionally its model. Its project is a repo URL (cloned from origin) or a git
+// a headless session is started with its machine and optionally its model. Its project is a repo URL (cloned from origin) or a git
 // bundle of one commit, base64 (src/acp/core/project.ts): never both. Other fields the ACP adapter sends (subdir) are read by no route yet.
 const Sha = z.string().regex(/^[0-9a-f]{40,64}$/, "a commit is 40 or 64 lowercase hex digits");
 const TurnSessionBody = z.looseObject({
@@ -84,9 +84,9 @@ const SUBSCRIPTION_MS = 365 * 24 * 60 * 60 * 1000;
 type Probe = typeof checkKey;
 type Reply = [status: number, body: unknown];
 
-/** P15.1 D4: an address the guard refuses when a connection is added. The message names the class, never the address. */
+/** an address the guard refuses when a connection is added. The message names the class, never the address. */
 class AddressRefusedError extends Error {}
-/** P8.1 D4: the provider refused the key. The message is the provider's, with the key removed from it. */
+/** the provider refused the key. The message is the provider's, with the key removed from it. */
 class KeyRefusedError extends Error {}
 
 interface Ctx {
@@ -120,12 +120,12 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     await resumeMachine(c.db, c.session, c.user, c.id);
     return [200, machineView(getMachine(c.db, c.user, c.id))];
   },
-  // P21.5 `agentbase acp --check`: the machine's state and each cause that would stop a session starting. Starts the sandbox if none runs.
+  // `agentbase acp --check`: the machine's state and each cause that would stop a session starting. Starts the sandbox if none runs.
   // `?agent=` names the agent to check for; the default agent otherwise.
   "POST /machines/:id/check": async (c) => [200, await c.agent.check(c.user, c.id, AgentChoice.optional().parse(c.url.searchParams.get("agent") ?? undefined))],
-  // P21: the agent sessions on a machine, newest first, to pick one to resume.
+  // the agent sessions on a machine, newest first, to pick one to resume.
   "GET /machines/:id/sessions": async (c) => [200, listAgentSessions(c.db, c.user, getMachine(c.db, c.user, c.id).id)],
-  // P5.1 D7: the record's fields are checked by SandboxRecordSchema; the body only needs its name here.
+  // the record's fields are checked by SandboxRecordSchema; the body only needs its name here.
   "POST /machines": async (c) => {
     const { name, provider, ...block } = await body(c, MachineCreate);
     if (provider === "device") return deviceMachine(c, name);
@@ -178,7 +178,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [201, { provider, expires_at: expiresAt.toISOString() }];
   },
 
-  // P18.2 D8: starts an interactive agent session on a machine, and returns the command the CLI runs there.
+  // starts an interactive agent session on a machine, and returns the command the CLI runs there.
   "POST /agent-session": async (c) => {
     const { name, ...options } = await body(c, AgentSessionBody);
     const start = await startAgentSession(c.db, c.session, c.user, name, options);
@@ -197,7 +197,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [204, undefined];
   },
 
-  // P21.3: an agent session, driven by the ACP adapter. A session is created per client session; each prompt is one turn; the events stream
+  // an agent session, driven by the ACP adapter. A session is created per client session; each prompt is one turn; the events stream
   // resumes from `after`. A turn that is already running is a 409.
   "POST /agent-sessions": async (c) => {
     const { machine, agent, repo, model, policy, bundle, base_sha, patch } = await body(c, TurnSessionBody);
@@ -230,7 +230,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     c.res.end();
     return undefined;
   },
-  // The client's answer to a tool call the hook holds (P21.4). The request id is in the body: the router takes one id per path.
+  // The client's answer to a tool call the hook holds. The request id is in the body: the router takes one id per path.
   "POST /agent-sessions/:id/approvals": async (c) => {
     const { request, decision } = await body(c, ApprovalBody);
     await c.agent.answer(c.user, c.id, request, decision);
@@ -349,7 +349,7 @@ function addSecret(c: Ctx, def: Definition, fields: Record<string, unknown>): Re
   return reply;
 }
 
-/** P15.1 D1, D4, D8: an upstream connection is checked by the guard at add time, sealed as one blob, and returned with its host. */
+/** an upstream connection is checked by the guard at add time, sealed as one blob, and returned with its host. */
 async function addUpstream(c: Ctx, def: Definition, fields: Record<string, unknown>): Promise<Reply> {
   const made = def.hooks(envOf(def, c.env)).store!(def.input!.parse(fields));
   const stored = UserHostStored.parse(made.stored);
@@ -442,7 +442,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, resolve
       if (reply) send(res, ...reply);
     } catch (err) {
       if (res.headersSent) return void res.end();
-      // A cause the server names is answered with its status and the cause, so each client shows the one text for it (P21.5).
+      // A cause the server names is answered with its status and the cause, so each client shows the one text for it.
       const named = err instanceof ProviderTimeoutError ? new CauseError(Cause.enum.provider_down, err.message) : err;
       if (named instanceof CauseError) return void send(res, named.status, { error: named.message, cause: named.cause, agent: named.agent });
       const status = statusOf(err);

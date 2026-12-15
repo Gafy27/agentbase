@@ -1,4 +1,4 @@
-// `agentbase <agent> <machine>` (claude, codex, grok, ...): an agent in one of the user's machines, in this terminal (P18.2). The server starts the session and says
+// `agentbase <agent> <machine>` (claude, codex, grok, ...): an agent in one of the user's machines, in this terminal. The server starts the session and says
 // how this terminal attaches (src/session/terminal.ts): `pty`, a websocket the server relays, or `ssh`, credentials the server issues for a
 // key this CLI makes. The CLI holds no provider key and has no provider-specific code. Key files are deleted when an ssh attempt ends.
 

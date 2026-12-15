@@ -1,4 +1,4 @@
-// Turns against a scripted runner (P21.3). The runner stands in for the provider: its processes print what the test scripts, and a test can
+// Turns against a scripted runner. The runner stands in for the provider: its processes print what the test scripts, and a test can
 // hold one open, time its polls out, or make the sandbox gone. Everything else (the store, the pump, the stream) is the real code.
 
 import assert from "node:assert/strict";
@@ -379,7 +379,7 @@ test("ending a session cancels its turn, and it takes no more", async (t) => {
   assert.throws(() => agent.startTurn(user, session, "more"), ConflictError);
 });
 
-// --- Approvals (P21.4): the hook's requests come through the mailbox, and the client's answer goes back into the sandbox ---
+// --- Approvals: the hook's requests come through the mailbox, and the client's answer goes back into the sandbox ---
 
 const REQUEST = "0123456789abcdef";
 const BASH_CALL = line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] } });

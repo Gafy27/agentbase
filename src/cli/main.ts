@@ -1,4 +1,4 @@
-// The `agentbase` CLI (P20.1, P20.3.1): init, run (attach) and machines, plus the provider keys and connections a session needs. A
+// The `agentbase` CLI: init, run (attach) and machines, plus the provider keys and connections a session needs. A
 // thin client of the local API: one command table, and each command is a few lines.
 
 import { spawnSync } from "node:child_process";
@@ -36,7 +36,7 @@ const columns = (cells: (string | number | null)[]) => cells.map((c) => String(c
 const flag = (args: string[], name: string) => { const at = args.indexOf(name); return at >= 0 ? args[at + 1] : undefined; };
 
 /**
- * `init` (P20.1.4): writes config.json with a new local token and sealing key (P20.2), then creates the database and its one user row.
+ * `init`: writes config.json with a new local token and sealing key, then creates the database and its one user row.
  * It refuses to run twice, so a token is never replaced under a running service.
  */
 async function init(): Promise<void> {
@@ -111,7 +111,7 @@ async function machinesDelete([name]: string[]): Promise<void> {
 }
 
 /**
- * P8.1 D2: reads one line with echo off. It needs a terminal, so the key never comes from a flag, an argument or a pipe that
+ * reads one line with echo off. It needs a terminal, so the key never comes from a flag, an argument or a pipe that
  * a shell history or a process list could keep.
  */
 function hiddenLine(question: string): Promise<string> {
@@ -156,7 +156,7 @@ async function askFields(fields: readonly KeyField[]): Promise<Record<string, st
 const SandboxProviderInfo = z.object({ name: z.string(), keyFields: z.array(z.object({ name: z.string(), label: z.string(), secret: z.boolean() })).optional() });
 
 /**
- * P8.1: the key is sent once, checked by the server, sealed and never printed or saved here. A provider whose key has parts (its keyFields,
+ * the key is sent once, checked by the server, sealed and never printed or saved here. A provider whose key has parts (its keyFields,
  * as the service lists them) is asked one part at a time, the secret ones hidden.
  */
 async function providerAdd([provider, name]: string[]): Promise<void> {
@@ -181,7 +181,7 @@ async function providerRemove([provider, name]: string[]): Promise<void> {
   console.log(`removed ${p} connection ${connection}`);
 }
 
-// --- Connections (P12.1 D5, D12). A connector that takes a key reads it hidden. Which connectors exist, and how each connects, is the
+// --- Connections. A connector that takes a key reads it hidden. Which connectors exist, and how each connects, is the
 // service's answer (GET /connectors), not a list here. ---
 
 const ConnectorList = z.array(z.object({
@@ -219,7 +219,7 @@ async function connect([name]: string[]): Promise<void> {
 }
 
 /**
- * P15.1 D8: an address and its header are typed here, one field at a time, as the service lists them. A secret field is typed hidden, as a
+ * an address and its header are typed here, one field at a time, as the service lists them. A secret field is typed hidden, as a
  * key is, so it never comes from a flag, an argument or a pipe.
  */
 async function connectUpstream(name: string, fields: readonly KeyField[]): Promise<void> {
@@ -246,7 +246,7 @@ async function disconnect(args: string[]): Promise<void> {
 }
 
 /**
- * `login <agent> [--api-key]` (P3.3 D2, owner-only): the agent's login on this computer, as the agent keeps it (src/agents/<name>/login.ts),
+ * `login <agent> [--api-key]` (owner-only): the agent's login on this computer, as the agent keeps it (src/agents/<name>/login.ts),
  * or with --api-key a key typed hidden, made into the agent's login file. It is sent to the service, which stores it sealed. A sign-in holds
  * the refresh token too, which is what lets a sandbox keep the login current.
  */
@@ -271,7 +271,7 @@ async function apiKeyLogin(agent: AgentProvider): Promise<string> {
 }
 
 /**
- * `<agent> <machine> [--repo <url>] [--resume <session>]`: the agent in a machine, in this terminal (P18.2). A new session works in its own
+ * `<agent> <machine> [--repo <url>] [--resume <session>]`: the agent in a machine, in this terminal. A new session works in its own
  * git worktree of `--repo` when one is named, and has its own conversation. `--resume` picks up an earlier session (see `sessions`).
  * Several sessions can run on one machine. Its exit code is this command's.
  */

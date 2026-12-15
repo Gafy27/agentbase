@@ -1,4 +1,4 @@
-// The store for one user's SQLite file (phase-20 P20.1). Every query names its user_id, and every row read passes a zod schema in entities.ts.
+// The store for one user's SQLite file. Every query names its user_id, and every row read passes a zod schema in entities.ts.
 // The calls are synchronous: node:sqlite is synchronous, so no other request can run between a transaction's statements.
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -116,7 +116,7 @@ export function init(db: Db): string {
   return one(db, UserRow, "SELECT id, created_at FROM users").id;
 }
 
-// --- Machines: named sandbox records (P5.1). A machine is kept after it is destroyed, so its name is free again. ---
+// --- Machines: named sandbox records. A machine is kept after it is destroyed, so its name is free again. ---
 
 const MACHINE_COLUMNS = `id, user_id, name, provider, provider_sandbox_id, connection, base_image_tag, image, cpu, memory_gib,
   timeout_minutes, state, idle_at, claimed_until, harness_session_id, created_at, paired_ades`;
@@ -175,7 +175,7 @@ export function deviceByToken(db: Db, tokenHash: string): { id: string; user_id:
   return row ?? null;
 }
 
-/** Marks the machine destroyed and deletes its placeholders, so a copy taken from its sandbox stops working at once (P19.2 D1). */
+/** Marks the machine destroyed and deletes its placeholders, so a copy taken from its sandbox stops working at once. */
 export function destroyMachine(db: Db, user: string, name: string): void {
   db.transaction(() => {
     const { id } = one(db, z.object({ id: z.uuid() }), `UPDATE machines SET state = 'destroyed' WHERE user_id = ? AND name = ? AND ${LIVE} RETURNING id`, [user, name]);
@@ -183,7 +183,7 @@ export function destroyMachine(db: Db, user: string, name: string): void {
   });
 }
 
-// --- Agent sessions on a machine (P21). A session is resumed by its id; its directories follow from the id (src/agents/paths.ts). ---
+// --- Agent sessions on a machine. A session is resumed by its id; its directories follow from the id (src/agents/paths.ts). ---
 
 const SESSION_COLUMNS = "id, machine_id, agent, repo, model, policy, ended_at, created_at";
 
@@ -222,7 +222,7 @@ export function sessionBundle(db: Db, user: string, id: string): { base_sha: str
   return row && row.base_sha !== null && row.bundle !== null ? { base_sha: row.base_sha, bundle: row.bundle } : null;
 }
 
-// --- Agent sessions and turns (P21.3). A session is an agent_sessions row; a turn and its events are rows of their own. ---
+// --- Agent sessions and turns. A session is an agent_sessions row; a turn and its events are rows of their own. ---
 
 /** One session of the user, on any machine. No row is a NotFoundError. */
 export const sessionById = (db: Db, user: string, id: string) =>
@@ -237,7 +237,7 @@ export function setSessionModel(db: Db, user: string, id: string, model: string)
   db.query("UPDATE agent_sessions SET model = ? WHERE user_id = ? AND id = ?", [model, user, id]);
 }
 
-/** Marks the session ended (P21.3). The sandbox side is ended by src/session/interactive.ts endAgentSession. */
+/** Marks the session ended. The sandbox side is ended by src/session/interactive.ts endAgentSession. */
 export function markSessionEnded(db: Db, user: string, id: string): void {
   db.query(`UPDATE agent_sessions SET ended_at = ${timestampNow} WHERE user_id = ? AND id = ?`, [user, id]);
 }
@@ -289,7 +289,7 @@ const insertEvents = (db: Db, user: string, turn: TurnRow, events: NewEvent[]) =
   }
 };
 
-/** Stores the approval requests a mailbox read found and moves the mailbox offset, in one transaction (P21.4). Nothing once the turn has ended. */
+/** Stores the approval requests a mailbox read found and moves the mailbox offset, in one transaction. Nothing once the turn has ended. */
 export function recordMailbox(db: Db, user: string, turn: TurnRow, events: NewEvent[], offset: number): void {
   db.transaction(() => {
     if (turnById(db, user, turn.id).state !== TurnState.enum.running) return;
@@ -298,7 +298,7 @@ export function recordMailbox(db: Db, user: string, turn: TurnRow, events: NewEv
   });
 }
 
-/** Whether the turn stored a request for this approval id, so an answer names a request the hook is waiting on (P21.4). */
+/** Whether the turn stored a request for this approval id, so an answer names a request the hook is waiting on. */
 export const approvalRequested = (db: Db, user: string, turn: string, request: string): boolean =>
   many(db, z.object({ id: z.number() }), "SELECT id FROM events WHERE user_id = ? AND turn = ? AND kind = ? AND json_extract(payload, '$.request') = ? LIMIT 1",
     [user, turn, EventKind.enum.approval_request, request]).length > 0;
@@ -311,7 +311,7 @@ export const eventsAfter = (db: Db, user: string, session: string, after: number
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** Mints a placeholder for one machine and connector (P19.2 D1). Returns the placeholder; only its hash is stored. */
+/** Mints a placeholder for one machine and connector. Returns the placeholder; only its hash is stored. */
 export function mintPlaceholder(db: Db, user: string, machine: string, connector: string, connection: string | null, scope: unknown = null, session: string | null = null): string {
   const placeholder = `agb_${randomBytes(32).toString("base64url")}`;
   db.query("INSERT INTO placeholders (hash, user_id, machine_id, connector, connection_id, scope, session) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -334,7 +334,7 @@ export function placeholderCaller(db: Db, placeholder: string): Caller | null {
   return row ?? null;
 }
 
-/** D8: the harness conversation id that --continue resumes. Null clears it. */
+/** the harness conversation id that --continue resumes. Null clears it. */
 export function setHarnessSession(db: Db, user: string, name: string, harnessSessionId: string | null): void {
   one(db, z.object({ id: z.uuid() }),
     `UPDATE machines SET harness_session_id = ? WHERE user_id = ? AND name = ? AND ${LIVE} RETURNING id`, [harnessSessionId, user, name]);
@@ -363,7 +363,7 @@ export function clearMachineSandbox(db: Db, user: string, name: string): void {
   db.query(`UPDATE machines SET state = NULL, provider_sandbox_id = NULL WHERE user_id = ? AND name = ? AND ${LIVE}`, [user, name]);
 }
 
-// --- Sandbox provider connections (P8.1). The key is sealed by the caller; this file never sees it in clear. ---
+// --- Sandbox provider connections. The key is sealed by the caller; this file never sees it in clear. ---
 
 const timestampNow = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
@@ -380,13 +380,13 @@ export function putConnection(db: Db, user: string, provider: string, name: stri
 export const listConnections = (db: Db, user: string) =>
   many(db, ProviderConnection, "SELECT provider, name, updated_at FROM sandbox_connections WHERE user_id = ? ORDER BY provider, name", [user]);
 
-/** The sealed key a machine's connection uses, or null when there is no such connection (P8.1 D5). */
+/** The sealed key a machine's connection uses, or null when there is no such connection. */
 export function connectionKey(db: Db, user: string, provider: string, name: string): Buffer | null {
   const [row] = many(db, SandboxKey, "SELECT sealed FROM sandbox_connections WHERE user_id = ? AND provider = ? AND name = ?", [user, provider, name]);
   return row ? Buffer.from(row.sealed) : null;
 }
 
-/** Removed only while no live machine names it. Refusing is the only way the provider's instances stay reachable by a key the service holds (P8.1 D6). */
+/** Removed only while no live machine names it. Refusing is the only way the provider's instances stay reachable by a key the service holds. */
 export function removeConnection(db: Db, user: string, provider: string, name: string): void {
   db.transaction(() => {
     const [{ n }] = many(db, z.object({ n: z.number().int() }),
@@ -396,7 +396,7 @@ export function removeConnection(db: Db, user: string, provider: string, name: s
   });
 }
 
-// --- Subscription tokens (P3.3). The value is sealed by the caller; this file never sees it in clear. ---
+// --- Subscription tokens. The value is sealed by the caller; this file never sees it in clear. ---
 
 export function connectSubscription(db: Db, user: string, provider: string, sealed: Uint8Array, expiresAt: Date): void {
   db.query(
@@ -426,7 +426,7 @@ export function updateSubscriptionSealed(db: Db, user: string, provider: string,
   return changes > 0;
 }
 
-// --- Tool connections (P12.1). A connection is one connector's, with one account. The caller seals a key before it gets here. ---
+// --- Tool connections. A connection is one connector's, with one account. The caller seals a key before it gets here. ---
 
 export const listToolConnections = (db: Db, user: string) =>
   many(db, ToolConnectionView, "SELECT id, connector, account, access, broken, created_at FROM connections WHERE user_id = ? ORDER BY connector, account", [user]);

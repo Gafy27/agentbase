@@ -1,4 +1,4 @@
-// `agentbase acp --check --machine <name>` (P21.5 step 5). It prints the machine's state and each failure that applies: the project in the
+// `agentbase acp --check --machine <name>`. It prints the machine's state and each failure that applies: the project in the
 // current folder, then the server's findings for the machine (its login, its sandbox, the agent in it). It sends no ACP traffic. Exit 0 only
 // when a session could start, so a script can use it.
 

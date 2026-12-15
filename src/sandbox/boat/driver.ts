@@ -17,7 +17,7 @@ const MAX_COMMAND_SECONDS = 600;
 
 const isMissing = (err: unknown) => err instanceof ResponseError && err.response.status === 404;
 
-/** P8.1 D5: the client is built with the key the worker opened for it; nothing is read from the environment. */
+/** the client is built with the key the worker opened for it; nothing is read from the environment. */
 export function boatDriver(cfg: Config, apiKey: string, base: string): Driver {
   const api = new BoatApi(new Configuration({ basePath: cfg.boat.api, accessToken: apiKey }));
   const callSeconds = Math.min(cfg.timeouts.providerCallSeconds, MAX_COMMAND_SECONDS);

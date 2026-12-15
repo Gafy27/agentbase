@@ -1,4 +1,4 @@
-// P20.4.5: the one process answers an authorised request, refuses an unauthorised one, and on SIGTERM exits 0 with the database unlocked.
+// the one process answers an authorised request, refuses an unauthorised one, and on SIGTERM exits 0 with the database unlocked.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
