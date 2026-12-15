@@ -67,6 +67,12 @@ export interface ServiceAdeDef {
   readonly probeRuntime: string;
   /** A file the unit loads beside the launcher, and the environment lines that load it. Absent when the ADE needs none. */
   readonly preload?: { file: string; script: string; option(path: string): string };
+  /**
+   * A script the launcher runs with `probeRuntime` before it starts the server, with the data directory (`$base`) as its one argument: for
+   * setup the ADE reads at start, such as its own settings. The server is not running then. A failure is logged and the server starts anyway.
+   * Absent when the ADE needs none.
+   */
+  readonly startup?: { file: string; script: string };
   /** The file under the data directory that exists once the server answers (the server writes it at each start). */
   readonly ready: string;
   /** A path on the published URL that answers once the server can be paired (the desktop app fetches it first). Absent: pairing does not wait. */
@@ -149,6 +155,7 @@ function identityLines(def: ServiceAdeDef): string[] {
 function parts(def: ServiceAdeDef, svc: ServiceAde) {
   const dir = serviceDataDir(def);
   const preload = def.preload;
+  const startup = def.startup;
   const unit = [
     "[Unit]",
     `Description=${def.label} on the sandbox`,
@@ -177,20 +184,22 @@ function parts(def: ServiceAdeDef, svc: ServiceAde) {
     // (src/ades/logins.ts), whatever the image's environment names. A home or a key set in the ADE's own settings still wins: the ADE sets
     // those on the agent it starts, over this environment.
     `unset ${AGENT_LIST.map((a) => a.home.env).join(" ")}`,
+    ...identityLines(def),
+    // The startup script runs before the preload is exported, so it does not load it, and its failure does not stop the server.
+    ...(startup ? [`${def.probeRuntime} "${dir}/${startup.file}" "$base" || echo "agentbase: ${startup.file} failed; starting ${def.label} anyway" >&2`] : []),
     // The preload is loaded by the launcher, so both supervisors (the systemd unit runs this launcher too) get it.
     ...(preload ? [`export ${PUBLIC_URL_ENV}="${dir}/${PUBLIC_URL_FILE}"`, `export NODE_OPTIONS="${preload.option(`${dir}/${preload.file}`)}"`] : []),
-    ...identityLines(def),
     `workdir=${svc.workdir}`,
     'mkdir -p "$workdir" && cd "$workdir"',
     `exec ${def.launch(svc)}`,
   ].join("\n");
-  return { dir, unit, launcher, probe: def.probe, preload };
+  return { dir, unit, launcher, probe: def.probe, preload, startup };
 }
 
 /** Names the service part of the setup: any change to its files, port, unit or paths gives a new id. The version is not part of it. */
 export function setupId(def: ServiceAdeDef, svc: ServiceAde): string {
   const p = parts(def, svc);
-  return createHash("sha256").update(JSON.stringify([p.unit, p.launcher, p.probe, p.preload?.script ?? "", svc.port, svc.prefix, svc.probeDir])).digest("hex").slice(0, 16);
+  return createHash("sha256").update(JSON.stringify([p.unit, p.launcher, p.probe, p.preload?.script ?? "", p.startup?.script ?? "", svc.port, svc.prefix, svc.probeDir])).digest("hex").slice(0, 16);
 }
 
 /**
@@ -293,6 +302,7 @@ export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Versio
     p.probe.replace(/\n$/, ""),
     "__PROBE_EOF__",
     ...(p.preload ? [`cat > "$new/${p.preload.file}" <<'__PRELOAD_EOF__'`, p.preload.script.replace(/\n$/, ""), "__PRELOAD_EOF__"] : []),
+    ...(p.startup ? [`cat > "$new/${p.startup.file}" <<'__STARTUP_EOF__'`, p.startup.script.replace(/\n$/, ""), "__STARTUP_EOF__"] : []),
     ...(supervisor === "systemd" ? [`cat > "$new/${def.name}.service" <<U`, p.unit, "U"] : []),
     "relink=0",
     ...(version ? [`if [ "$(readlink ${svc.bin})" != "${svc.prefix}/$v/${def.binary}" ]; then relink=1; fi`] : []),
@@ -300,6 +310,7 @@ export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Versio
     `cmp -s "$new/${def.name}-probe" "$probe" || changed=1`,
     `cmp -s "$new/${PATH_FILE}" "$dir/${PATH_FILE}" || changed=1`,
     ...(p.preload ? [`cmp -s "$new/${p.preload.file}" "$dir/${p.preload.file}" || changed=1`] : []),
+    ...(p.startup ? [`cmp -s "$new/${p.startup.file}" "$dir/${p.startup.file}" || changed=1`] : []),
     ...(supervisor === "systemd" ? [`cmp -s "$new/${def.name}.service" /etc/systemd/system/${svc.unit}.service || changed=1`] : []),
     `[ "$(cat "$dir/setup" 2>/dev/null)" = "${id}" ] || changed=1`,
     `running=0; if ${running(def, svc, supervisor)}; then running=1; fi`,
@@ -336,6 +347,7 @@ export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Versio
     `  cp "$new/${PATH_FILE}" "$dir/${PATH_FILE}.new"`,
     `  mv -f "$dir/${PATH_FILE}.new" "$dir/${PATH_FILE}"`,
     ...(p.preload ? [`  cp "$new/${p.preload.file}" "$dir/${p.preload.file}.new"`, `  mv -f "$dir/${p.preload.file}.new" "$dir/${p.preload.file}"`] : []),
+    ...(p.startup ? [`  cp "$new/${p.startup.file}" "$dir/${p.startup.file}.new"`, `  mv -f "$dir/${p.startup.file}.new" "$dir/${p.startup.file}"`] : []),
     "  )",
     `  echo "${STAGED_MARK} $new $relink $changed $running $first"`,
     "fi",

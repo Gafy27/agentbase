@@ -1,6 +1,6 @@
-// The model logins a service ADE's agents run on (T3 starts claude and codex itself). The stored login (src/agents/login.ts) is the one
-// source: agentbase copies it into each agent's own default home on the sandbox, which the ADE's launcher makes the agents use
-// (src/ades/core.ts), and takes back a login the agent refreshed there, so the store and the sandbox never drift apart for long.
+// The model logins a service ADE's agents run on (T3 starts claude and codex itself, and grok as the provider src/ades/t3/providers.cjs
+// adds). The stored login (src/agents/login.ts) is the one source: agentbase copies it into each agent's own default home on the sandbox,
+// which the ADE's launcher makes the agents use (src/ades/core.ts), and takes back a login the agent refreshed there, so the store and the sandbox never drift apart for long.
 //
 // Which copy wins, per agent, when they differ (`decide`):
 // - The file is missing or is not this agent's login: the stored login is placed.

@@ -218,6 +218,24 @@ test("the launcher exports the preload's NODE_OPTIONS, for both supervisors, and
   assert.ok(!stageScript(def, svc, V("0.1.12"), "process").includes("NODE_OPTIONS"), "no preload, no export");
 });
 
+test("the launcher runs the startup script with the data directory before the preload and the server, and a failure does not stop it", () => {
+  const withStartup: ServiceAdeDef = {
+    ...def,
+    startup: { file: "demo-start.cjs", script: "// demo start" },
+    preload: { file: "p.cjs", script: "", option: (p) => `--require=${p}` },
+  };
+  const s = stageScript(withStartup, svc, V("0.1.12"), "process");
+  const runLine = 'node "$HOME/.local/share/demo-agentbase/demo-start.cjs" "$base" || echo';
+  const at = (text: string) => s.indexOf(text);
+  assert.ok(at(runLine) > at('base="$HOME/.demo-agentbase/$identity"'), "it runs once $base is set");
+  assert.ok(at(runLine) < at("export NODE_OPTIONS="), "before the preload is exported");
+  assert.ok(at(runLine) < at("exec "), "before the server starts");
+  assert.ok(s.includes("// demo start\n__STARTUP_EOF__"), "the script is staged");
+  assert.ok(s.includes('mv -f "$dir/demo-start.cjs.new" "$dir/demo-start.cjs"'), "and put in place");
+  assert.notEqual(setupId(withStartup, svc), setupId({ ...withStartup, startup: { file: "demo-start.cjs", script: "// other" } }, svc), "its text is part of the setup id");
+  assert.ok(!stageScript(def, svc, V("0.1.12"), "process").includes("STARTUP_EOF"), "no startup script, nothing staged");
+});
+
 test("pairing records the published address before it makes the code, and the launcher names that file for the preload", async () => {
   const { ops, ran } = fake({ installed: "demo v0.1.12", setup: setupId(def, svc), running: true });
   await pairService({ ops, provider: "agent37", supervisor: "process", id: "s", def, svc, desktop: V("0.1.12") });

@@ -20,6 +20,8 @@ export const DPOP_SINCE = "0.1.11-nightly.20261118.4903";
 const PROBE = new URL("./probe.cjs", import.meta.url);
 /** The preload `t3 serve` loads: it puts the public host back in `Host` for a request the instabox proxy forwarded. */
 const PRELOAD = new URL("./forwarded-host.cjs", import.meta.url);
+/** The startup script: it adds the agents T3 does not drive by itself (the Grok CLI) as T3 providers, once per data directory. */
+const PROVIDERS = new URL("./providers.cjs", import.meta.url);
 
 const PreloadFile = "forwarded-host.cjs";
 
@@ -40,6 +42,7 @@ export const t3: ServiceAdeDef = {
     script: await readFile(PRELOAD, "utf8"),
     option: (path) => `--require=${path}`,
   },
+  startup: { file: "providers.cjs", script: await readFile(PROVIDERS, "utf8") },
   launch: (svc: ServiceAde) => `t3 serve --host 0.0.0.0 --port ${svc.port} --base-dir "$base" "$workdir"`,
   pairing: (svc: ServiceAde) => `t3 pair --base-dir "$base" --label '${svc.pairLabel}'`,
   ready: "userdata/server-runtime.json",
