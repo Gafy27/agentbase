@@ -47,6 +47,16 @@ export const ConnectionSaved = z.object({ id: z.string(), connector: z.string() 
 /** GET /subscriptions: an agent login still in date. Its value is never listed. */
 export const Subscriptions = z.array(z.object({ provider: z.string(), expires_at: z.string() }));
 
+/** GET /sandbox-providers: the sizes each provider allows (src/sandbox/sandbox.ts): cpu and memory as pairs, as ranges, or fixed. */
+const Range = z.tuple([z.number(), z.number()]);
+export const SandboxSizes = z.array(
+  z.object({
+    name: z.string(),
+    sizes: z.union([z.object({ pairs: z.array(Range) }), z.object({ cpu: Range, memory: Range }), z.object({ fixed: z.literal(true) })]),
+  }),
+);
+export type SandboxSizes = z.infer<typeof SandboxSizes>;
+
 /** The `api_call` reply from the shell: the status, and the JSON body (null when there is none). */
 export const ApiReply = z.object({ status: z.number().int(), body: z.unknown() });
 export type ApiReply = z.infer<typeof ApiReply>;

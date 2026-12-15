@@ -11,7 +11,7 @@ import { AgentChoice, agentForLogin } from "../agents/registry.ts";
 import { ModelProvider } from "../credentials/credentials.ts";
 import { scrub } from "../credentials/credentials.ts";
 import { seal } from "../credentials/vault.ts";
-import { checkKey, sandboxAdapters } from "../sandbox/index.ts";
+import { checkKey, SANDBOX_LIST, sandboxAdapters } from "../sandbox/index.ts";
 import type { Adapters } from "../ports.ts";
 import { SandboxGoneError } from "../ports.ts";
 import { ProviderTimeoutError } from "../sandbox/adapter.ts";
@@ -126,6 +126,8 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   },
 
   "GET /subscriptions": async (c) => [200, listSubscriptions(c.db, c.user)],
+  // The sizes each sandbox provider allows (src/sandbox/sandbox.ts), so a form offers only those.
+  "GET /sandbox-providers": async () => [200, SANDBOX_LIST.map((p) => ({ name: p.name, sizes: p.limits.sizes }))],
 
   // The login file of an agent, which the person copies into their sandboxes (src/agents/login.ts). The token is never sent back.
   "POST /subscriptions": async (c) => {

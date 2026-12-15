@@ -7,7 +7,7 @@ import { seg } from "../api/client.ts";
 import { REPO_CONNECTORS } from "../constants.ts";
 import { useLoad } from "../hooks.ts";
 import { Connection, ConnectionSaved, Connections, Connectors, type Connector } from "../schemas.ts";
-import { Button, Logo, Notice, Status } from "../components/ui.tsx";
+import { Button, Dialog, Logo, Notice, Status } from "../components/ui.tsx";
 
 export function RepositoriesView() {
   const connectors = useLoad(() => api.call("GET", "/connectors", Connectors), []);
@@ -37,7 +37,10 @@ export function RepositoriesView() {
           return (
             <li key={c.name} className="item static">
               <Logo name={c.name} />
-              <span className="name">{mine?.account ?? c.name}</span>
+              <span className="name">
+                {c.name}
+                {mine?.account && <span className="muted"> · {mine.account}</span>}
+              </span>
               {mine ? (
                 <>
                   <Status tone={mine.broken ? "bad" : "ok"} />
@@ -50,7 +53,13 @@ export function RepositoriesView() {
           );
         })}
       </ul>
-      {repos.map((c) => form === c.name && <ConnectForm key={c.name} connector={c} onSaved={() => { setForm(null); connections.reload(); }} />)}
+      {repos.map((c) =>
+        form === c.name ? (
+          <Dialog key={c.name} title={`Connect ${c.name}`} onClose={() => setForm(null)}>
+            <ConnectForm connector={c} onSaved={() => { setForm(null); connections.reload(); }} />
+          </Dialog>
+        ) : null,
+      )}
     </>
   );
 }

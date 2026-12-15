@@ -78,6 +78,8 @@ test("a subscription is stored only when it is a Claude Code login, and its toke
   const listed = await call("GET", "/subscriptions");
   assert.deepEqual(listed.body.map((s: { provider: string }) => s.provider), ["anthropic"]);
   assert.ok(!listed.text.includes("sk-ant-oat01"));
+  const sizes = await call("GET", "/sandbox-providers");
+  assert.deepEqual(sizes.body.find((p: { name: string }) => p.name === "e2b").sizes, { pairs: [[2, 4], [4, 8]] });
 });
 
 test("a connection's key is sealed on arrival and never returned; a private address is refused for an upstream connector (P12.1 D9, P15.1 D4)", async (t) => {

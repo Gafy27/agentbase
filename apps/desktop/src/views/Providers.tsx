@@ -8,7 +8,7 @@ import { seg } from "../api/client.ts";
 import { SANDBOX_PROVIDERS } from "../constants.ts";
 import { useLoad } from "../hooks.ts";
 import { ProviderConnection, ProviderConnections } from "../schemas.ts";
-import { Button, Logo, Notice, Status } from "../components/ui.tsx";
+import { Button, Dialog, Logo, Notice, Status } from "../components/ui.tsx";
 
 const CONNECTION_NAME = "default";
 
@@ -50,7 +50,11 @@ export function ProvidersView() {
           );
         })}
       </ul>
-      {open && <KeyForm key={open} provider={open} onSaved={() => { setOpen(null); providers.reload(); }} onError={setError} />}
+      {open && (
+        <Dialog title={`${open} key`} onClose={() => setOpen(null)}>
+          <KeyForm provider={open} onSaved={() => { setOpen(null); providers.reload(); }} onError={setError} />
+        </Dialog>
+      )}
     </>
   );
 }

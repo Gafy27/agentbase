@@ -1,6 +1,6 @@
 // The few pieces every view uses: a status word with its dot, a button, a notice, and a provider or agent logo.
 
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useEffect, type ButtonHTMLAttributes, type ReactNode } from "react";
 import claudeCode from "../assets/logos/claude-code.svg";
 import codex from "../assets/logos/codex.svg";
 import github from "../assets/logos/github.svg";
@@ -49,4 +49,24 @@ export function Button({ variant = "outline", ...props }: ButtonHTMLAttributes<H
 
 export function Notice({ tone = "info", children }: { tone?: "info" | "error"; children: ReactNode }) {
   return <div className={`notice notice-${tone}`} role={tone === "error" ? "alert" : "status"}>{children}</div>;
+}
+
+/** A window over the app for a form: it opens on the screen, so a token or key is typed there, not in the list. Escape or a click outside closes it. */
+export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-label={title}>
+        <header className="dialog-head">
+          <h3>{title}</h3>
+          <button type="button" className="close" onClick={onClose} aria-label="Close">×</button>
+        </header>
+        {children}
+      </div>
+    </div>
+  );
 }
