@@ -290,7 +290,7 @@ async function sessions([name]: string[]): Promise<void> {
 }
 
 /**
- * `daemon --token <token>` (docs/devices.md, step 3): runs on the computer that is a device. The token comes from --token or
+ * `daemon --token <token>` (docs/devices.md): runs on the computer that is a device. The token comes from --token or
  * AGENTBASE_DEVICE_TOKEN. It is never printed.
  */
 async function daemon(args: string[]): Promise<void> {
@@ -330,7 +330,7 @@ const commands = new Map<string, CommandEntry>([
   ["connect", { run: connect, args: "<connector>", help: "connect a connector (github, gitlab, bitbucket, firecrawl, mcp, ...)" }],
   ["connect list", { run: connectList, args: "", help: "list your connections" }],
   ["disconnect", { run: disconnect, args: "<connector> [--account A]", help: "remove a connection" }],
-  ["acp", { run: acp, args: "--machine <name> [--client <id>] [--permissions ask|edits|all] [--check]", help: "serve an ACP agent on stdio for editors such as Zed" }],
+  ["acp", { run: acp, args: "--machine <name> [--client <id>] [--permissions ask|edits|all] [--cwd <path>] [--check]", help: "serve an ACP agent on stdio for editors such as Zed" }],
   ["daemon", { run: daemon, args: "--token <token> [--server <url>]", help: "run on a computer registered as a device machine" }],
 ]);
 

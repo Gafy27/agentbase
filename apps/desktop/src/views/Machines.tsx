@@ -236,7 +236,7 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
           </li>
         ))}
       </ul>
-      {!repo && <Notice>Opening an ADE needs ~/.agentbase/desktop.json with the agentbase folder.</Notice>}
+      {!repo && <Notice>Opening an ADE needs desktop.json in the agentbase data folder, with the agentbase source folder.</Notice>}
       {opened && repo && (
         <Terminal
           key={`${opened.ade.name}-${opened.run}`}
