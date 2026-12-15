@@ -13,9 +13,7 @@ export const Cause = z.enum([
   "provider_down",
   "sandbox_gone",
   "claude_missing",
-  "login_expired",
-  "not_in_repo",
-  "dirty",
+  "login_missing",
 ]);
 export type Cause = z.infer<typeof Cause>;
 
@@ -24,7 +22,7 @@ export const Finding = z.object({ cause: Cause, detail: z.string() });
 export type Finding = z.infer<typeof Finding>;
 
 /** The HTTP status each server-side cause is answered with. A refusal that is not one of these is a plain 500. */
-export const STATUS: Partial<Record<Cause, number>> = { unknown_machine: 404, login_expired: 409, machine_offline: 409, claude_missing: 409, sandbox_gone: 410, provider_down: 503 };
+export const STATUS: Partial<Record<Cause, number>> = { unknown_machine: 404, login_missing: 409, machine_offline: 409, claude_missing: 409, sandbox_gone: 410, provider_down: 503 };
 
 /** An error the server answers with its cause, so a client can show the one text for it. */
 export class CauseError extends Error {

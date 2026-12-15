@@ -7,12 +7,13 @@ import { Protocol } from "../config.ts";
 import { StoredEvent } from "../agent/events.ts";
 import { failure } from "./failures.ts";
 import { RpcFailure, messageOf } from "./core/protocol.ts";
-import { type AgentServer, type NewSession } from "./core/server.ts";
+import { type AgentServer, type CreatedSession, type NewSession } from "./core/server.ts";
 
 const BLANK_LINE = "\n\n";
 const DATA_FIELD = "data:";
 
-const Created = z.object({ id: z.string().min(1) });
+const ModelChoice = z.object({ id: z.string().min(1), name: z.string().min(1) });
+const Created = z.object({ id: z.string().min(1), model: z.string().min(1), models: z.array(ModelChoice) }) satisfies z.ZodType<CreatedSession>;
 /** The server's error reply: its message, and the cause it names when it has one (src/api/server.ts). */
 const Problem = z.object({ error: z.string().optional(), cause: Cause.optional() });
 
@@ -28,14 +29,19 @@ export function httpAgentServer({ url, token, machine }: { url: string; token: s
     const problem = Problem.safeParse(await res.json().catch(() => null)).data;
     // The provider's own message is the detail of its cause; every other cause names the machine.
     if (problem?.cause) throw failure(problem.cause, problem.cause === Cause.enum.provider_down ? (problem.error ?? "") : machine);
+    // The server refused an input it cannot run (a model its agent does not run): the client's request is what is invalid.
+    if (res.status === Protocol.unprocessable && problem?.error) throw new RpcFailure(Protocol.rpc.invalidParams, problem.error);
     throw new RpcFailure(Protocol.rpc.internal, problem?.error ?? `agentbase answered HTTP ${res.status}`);
   };
   const post = (path: string, body: unknown): Promise<Response> =>
     reach(fetch(path, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) })).then(checked);
 
   return {
-    async createSession(created: NewSession) {
+    async createSession(created: NewSession): Promise<CreatedSession> {
       return Created.parse(await (await post(base, created)).json());
+    },
+    async setModel(id, modelId) {
+      await post(`${session(id)}/model`, { model: modelId });
     },
     async startTurn(id, text) {
       await post(`${session(id)}/turns`, { text });

@@ -84,13 +84,14 @@ const FAKE: ClientProfile = {
   normalizeCwd: (cwd) => cwd.replace(/\/+$/, ""),
 };
 
-/** A server that records the body of each new session and answers with an id. Nothing else is needed for session/new. */
+/** A server that records the body of each new session and answers with its id and models, as the server does. Nothing else is needed for session/new. */
 async function recordingServer(): Promise<{ bodies: unknown[]; url: string; close: () => Promise<void> }> {
   const bodies: unknown[] = [];
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     if (req.method === "POST" && req.url === "/agent-sessions") {
       bodies.push(await json(req));
-      res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ id: "s-1" }));
+      const models = [{ id: "claude-opus-5-5", name: "Claude Opus 5.5" }];
+      res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ id: "s-1", model: models[0]!.id, models }));
     } else res.writeHead(404).end();
   });
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));

@@ -23,6 +23,10 @@ export const instructionText = (spec: HarnessSpec) => spec.instructions.map((i) 
 /** A model id goes into a sandbox's shell command, so only plain id characters are allowed. */
 export const ModelId = z.string().regex(/^[A-Za-z0-9._-]+$/);
 
+/** A model an agent runs: the id the harness is started with, and the name a client shows for it. */
+export const AgentModel = z.object({ id: ModelId, name: z.string().min(1) });
+export type AgentModel = z.infer<typeof AgentModel>;
+
 /** Whether a login is a subscription (the person's own plan) or an API key (an org's key). */
 export const CredentialKind = z.enum(["subscription", "api-key"]);
 export type CredentialKind = z.infer<typeof CredentialKind>;
@@ -98,7 +102,7 @@ export interface AgentProvider {
   /** The agent's config directory name, under `$HOME/.agentbase/native` in a sandbox. */
   readonly dir: string;
   /** The models this agent runs. The first is the default. */
-  readonly models: readonly string[];
+  readonly models: readonly AgentModel[];
   readonly login: AgentLogin;
   readonly proxy: AgentProxy;
   /** Files a new session's config dir starts from, copied in when absent (src/agents/seed.ts). */

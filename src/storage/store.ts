@@ -18,6 +18,8 @@ export type SqlValue = string | number | bigint | Uint8Array | null;
 /** The one database handle. `?` placeholders only; `transaction` is BEGIN IMMEDIATE, COMMIT, or ROLLBACK on error. */
 export interface Db {
   query(text: string, params?: SqlValue[]): unknown[];
+  /** Runs a statement that changes rows, and returns how many it changed. */
+  run(text: string, params?: SqlValue[]): { changes: number };
   exec(text: string): void;
   transaction<T>(fn: () => T): T;
   close(): void;
@@ -41,6 +43,7 @@ export function open(file: string): Db {
   database.exec("PRAGMA journal_mode = WAL");
   return {
     query: (text, params = []) => database.prepare(text).all(...params),
+    run: (text, params = []) => ({ changes: Number(database.prepare(text).run(...params).changes) }),
     exec: (text) => database.exec(text),
     transaction<T>(fn: () => T): T {
       database.exec("BEGIN IMMEDIATE");
@@ -209,6 +212,11 @@ export const sessionById = (db: Db, user: string, id: string) =>
 export const machineById = (db: Db, user: string, id: string) =>
   one(db, MachineRow, `SELECT ${MACHINE_COLUMNS} FROM machines WHERE user_id = ? AND id = ?`, [user, id]);
 
+/** Chooses the model the session's next turn runs. A turn already running keeps the model it started on (src/agent/turns.ts setModel). */
+export function setSessionModel(db: Db, user: string, id: string, model: string): void {
+  db.query("UPDATE agent_sessions SET model = ? WHERE user_id = ? AND id = ?", [model, user, id]);
+}
+
 /** Marks the session ended (P21.3). The sandbox side is ended by src/session/interactive.ts endAgentSession. */
 export function markSessionEnded(db: Db, user: string, id: string): void {
   db.query(`UPDATE agent_sessions SET ended_at = ${timestampNow} WHERE user_id = ? AND id = ?`, [user, id]);
@@ -375,9 +383,14 @@ export function subscriptionSealed(db: Db, user: string, provider: string, now: 
   return row ? Buffer.from(row.sealed) : null;
 }
 
-/** Writes back a login the sandbox refreshed. The expiry is unchanged: the refresh token is what keeps it alive. */
-export function updateSubscriptionSealed(db: Db, user: string, provider: string, sealed: Uint8Array): void {
-  db.query("UPDATE subscriptions SET sealed = ? WHERE user_id = ? AND provider = ?", [sealed, user, provider]);
+/**
+ * Writes back a login the sandbox refreshed, only while the stored value is still `expected` (the sealed login the refresh started from).
+ * A login the user connected in the meantime is not overwritten. Returns whether the row was updated. The expiry is unchanged: the refresh
+ * token is what keeps it alive.
+ */
+export function updateSubscriptionSealed(db: Db, user: string, provider: string, expected: Uint8Array, sealed: Uint8Array): boolean {
+  const { changes } = db.run("UPDATE subscriptions SET sealed = ? WHERE user_id = ? AND provider = ? AND sealed = ?", [sealed, user, provider, expected]);
+  return changes > 0;
 }
 
 // --- Tool connections (P12.1). A connection is one connector's, with one account. The caller seals a key before it gets here. ---

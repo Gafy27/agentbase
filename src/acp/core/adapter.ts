@@ -8,8 +8,8 @@ import { redact } from "../../credentials/secret-scan.ts";
 import type { Handler } from "./rpc.ts";
 import { Cause } from "../../agent/failures.ts";
 import { failure } from "../failures.ts";
-import { ContentBlock, ContentType, InitializeParams, Method, messageOf, NewSessionParams, negotiate, OptionId, PermissionReply, PromptParams, RpcFailure, SessionRef, SessionUpdate, StopReason, type StopReason as Reason } from "./protocol.ts";
-import { resolveProject } from "./project.ts";
+import { ContentBlock, ContentType, InitializeParams, Method, messageOf, NewSessionParams, negotiate, OptionId, PermissionReply, PromptParams, RpcFailure, SessionRef, SessionUpdate, SetModelParams, StopReason, type StopReason as Reason } from "./protocol.ts";
+import { repoRootOf, resolveProject } from "./project.ts";
 import { EventKind, type StoredEvent } from "../../agent/events.ts";
 import { Decision, PermissionMode } from "../../agent/approvals.ts";
 import type { AgentServer } from "./server.ts";
@@ -24,6 +24,8 @@ export interface AdapterOptions {
   preferredVersion?: number;
   /** The profile's rewrite of the client's cwd before the project is resolved (P21.5). Identity when no profile says otherwise. */
   normalizeCwd?: (cwd: string) => string;
+  /** A repository to use when the client's cwd is not inside one (`agentbase acp --cwd`). A cwd inside a repository always wins. */
+  fallbackCwd?: string;
   version: string;
   log: (line: string) => void;
   notify: (method: string, params: unknown) => void;
@@ -78,7 +80,7 @@ const block = (content: ContentBlock, root: string): string => {
 };
 
 export function createAdapter(opts: AdapterOptions) {
-  const { server, machine, policy, preferredVersion, normalizeCwd = (cwd: string) => cwd, version, log, notify, request } = opts;
+  const { server, machine, policy, preferredVersion, normalizeCwd = (cwd: string) => cwd, fallbackCwd, version, log, notify, request } = opts;
   const sessions = new Map<string, Live>();
 
   const live = (sessionId: string): Live => {
@@ -104,13 +106,29 @@ export function createAdapter(opts: AdapterOptions) {
 
   const newSession: Handler = async (params) => {
     const { cwd, mcpServers } = NewSessionParams.parse(params);
-    const project = await resolveProject(normalizeCwd(cwd));
-    const { id } = await server.createSession({ machine, policy, subdir: project.subdir, ...project.source });
-    sessions.set(id, { root: project.root, lastEventId: 0, cancelled: false });
+    const wanted = normalizeCwd(cwd);
+    const project = await resolveProject(fallbackCwd !== undefined && (await repoRootOf(wanted)) === undefined ? fallbackCwd : wanted);
+    const created = await server.createSession({ machine, policy, subdir: project.subdir, ...project.source });
+    sessions.set(created.id, { root: project.root, lastEventId: 0, cancelled: false });
+    for (const notice of project.notices) say(created.id, notice);
     if (mcpServers.length > 0) {
-      say(id, `Did not start ${mcpServers.length} MCP server(s) from the client: agentbase runs them in the sandbox, not on this computer.`);
+      say(created.id, `Did not start ${mcpServers.length} MCP server(s) from the client: agentbase runs them in the sandbox, not on this computer.`);
     }
-    return { sessionId: id };
+    return {
+      sessionId: created.id,
+      models: {
+        currentModelId: created.model,
+        availableModels: created.models.map(({ id: modelId, name }) => ({ modelId, name })),
+      },
+    };
+  };
+
+  /** Chooses the model the session's next turn runs. The server checks the id against the session's agent; a running turn keeps its model. */
+  const setModel: Handler = async (params) => {
+    const { sessionId, modelId } = SetModelParams.parse(params);
+    live(sessionId);
+    await server.setModel(sessionId, modelId);
+    return {};
   };
 
   /**
@@ -171,6 +189,7 @@ export function createAdapter(opts: AdapterOptions) {
       [Method.enum["session/new"], newSession],
       [Method.enum["session/prompt"], prompt],
       [Method.enum["session/cancel"], cancel],
+      [Method.enum["session/set_model"], setModel],
     ]),
   };
 }

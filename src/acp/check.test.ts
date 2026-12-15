@@ -14,14 +14,14 @@ test("a refused token, a server that is down, and an unknown machine are each th
   assert.equal(callText(new ApiError(404, { error: "no machine", cause: "unknown_machine" }), MACHINE), `No machine named "${MACHINE}". See: agentbase machines list`);
 });
 
-test("a provider that did not answer shows the provider's message, and a login that expired names the machine", () => {
+test("a provider that did not answer shows the provider's message, and a missing login names the machine", () => {
   assert.equal(
     callText(new ApiError(503, { error: "the sandbox provider did not answer e2b in 60s", cause: "provider_down" }), MACHINE),
     "the sandbox provider did not answer e2b in 60s. The work is safe; send the message again.",
   );
   assert.equal(
-    callText(new ApiError(409, { error: "no Claude login", cause: "login_expired" }), MACHINE),
-    `The Claude login on "${MACHINE}" expired. Run: agentbase login claude`,
+    callText(new ApiError(409, { error: "no Claude login", cause: "login_missing" }), MACHINE),
+    `No Claude login is stored for "${MACHINE}". Run: agentbase login claude`,
   );
 });
 

@@ -3,17 +3,19 @@
 
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { seal } from "../credentials/vault.ts";
+import { open, seal } from "../credentials/vault.ts";
 import { Config } from "../config.ts";
 import { fakeSandbox } from "../session/fake-sandbox.ts";
 import { memoryBuildLock } from "../sandbox/provision.ts";
 import { SandboxRecordSchema } from "../sandbox/record.ts";
 import { ProviderTimeoutError } from "../sandbox/adapter.ts";
 import { SandboxGoneError } from "../ports.ts";
-import { ConflictError, connectSubscription, createDeviceMachine, createMachine, getMachine, NotFoundError, setMachineRunning } from "../storage/store.ts";
+import { ConflictError, connectSubscription, createDeviceMachine, createMachine, getMachine, NotFoundError, setMachineRunning, subscriptionSealed } from "../storage/store.ts";
 import { tempDb } from "../test-db.ts";
 import { machineView } from "../storage/entities.ts";
-import { createAgent } from "./turns.ts";
+import { createAgent, ModelRefusedError } from "./turns.ts";
+import { claudeCode } from "../agents/claude-code/index.ts";
+import { loginFor, writeBack } from "../agents/login.ts";
 import { type Runner } from "./runner.ts";
 import { type StoredEvent } from "./events.ts";
 
@@ -31,6 +33,8 @@ const RESULT = line({ type: "result", subtype: "success", is_error: false, stop_
 /** A runner whose processes print what the test scripts. `next` queues the output of the next process; a live one runs until `finish`. */
 function scriptedRunner() {
   const queued: { output: string; live: boolean }[] = [];
+  /** What the read-back of the login (a `cat` of its file) prints, and whether the sandbox fails that read. */
+  const reads = { back: "", fails: false };
   const proc = { output: "", alive: false };
   /** The turn's approval mailbox: what the hook appended. A poll of a `.req.jsonl` path reads this, not the log. */
   let mailbox = "";
@@ -40,6 +44,15 @@ function scriptedRunner() {
     killed: [] as string[],
     timeouts: 0,
     gone: false,
+    get readBack(): string {
+      return reads.back;
+    },
+    set readBack(value: string) {
+      reads.back = value;
+    },
+    set readFails(value: boolean) {
+      reads.fails = value;
+    },
     next(output: string, live = false) {
       queued.push({ output, live });
     },
@@ -59,6 +72,10 @@ function scriptedRunner() {
       },
       run: async (_sandbox: string, command: string) => {
         fake.placed.push(command);
+        if (command.startsWith("cat ")) {
+          if (reads.fails) throw new Error("the sandbox did not answer");
+          return reads.back;
+        }
         return "";
       },
       start: async (_sandbox: string, command: string, key: string) => {
@@ -134,6 +151,65 @@ test("a turn streams its text and a tool call, and ends; its command runs Claude
   assert.match(command!.command, new RegExp(`< "\\$AGENT_CONFIG_DIR"/prompt-${turn}\\.txt$`));
   assert.ok(fake.placed.some((c) => c.includes(`prompt-${turn}.txt`)), "the prompt is written to its file, not put on the command line");
   assert.ok(!command!.command.includes("hello"), "the prompt is not on the command line");
+});
+
+test("after every turn, the login the sandbox refreshed replaces the stored one; the same token again changes nothing", async (t) => {
+  const { agent, fake, user, session, db } = setup(t);
+  const refreshed = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-refreshed", refreshToken: "sk-ant-ort01-y", expiresAt: Date.now() + 3_600_000 } });
+  fake.readBack = refreshed;
+
+  fake.next(INIT + text("Hi") + RESULT);
+  agent.startTurn(user, session, "one");
+  await collect(agent.events(user, session, 0, () => false));
+  const stored = subscriptionSealed(db, user, "anthropic");
+  assert.ok(stored);
+  assert.equal(open(SECRET, stored).toString(), refreshed, "the refreshed login is stored, sealed");
+
+  fake.next(INIT + text("Again") + RESULT);
+  agent.startTurn(user, session, "two");
+  await collect(agent.events(user, session, 0, () => false));
+  assert.ok(subscriptionSealed(db, user, "anthropic")!.equals(stored), "a token already stored is not written again");
+});
+
+test("a read-back is stored only over the login the run started from: a login connected since then is not overwritten", (t) => {
+  const { db, user } = setup(t);
+  const started = loginFor(db, SECRET, user, claudeCode);
+  assert.ok(started);
+  const connected = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-reconnected", refreshToken: "sk-ant-ort01-z", expiresAt: Date.now() + 3_600_000 } });
+  connectSubscription(db, user, "anthropic", seal(SECRET, connected), new Date(Date.now() + 86_400_000));
+  const refreshed = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-refreshed", refreshToken: "sk-ant-ort01-y", expiresAt: Date.now() + 3_600_000 } });
+
+  assert.equal(writeBack(db, SECRET, started, user, claudeCode, refreshed), false);
+  assert.equal(open(SECRET, subscriptionSealed(db, user, "anthropic")!).toString(), connected);
+});
+
+test("a failed read-back does not fail the turn, and the stored login stays as it was", async (t) => {
+  const { agent, fake, user, session, db } = setup(t);
+  fake.readFails = true;
+  fake.next(INIT + text("Hi") + RESULT);
+  agent.startTurn(user, session, "one");
+  const events = await collect(agent.events(user, session, 0, () => false));
+  assert.deepEqual(shape(events).at(-1), { kind: "turn_end", reason: "end_turn" });
+  assert.equal(open(SECRET, subscriptionSealed(db, user, "anthropic")!).toString(), CREDS);
+});
+
+test("session/set_model: the next turn runs the model chosen; a turn already running keeps its model; an id the agent does not run is refused", async (t) => {
+  const { agent, fake, user, session } = setup(t);
+  fake.next(INIT + text("one"), true);
+  agent.startTurn(user, session, "first");
+  await until(() => fake.started.length === 1);
+
+  agent.setModel(user, session, "claude-haiku-5-5");
+  assert.throws(() => agent.setModel(user, session, "gpt-6.1-terra"), ModelRefusedError);
+  fake.append(RESULT);
+  fake.finish();
+  await collect(agent.events(user, session, 0, () => false));
+  assert.ok(fake.started[0]!.command.includes("claude-opus-5-5") && !fake.started[0]!.command.includes("claude-haiku-5-5"), "the running turn keeps the model it started on");
+
+  fake.next(INIT + text("two") + RESULT);
+  agent.startTurn(user, session, "second");
+  await collect(agent.events(user, session, 0, () => false));
+  assert.ok(fake.started[1]!.command.includes("claude-haiku-5-5") && !fake.started[1]!.command.includes("claude-opus-5-5"), "the next turn runs the model chosen");
 });
 
 test("a session from a bundle uploads it once, then clones it at the bundled commit before the turn", async (t) => {

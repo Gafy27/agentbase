@@ -27,8 +27,9 @@ export function placeLogin(agent: AgentProvider, login: Login, dir: string): str
 }
 
 /**
- * Stores a login the sandbox refreshed, so the stored copy is the one the agent can still refresh. Returns whether it changed. A missing
- * or unreadable file changes nothing: the stored login stays as it was.
+ * Stores a login the sandbox refreshed, so the stored copy is the one the agent can still refresh. It is written only while the stored
+ * login is still the one `login` was opened from, so a login connected since then is not overwritten. Returns whether it changed. A missing
+ * or unreadable file changes nothing: the stored login stays as it was. Writing the same token again changes nothing, so this is idempotent.
  */
 export function writeBack(db: Db, key: Buffer, login: Login, user: string, agent: AgentProvider, readBack: string): boolean {
   if (!readBack.trim()) return false;
@@ -38,8 +39,7 @@ export function writeBack(db: Db, key: Buffer, login: Login, user: string, agent
   } catch {
     return false;
   }
-  updateSubscriptionSealed(db, user, agent.login.provider, seal(key, readBack));
-  return true;
+  return updateSubscriptionSealed(db, user, agent.login.provider, login.sealed, seal(key, readBack));
 }
 
 /**

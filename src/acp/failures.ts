@@ -14,17 +14,14 @@ const TEXT: Record<Cause, (detail: string) => string> = {
   provider_down: (message) => `${message}. The work is safe; send the message again.`,
   sandbox_gone: (machine) => `The sandbox for "${machine}" was removed. Start a new thread.`,
   claude_missing: (machine) => `claude is not installed on "${machine}".`,
-  login_expired: (machine) => `The Claude login on "${machine}" expired. Run: agentbase login claude`,
-  not_in_repo: (cwd) => `"${cwd}" is not inside a git repository. agentbase runs a project that is a git repository.`,
-  dirty: (count) => `You have uncommitted changes in ${count} file(s). Commit them, then start the thread again.`,
+  login_missing: (machine) => `No Claude login is stored for "${machine}". Run: agentbase login claude`,
 };
-
-/** The causes about the project, which the client's thread can fix by committing or pushing. They are refusals; the rest are errors. */
-const PROJECT = Cause.extract(["not_in_repo", "dirty"]);
 
 /** The text of one cause. */
 export const textOf = (cause: Cause, detail = ""): string => TEXT[cause](detail);
 
-/** The JSON-RPC error that carries one cause to the client. */
-export const failure = (cause: Cause, detail = ""): RpcFailure =>
-  new RpcFailure(PROJECT.safeParse(cause).success ? Protocol.rpc.refused : Protocol.rpc.internal, textOf(cause, detail));
+/**
+ * The JSON-RPC error that carries one cause to the client. Every cause is an internal error. None is sent as -32000, which ACP reserves for
+ * authentication: a failure that is not an auth failure must not look like a sign-in problem to the client.
+ */
+export const failure = (cause: Cause, detail = ""): RpcFailure => new RpcFailure(Protocol.rpc.internal, textOf(cause, detail));

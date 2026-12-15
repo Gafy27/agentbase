@@ -22,6 +22,7 @@ const Flags = z.strictObject({
   "--machine": SandboxId,
   "--client": ProfileId.default(DEFAULT_PROFILE),
   "--permissions": PermissionMode.optional(),
+  "--cwd": z.string().min(1).optional(),
   "--check": z.boolean().default(false),
 });
 
@@ -58,6 +59,7 @@ export async function acp(args: string[]): Promise<void> {
   const adapter = createAdapter({
     server: httpAgentServer({ url, token, machine }),
     machine,
+    fallbackCwd: flags["--cwd"],
     ...adapterSettings(profileOf(flags["--client"]), flags["--permissions"]),
     version,
     log,

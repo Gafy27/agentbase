@@ -100,8 +100,8 @@ export async function startAgentSession(db: Db, deps: SessionDeps, user: string,
   if (options.resume !== undefined && options.repo !== undefined) throw new ConflictError("a repo is set when a session starts, not when it resumes");
   const old = options.resume !== undefined ? getAgentSession(db, user, machine.id, options.resume) : null;
   const agent = agentNamed(old?.agent ?? options.agent ?? deps.defaultAgent);
-  const chosen = options.model ?? agent.models[0];
-  if (chosen === undefined || !agent.models.includes(chosen)) throw new ConflictError(`${options.model ?? "no model"} is not a model ${agent.name} runs`);
+  const chosen = options.model ?? agent.models[0]?.id;
+  if (chosen === undefined || !agent.models.some((m) => m.id === chosen)) throw new ConflictError(`${options.model ?? "no model"} is not a model ${agent.name} runs`);
   const login = loginFor(db, deps.secret, user, agent);
   if (!login) throw new ConflictError(`no ${agent.name} login: run login ${agent.name} first`);
 

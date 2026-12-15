@@ -43,7 +43,11 @@ export const claudeCode: AgentProvider = {
   name: "claude-code",
   binary: "claude",
   dir: "claude",
-  models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+  models: [
+    { id: "claude-opus-5-5", name: "Claude Opus 5.5" },
+    { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+    { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
+  ],
   templates: new URL("./templates/", import.meta.url),
   login: {
     provider: "anthropic",

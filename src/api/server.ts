@@ -27,7 +27,7 @@ import {
 } from "../storage/store.ts";
 import { machineView } from "../storage/entities.ts";
 import { endAgentSession, startAgentSession, type SessionDeps } from "../session/interactive.ts";
-import { createAgent, type Agent } from "../agent/turns.ts";
+import { createAgent, ModelRefusedError, type Agent } from "../agent/turns.ts";
 import { ApprovalBody, PermissionMode } from "../agent/approvals.ts";
 import { Cause, CauseError } from "../agent/failures.ts";
 import { endSession } from "../gateway/sessions.ts";
@@ -58,6 +58,7 @@ const TurnSessionBody = z.looseObject({
 }).refine((b) => b.repo === undefined || b.bundle === undefined, "a session starts from a repo URL or a bundle, not both")
   .refine((b) => (b.bundle === undefined) === (b.base_sha === undefined), "a bundle comes with its base_sha, and a base_sha with a bundle");
 const AgentTurnBody = z.strictObject({ text: z.string().min(1) });
+const AgentModelBody = z.strictObject({ model: z.string().min(1) });
 const EventsQuery = z.object({ after: z.coerce.number().int().nonnegative().default(0) });
 const EVENT_STREAM = "text/event-stream";
 /** Subscription lifetime: a stored login stays usable this long. Its access token expires sooner; the refresh token keeps it alive. */
@@ -158,6 +159,12 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     const source = bundle === undefined || base_sha === undefined ? undefined : { base_sha, bytes: Buffer.from(bundle, "base64") };
     return [201, c.agent.create(c.user, machine, { repo, model, policy, bundle: source })];
   },
+  // ACP session/set_model: the model the session's next turn runs. An id its agent does not run is refused (422).
+  "POST /agent-sessions/:id/model": async (c) => {
+    const { model } = await body(c, AgentModelBody);
+    c.agent.setModel(c.user, c.id, model);
+    return [204, undefined];
+  },
   "POST /agent-sessions/:id/turns": async (c) => {
     const { text } = await body(c, AgentTurnBody);
     return [202, c.agent.startTurn(c.user, c.id, text)];
@@ -248,7 +255,7 @@ function statusOf(err: unknown): number {
   if (err instanceof z.ZodError || err instanceof SyntaxError) return 400;
   if (err instanceof NotFoundError) return 404;
   if (err instanceof ConflictError) return 409;
-  if (err instanceof KeyRefusedError) return 422;
+  if (err instanceof KeyRefusedError || err instanceof ModelRefusedError) return 422;
   if (err instanceof SandboxGoneError) return 410;
   if (err instanceof AddressRefusedError) return 400;
   if (err instanceof ConnectorRefused) return err.status;

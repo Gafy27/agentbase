@@ -14,6 +14,8 @@ import { json } from "node:stream/consumers";
 import { pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
 import { Protocol } from "../config.ts";
+import { Cause } from "../agent/failures.ts";
+import { failure } from "./failures.ts";
 import { createAdapter } from "./core/adapter.ts";
 import { resolveProject, normalizeOrigin } from "./core/project.ts";
 import { createRpc } from "./core/rpc.ts";
@@ -41,7 +43,6 @@ function makeRepo(t: TestContext): string {
 /** Marks the current commit as pushed, the way `git push` leaves origin's remote-tracking ref. */
 const pushed = (dir: string) => git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
 
-const refusal = (text: string) => ({ code: Protocol.rpc.refused, message: text });
 
 // --- A fake server: the agent-session routes of design 4.4 ---
 
@@ -52,13 +53,21 @@ interface FakeState {
   cancels: string[];
   /** The decisions the adapter posted for approval requests, in order. */
   answers: string[];
+  /** The models the adapter chose with session/set_model, in order. */
+  chosen: string[];
 }
 
 /** The id of the tool call the fake's "approve" and "timeout" prompts hold (P21.4). */
 const REQUEST = "0123456789abcdef";
 
 async function fakeServer(): Promise<{ state: FakeState; url: string; close: () => Promise<void> }> {
-  const state: FakeState = { requests: 0, created: [], turns: [], cancels: [], answers: [] };
+  const state: FakeState = { requests: 0, created: [], turns: [], cancels: [], answers: [], chosen: [] };
+  /** The models the session's agent runs, as the server lists them (src/agents/claude-code/index.ts). */
+  const models = [
+  { id: "claude-opus-5-5", name: "Claude Opus 5.5" },
+  { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+  { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
+];
   const events: { id: number; kind: string; [key: string]: unknown }[] = [];
   const emit = (event: { kind: string; [key: string]: unknown }) => events.push({ id: events.length + 1, ...event });
   let held: Promise<void> | undefined;
@@ -78,7 +87,14 @@ async function fakeServer(): Promise<{ state: FakeState; url: string; close: () 
 
     if (req.method === "POST" && path === "/agent-sessions") {
       state.created.push(body);
-      return send(res, 200, { id: "s1", branch: "agentbase/s1" });
+      return send(res, 200, { id: "s1", model: models[0]!.id, models });
+    }
+    if (req.method === "POST" && path === "/agent-sessions/s1/model") {
+      const { model } = body as { model: string };
+      // The server refuses an id its agent does not run, as an unprocessable input (src/api/server.ts).
+      if (!models.some((m) => m.id === model)) return send(res, 422, { error: `${model} is not a model claude-code runs` });
+      state.chosen.push(model);
+      return send(res, 204, {});
     }
     if (req.method === "POST" && path === "/agent-sessions/s1/turns") {
       const text = (body as { text: string }).text;
@@ -151,7 +167,7 @@ async function fakeServer(): Promise<{ state: FakeState; url: string; close: () 
 
 // --- A scripted ACP client: one adapter over two in-memory streams ---
 
-function agent(url: string, token = TOKEN) {
+function agent(url: string, token = TOKEN, fallbackCwd?: string) {
   const input = new PassThrough();
   const output = new PassThrough();
   const rpc = createRpc({ input, output, log: () => {} });
@@ -159,6 +175,7 @@ function agent(url: string, token = TOKEN) {
     server: httpAgentServer({ url, token, machine: "laptop" }),
     machine: "laptop",
     policy: "ask",
+    fallbackCwd,
     version: "0.0.0-test",
     log: () => {},
     notify: rpc.notify,
@@ -187,12 +204,22 @@ async function closedUrl(): Promise<string> {
 
 // --- Project resolution: each refusal, against a real repository ---
 
-test("a folder outside any git repository is refused", async (t) => {
+test("a folder outside any git repository starts with an empty workspace, and the client is told", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "agentbase-acp-plain-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  await assert.rejects(resolveProject(dir), refusal(`"${dir}" is not inside a git repository. agentbase runs a project that is a git repository.`));
+  const project = await resolveProject(dir);
+  assert.deepEqual(project.source, {});
+  assert.deepEqual(project.notices, [`"${dir}" is not in a git repository, so this session starts with an empty workspace.`]);
 });
 
+test("a repository with no commit yet starts with an empty workspace, and the client is told", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agentbase-acp-empty-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  git(dir, "init", "-q", "-b", "main");
+  const project = await resolveProject(dir);
+  assert.deepEqual(project.source, {});
+  assert.deepEqual(project.notices, ["This repository has no commits yet, so this session starts with an empty workspace."]);
+});
 /** Clones a source's bundle into a new folder and returns the commit it holds at HEAD: what the sandbox gets. */
 function clonedHead(t: TestContext, source: { bundle: string }): string {
   const dir = mkdtempSync(join(tmpdir(), "agentbase-acp-bundle-"));
@@ -229,13 +256,14 @@ test("an origin the sandbox cannot clone is not used: the commit goes as a bundl
   assert.ok("bundle" in source, "a URL that carries a password is never sent to the server, so it is not used");
 });
 
-test("uncommitted changes to tracked files are refused, with their count", async (t) => {
+test("uncommitted changes to tracked files do not refuse the session: the sandbox gets the last commit, and the client is told how many", async (t) => {
   const dir = makeRepo(t);
-  pushed(dir);
   writeFileSync(join(dir, "README"), "changed\n");
-  await assert.rejects(resolveProject(dir), refusal("You have uncommitted changes in 1 file(s). Commit them, then start the thread again."));
+  const project = await resolveProject(dir);
+  assert.ok("bundle" in project.source);
+  assert.equal(clonedHead(t, project.source), git(dir, "rev-parse", "HEAD"));
+  assert.deepEqual(project.notices, ["1 uncommitted file(s) in this folder are not in the sandbox, which has the last commit. Commit them to send them."]);
 });
-
 test("untracked files do not block a session: they are never sent", async (t) => {
   const dir = makeRepo(t);
   pushed(dir);
@@ -246,7 +274,7 @@ test("untracked files do not block a session: they are never sent", async (t) =>
 test("a clean, pushed repository resolves to its origin and the cwd inside it", async (t) => {
   const dir = makeRepo(t);
   pushed(dir);
-  assert.deepEqual(await resolveProject(dir), { root: dir, source: { repo: ORIGIN }, subdir: "" });
+  assert.deepEqual(await resolveProject(dir), { root: dir, source: { repo: ORIGIN }, subdir: "", notices: [] });
   mkdirSync(join(dir, "sub", "deep"), { recursive: true });
   assert.equal((await resolveProject(join(dir, "sub", "deep"))).subdir, join("sub", "deep"));
 });
@@ -287,8 +315,78 @@ test("session/new starts a session from the pushed commit, and says what it did 
   const notice = await client.next();
   assert.equal(notice.method, "session/update");
   assert.match(notice.params.update.content.text, /^Did not start 1 MCP server\(s\) from the client/);
-  assert.deepEqual(await client.next(), { jsonrpc: "2.0", id: 2, result: { sessionId: "s1" } });
+  assert.deepEqual(await client.next(), {
+    jsonrpc: "2.0",
+    id: 2,
+    result: {
+      sessionId: "s1",
+      models: {
+        currentModelId: "claude-opus-5-5",
+        availableModels: [
+          { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" },
+          { modelId: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+          { modelId: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
+        ],
+      },
+    },
+  });
   assert.deepEqual(fake.state.created, [{ machine: "laptop", policy: "ask", repo: ORIGIN, subdir: "" }]);
+});
+
+test("session/set_model chooses a model the agent runs, and the server refuses one it does not", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+  client.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  const { sessionId } = (await client.next()).result;
+
+  client.send({ id: 2, method: "session/set_model", params: { sessionId, modelId: "claude-haiku-5-5" } });
+  assert.deepEqual(await client.next(), { jsonrpc: "2.0", id: 2, result: {} });
+  assert.deepEqual(fake.state.chosen, ["claude-haiku-5-5"]);
+
+  client.send({ id: 3, method: "session/set_model", params: { sessionId, modelId: "gpt-6.1-terra" } });
+  const refused = await client.next();
+  assert.equal(refused.error.code, Protocol.rpc.invalidParams);
+  assert.equal(refused.error.message, "gpt-6.1-terra is not a model claude-code runs");
+  assert.deepEqual(fake.state.chosen, ["claude-haiku-5-5"], "a refused model is not chosen");
+});
+
+test("no adapter error carries -32000 for a model either", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+  client.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  const { sessionId } = (await client.next()).result;
+  client.send({ id: 2, method: "session/set_model", params: { sessionId, modelId: "no-such-model" } });
+  assert.notEqual((await client.next()).error.code, -32000);
+});
+
+test("--cwd: a session started from a folder that is no repository uses the pinned repository; from a repository, its own", async (t) => {
+  const pinned = makeRepo(t);
+  pushed(pinned);
+  const outside = mkdtempSync(join(tmpdir(), "agentbase-acp-outside-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url, TOKEN, pinned);
+  t.after(() => client.end());
+
+  client.send({ id: 1, method: "session/new", params: { cwd: outside, mcpServers: [] } });
+  assert.deepEqual((await client.next()).result.sessionId, "s1");
+  assert.deepEqual(fake.state.created[0], { machine: "laptop", policy: "ask", repo: ORIGIN, subdir: "" });
+
+  const other = makeRepo(t);
+  pushed(other);
+  git(other, "remote", "set-url", "origin", "https://github.com/acme/other.git");
+  client.send({ id: 2, method: "session/new", params: { cwd: other, mcpServers: [] } });
+  await client.next();
+  assert.equal((fake.state.created[1] as { repo?: string }).repo, "https://github.com/acme/other.git", "a cwd inside a repository wins over the pinned one");
 });
 
 test("a prompt goes up as text: links under the project become relative paths, embedded context is scanned", async (t) => {
@@ -407,7 +505,7 @@ test("when the hook gave up on its deadline, the turn ends without an answer, an
   assert.deepEqual(fake.state.answers, []);
 });
 
-test("a refused project is answered with its text as the error", async (t) => {
+test("a folder outside any repository starts a session with an empty workspace, and the client is told", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "agentbase-acp-plain-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fake = await fakeServer();
@@ -416,10 +514,16 @@ test("a refused project is answered with its text as the error", async (t) => {
   t.after(() => client.end());
 
   client.send({ id: 1, method: "session/new", params: { cwd: dir, mcpServers: [] } });
-  const reply = await client.next();
-  assert.equal(reply.error.code, Protocol.rpc.refused);
-  assert.match(reply.error.message, /is not inside a git repository/);
-  assert.equal(fake.state.created.length, 0);
+  const notice = await client.next();
+  assert.equal(notice.method, "session/update");
+  assert.match(notice.params.update.content.text, /is not in a git repository, so this session starts with an empty workspace/);
+  assert.equal((await client.next()).result.sessionId, "s1");
+  assert.deepEqual(fake.state.created, [{ machine: "laptop", policy: "ask", subdir: "" }]);
+});
+test("no adapter error carries -32000, the ACP authentication-required code, for any cause", () => {
+  for (const cause of Cause.options) {
+    assert.notEqual(failure(cause).code, -32000, `${cause} must not be sent as -32000`);
+  }
 });
 
 test("a server that is not running is one text, and so is a refused token", async (t) => {

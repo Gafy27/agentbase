@@ -16,8 +16,11 @@ export const RANDOM_BYTES = 32;
  * git origin is written in. They are protocol constants, not settings, and are written once, here.
  */
 export const Protocol = {
-  rpc: { parse: -32700, invalidRequest: -32600, methodNotFound: -32601, invalidParams: -32602, internal: -32603, refused: -32000 },
+  // -32000 is ACP's authentication-required code, so no error here uses it: clients read it as a failed sign-in.
+  rpc: { parse: -32700, invalidRequest: -32600, methodNotFound: -32601, invalidParams: -32602, internal: -32603 },
   unauthorized: 401,
+  /** The server refused an input it cannot run, such as a model its agent does not run. */
+  unprocessable: 422,
   routes: { sessions: "/agent-sessions" },
   httpsBase: "https://",
 } as const;

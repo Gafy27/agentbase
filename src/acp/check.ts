@@ -7,7 +7,6 @@ import { Cause, Finding } from "../agent/failures.ts";
 import { api, ApiError } from "../cli/api.ts";
 import { Protocol } from "../config.ts";
 import { resolveProject } from "./core/project.ts";
-import { RpcFailure } from "./core/protocol.ts";
 import { textOf } from "./failures.ts";
 
 const CheckReply = z.object({
@@ -35,13 +34,8 @@ export const callText = (err: unknown, machine: string): string => {
 /** Prints the check and returns the exit code: 0 when a session could start, 1 otherwise. */
 export async function check(machine: string, cwd: string, print: (line: string) => void = console.log): Promise<number> {
   const problems: string[] = [];
-
-  try {
-    await resolveProject(cwd);
-  } catch (err) {
-    if (!(err instanceof RpcFailure)) throw err;
-    problems.push(err.message);
-  }
+  // The project never refuses a folder: what the session gets from it is printed, not counted as a failure.
+  for (const notice of (await resolveProject(cwd)).notices) print(notice);
 
   let reply: z.infer<typeof CheckReply> | undefined;
   try {
