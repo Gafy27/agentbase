@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createNormalizer } from "./stream.ts";
 
@@ -9,9 +8,16 @@ const normalizeAll = (lines: string[]) => {
   return lines.flatMap((text) => normalize(text));
 };
 
-test("the P21.1 capture: init, status, a failed login and its result store one error, not two", () => {
-  const captured = readFileSync(new URL("../../../spike/captures/claude-stream.jsonl", import.meta.url), "utf8").split("\n").filter(Boolean);
-  assert.deepEqual(normalizeAll(captured), [
+/** The lines a headless run prints when it has no login: init, a status, the failed assistant call, then the failed result. */
+const NOT_LOGGED_IN = [
+  line({ type: "system", subtype: "init", session_id: "0b6f", tools: [], model: "claude-sonnet-5-5" }),
+  line({ type: "system", subtype: "status", status: "requesting" }),
+  line({ type: "assistant", error: "no_credential", message: { content: [{ type: "text", text: "Not logged in · Please run /login" }] } }),
+  line({ type: "result", subtype: "success", is_error: true, result: "Not logged in · Please run /login" }),
+];
+
+test("a run with no login: init, status, and one error even though the assistant and result lines both carry it", () => {
+  assert.deepEqual(normalizeAll(NOT_LOGGED_IN), [
     { kind: "status", status: "started" },
     { kind: "status", status: "requesting" },
     { kind: "error", code: "no_credential", message: "Not logged in · Please run /login" },

@@ -35,7 +35,7 @@ const HEADLESS: HeadlessRun = {
 
 /** Q11, proposed option A: edits are allowed; whatever else would prompt is denied, since nobody is there to answer. */
 const BASELINE_MODE = ClaudeMode.enum.acceptEdits;
-/** The output of a headless run: one JSON object per line, as the P21.1 capture recorded it. */
+/** The output of a headless run: one JSON object per line (src/agents/claude-code/stream.ts). */
 const OutputFormat = z.enum(["stream-json"]);
 /** The tools that may read or write the login file. They are denied in every launch, whatever the policy (P21.4). */
 const LoginTool = z.enum(["Read", "Edit", "Write"]);

@@ -1,6 +1,5 @@
 // Claude Code's `stream-json` output, one JSON object per line, turned into events (P21.3 step 5). The top-level shapes system/init,
-// system/status, assistant and result are the ones the P21.1 capture recorded. The user line and the tool blocks follow the stream-json
-// format and are not in a capture yet. A line or block this file does not read is passed over, not an error.
+// system/status, assistant and result follow recorded runs; the user line and the tool blocks follow the stream-json format. A line or block this file does not read is passed over, not an error.
 
 import { z } from "zod";
 import { EventKind, RunStatus, StopReason, ToolKind, ToolStatus, type NewEvent } from "../../agent/events.ts";
