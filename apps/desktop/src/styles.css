@@ -49,8 +49,8 @@ button.item { cursor: pointer; }
 
 .status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--idle); display: inline-block; }
-.status-ready { color: var(--text); }
-.status-ready .dot, .status-ok .dot { background: var(--ok); }
+.status-ready, .status-running { color: var(--text); }
+.status-ready .dot, .status-running .dot, .status-ok .dot { background: var(--ok); }
 .status-ok { color: var(--ok); }
 .status-bad, .status-bad .dot { color: var(--bad); background: var(--bad); }
 

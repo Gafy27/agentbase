@@ -51,7 +51,8 @@ export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
       const pages = Sandbox.list({ apiKey });
       const all = [];
       while (pages.hasNext) all.push(...(await pages.nextItems()));
-      return all.map((s) => ({ id: s.sandboxId, tags: s.metadata }));
+      // E2B lists running and paused sandboxes by default; a sandbox that auto-paused on timeout shows as paused here.
+      return all.map((s) => ({ id: s.sandboxId, tags: s.metadata, state: s.state }));
     },
     async exec(id, command) {
       // The SDK's own deadlines default to 60 s, shorter than a provider call is allowed (src/sandbox/adapter.ts). `requestTimeoutMs` is the

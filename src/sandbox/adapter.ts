@@ -19,7 +19,7 @@ const MachineId = z.uuid();
 
 export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "destroy"> & {
   /** Every sandbox at the provider with its tags, labels or metadata. */
-  list(): Promise<{ id: string; tags: Record<string, string> }[]>;
+  list(): Promise<{ id: string; tags: Record<string, string>; state?: "running" | "paused" }[]>;
   /** Runs a shell command to completion and returns its stdout. Throws on a non-zero exit. */
   exec(id: string, command: string): Promise<string>;
   /** A terminal in the sandbox (the `pty` attach category). Optional: a provider without one is not in that category. */
@@ -99,9 +99,9 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
     resume: driver.resume,
     destroy: driver.destroy,
     async list() {
-      return (await driver.list()).flatMap(({ id, tags }) => {
+      return (await driver.list()).flatMap(({ id, tags, state }) => {
         const machine = MachineId.safeParse(tags[TAG]);
-        return machine.success ? [{ id, tag: machine.data }] : [];
+        return machine.success ? [{ id, tag: machine.data, ...(state && { state }) }] : [];
       });
     },
     async start(id, command, key) {

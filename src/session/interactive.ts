@@ -13,7 +13,7 @@ import { quote } from "../sandbox/adapter.ts";
 import { DEFAULT_CONNECTION, ProviderName, type KeyedProvider, type Provider } from "../sandbox/record.ts";
 import type { BuildLock } from "../sandbox/provision.ts";
 import type { MachineRow } from "../storage/entities.ts";
-import { addAgentSession, clearMachineSandbox, connectionKey, ConflictError, getAgentSession, getMachine, listAgentSessions, setMachineRunning, type Db } from "../storage/store.ts";
+import { addAgentSession, clearMachineSandbox, connectionKey, ConflictError, getAgentSession, getMachine, listAgentSessions, listMachines, runningTurnOf, setMachinePaused, setMachineRunning, type Db } from "../storage/store.ts";
 import { SandboxGoneError, type Adapters, type SandboxAdapter } from "../ports.ts";
 import { AttachKind } from "../sandbox/attach.ts";
 import { envFile, placeFiles, planLaunch, type LaunchConfig } from "./launch.ts";
@@ -87,6 +87,78 @@ async function newSandbox(db: Db, deps: SessionDeps, sandbox: SandboxAdapter, us
 export async function runningSandbox(db: Db, deps: SessionDeps, sandbox: SandboxAdapter, user: string, machine: MachineRow): Promise<string> {
   if (machine.state === "running" && machine.provider_sandbox_id !== null) return machine.provider_sandbox_id;
   return newSandbox(db, deps, sandbox, user, machine);
+}
+
+/** How long a user's machine states are kept before the providers are asked again. The desktop app polls the list every few seconds. */
+const SYNC_MS = 10_000;
+const lastSync = new Map<string, number>();
+
+/**
+ * Brings each machine's recorded state in line with what its provider reports: a sandbox the provider paused (E2B pauses on timeout) is
+ * marked paused, and a paused one the provider runs again is marked running. A sandbox the provider does not list is left as it is: a
+ * provider may leave paused sandboxes out of its listing, and a missing sandbox is found when it is used (SandboxGoneError). A provider
+ * that does not answer leaves its machines as they are. At most one provider listing per connection every SYNC_MS, per user.
+ */
+export async function syncMachineStates(db: Db, deps: SessionDeps, user: string, now = Date.now()): Promise<void> {
+  if ((lastSync.get(user) ?? 0) + SYNC_MS > now) return;
+  lastSync.set(user, now);
+  const tracked = listMachines(db, user).filter((m) => m.provider !== ProviderName.enum.device && m.provider_sandbox_id !== null
+    && (m.state === "running" || m.state === "paused"));
+  const groups = new Map<string, MachineRow[]>();
+  for (const m of tracked) {
+    const key = `${m.provider}\u0000${m.connection ?? DEFAULT_CONNECTION}`;
+    groups.set(key, [...(groups.get(key) ?? []), m]);
+  }
+  for (const machines of groups.values()) {
+    let listing: { id: string; state?: "running" | "paused" }[];
+    try {
+      listing = await adapterOf(db, deps, user, machines[0]!).list();
+    } catch {
+      continue; // the provider did not answer, or no key is held: the recorded states stand
+    }
+    for (const m of machines) {
+      const found = listing.find((s) => s.id === m.provider_sandbox_id);
+      if (found?.state === "paused" && m.state === "running") setMachinePaused(db, user, m.name);
+      else if (found?.state === "running" && m.state === "paused") setMachineRunning(db, user, m.name, found.id);
+    }
+  }
+}
+
+/**
+ * Pauses a machine's sandbox at its provider. Its disk and processes are kept, and a resume or a new turn starts the same sandbox. A
+ * machine with a turn running is not paused: the turn would lose its sandbox. A device has no sandbox to pause.
+ */
+export async function pauseMachine(db: Db, deps: SessionDeps, user: string, name: string): Promise<void> {
+  const machine = getMachine(db, user, name);
+  if (machine.provider === ProviderName.enum.device) throw new ConflictError(`${name} is a device: it has no sandbox to pause`);
+  if (machine.state !== "running" || machine.provider_sandbox_id === null) return;
+  for (const session of listAgentSessions(db, user, machine.id)) {
+    if (runningTurnOf(db, user, session.id)) throw new ConflictError(`a turn is running on ${name}: stop it before pausing`);
+  }
+  await adapterOf(db, deps, user, machine).suspend(machine.provider_sandbox_id);
+  setMachinePaused(db, user, name);
+}
+
+/**
+ * Resumes a paused machine: its own sandbox is started again. When the provider no longer has that sandbox, it is forgotten and a new one
+ * is created, as a session start does. A device has no sandbox to resume.
+ */
+export async function resumeMachine(db: Db, deps: SessionDeps, user: string, name: string): Promise<void> {
+  const machine = getMachine(db, user, name);
+  if (machine.provider === ProviderName.enum.device) throw new ConflictError(`${name} is a device: it has no sandbox to resume`);
+  if (machine.state === "running" && machine.provider_sandbox_id !== null) return;
+  const sandbox = adapterOf(db, deps, user, machine);
+  if (machine.provider_sandbox_id !== null) {
+    try {
+      await sandbox.resume(machine.provider_sandbox_id);
+      setMachineRunning(db, user, name, machine.provider_sandbox_id);
+      return;
+    } catch (err) {
+      if (!(err instanceof SandboxGoneError)) throw err;
+      clearMachineSandbox(db, user, name);
+    }
+  }
+  await runningSandbox(db, deps, sandbox, user, getMachine(db, user, name));
 }
 
 /**

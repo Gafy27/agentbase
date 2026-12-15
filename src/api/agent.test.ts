@@ -67,7 +67,7 @@ test("a session takes one turn at a time: a second is 409, cancel ends the first
   const { call } = await setup(t);
   const made = await call("POST", "/agent-sessions", { machine: "dev", model: "claude-opus-5-5" });
   assert.equal(made.status, 201);
-  assert.deepEqual(made.body.machine, { name: "dev", kind: "sandbox", state: "suspended" });
+  assert.deepEqual(made.body.machine, { name: "dev", kind: "sandbox", state: "paused" });
   const session = made.body.id as string;
 
   const turn = await call("POST", `/agent-sessions/${session}/turns`, { text: "hi" });
@@ -103,7 +103,7 @@ test("an unknown session is a 404, and a new one can be ended", async (t) => {
 test("a machine names its kind and its state; a turn with no text is refused", async (t) => {
   const { call } = await setup(t);
   const [machine] = (await call("GET", "/machines")).body;
-  assert.deepEqual([machine.name, machine.kind, machine.state], ["dev", "sandbox", "suspended"]);
+  assert.deepEqual([machine.name, machine.kind, machine.state], ["dev", "sandbox", "paused"]);
   const session = (await call("POST", "/agent-sessions", { machine: "dev" })).body.id;
   assert.equal((await call("POST", `/agent-sessions/${session}/turns`, { text: "" })).status, 400);
 });
@@ -121,7 +121,7 @@ test("the check names each cause that would stop a session: here Claude is missi
   const { call } = await setup(t);
   const checked = await call("POST", "/machines/dev/check");
   assert.equal(checked.status, 200);
-  assert.deepEqual(checked.body.machine, { name: "dev", kind: "sandbox", state: "ready" });
+  assert.deepEqual(checked.body.machine, { name: "dev", kind: "sandbox", state: "running" });
   // The fake sandbox prints nothing for `command -v claude`, so the one finding is that the agent is not installed on the machine.
   assert.deepEqual(checked.body.findings, [{ cause: "agent_missing", detail: "dev", agent: "claude" }]);
 

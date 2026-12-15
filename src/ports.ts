@@ -21,8 +21,8 @@ export interface SandboxAdapter {
   readonly ensureImage?: (spec: Pick<SandboxRecord, "image" | "cpu" | "memory_gib">, lock: BuildLock, progress: (state: BuildState) => Promise<void> | void) => Promise<void>;
   /** Creates a sandbox carrying `tag` (the machine row id) as a provider tag (P3.1 L1). Returns the provider's id. */
   create(spec: Pick<SandboxRecord, "cpu" | "memory_gib" | "image">, tag: string): Promise<string>;
-  /** Every sandbox the service created at this provider, with its tag. */
-  list(): Promise<{ id: string; tag: string }[]>;
+  /** Every sandbox the service created at this provider, with its tag, and its state at the provider when the provider reports one. */
+  list(): Promise<{ id: string; tag: string; state?: "running" | "paused" }[]>;
   /** Starts `command` detached, output redirected to a log file named by `key`. */
   start(id: string, command: string, key: string): Promise<{ pid: string; logPath: string }>;
   /** One provider call: whether the process is alive, and the log's bytes from `offset` to its current end. */

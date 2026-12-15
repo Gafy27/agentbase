@@ -121,8 +121,8 @@ export type Caller = z.infer<typeof Caller>;
 export const ToolConnectionView = ConnectionRow.pick({ id: true, connector: true, account: true, access: true, broken: true, created_at: true });
 export const ToolConnection = ConnectionRow.pick({ id: true, account: true, sealed: true, details: true, access: true });
 
-/** What `/machines` shows as a machine's state (P21.3 step 2). `ready` while its sandbox runs; otherwise it is `suspended`, and the next turn starts it. */
-export const MachineStatus = z.enum(["ready", "suspended"]);
+/** What `/machines` shows as a machine's state (P21.3 step 2). `running` while its sandbox runs; otherwise `paused`, and the next turn or resume starts it. */
+export const MachineStatus = z.enum(["running", "paused"]);
 /** A `sandbox` runs on a provider; a `device` is the user's computer (docs/device-sandboxes.md). */
 export const MachineKind = z.enum(["sandbox", "device"]);
 
@@ -133,6 +133,6 @@ export const pairedAdesOf = (raw: string | null): string[] => z.array(z.string()
 export const machineView = (row: MachineRow) => ({
   ...row,
   paired_ades: pairedAdesOf(row.paired_ades),
-  state: row.state === MachineState.enum.running ? MachineStatus.enum.ready : MachineStatus.enum.suspended,
+  state: row.state === MachineState.enum.running ? MachineStatus.enum.running : MachineStatus.enum.paused,
   kind: row.provider === ProviderName.enum.device ? MachineKind.enum.device : MachineKind.enum.sandbox,
 });

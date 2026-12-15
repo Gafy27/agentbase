@@ -450,11 +450,11 @@ test("--permissions all is refused on a device, with its text; ask and edits are
   assert.equal(typeof agent.create(user, "laptop", { policy: "edits" }).id, "string");
 });
 
-test("a machine is ready while its sandbox runs, suspended otherwise; a device is its own kind", (t) => {
+test("a machine is running while its sandbox runs, paused otherwise; a device is its own kind", (t) => {
   const { db, user } = setup(t);
-  assert.equal(machineView(getMachine(db, user, "dev")).state, "suspended");
+  assert.equal(machineView(getMachine(db, user, "dev")).state, "paused");
   setMachineRunning(db, user, "dev", "sbx-1");
-  assert.equal(machineView(getMachine(db, user, "dev")).state, "ready");
+  assert.equal(machineView(getMachine(db, user, "dev")).state, "running");
   assert.equal(machineView(getMachine(db, user, "dev")).kind, "sandbox");
   const laptop = createDeviceMachine(db, user, "laptop", "hash");
   assert.equal(machineView(laptop).kind, "device");

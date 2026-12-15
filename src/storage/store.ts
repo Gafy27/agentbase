@@ -350,6 +350,11 @@ export function setMachineRunning(db: Db, user: string, name: string, providerSa
     [input.providerSandboxId, input.user, input.name]);
 }
 
+/** Marks a machine's sandbox paused at the provider. The sandbox id stays, so a resume starts that same sandbox. */
+export function setMachinePaused(db: Db, user: string, name: string): void {
+  db.query(`UPDATE machines SET state = 'paused' WHERE user_id = ? AND name = ? AND state = 'running' AND ${LIVE}`, [user, name]);
+}
+
 /**
  * Forgets the provider sandbox a machine ran in, when the provider no longer has it. The machine stays live with no sandbox (state null, as a
  * machine that was never started), so `machines list` shows what the provider really has.

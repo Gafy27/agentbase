@@ -26,7 +26,7 @@ import {
   listConnections, listMachines, listSubscriptions, listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, sessionById, turnById, type Db,
 } from "../storage/store.ts";
 import { machineView } from "../storage/entities.ts";
-import { endAgentSession, startAgentSession, type SessionDeps } from "../session/interactive.ts";
+import { endAgentSession, pauseMachine, resumeMachine, startAgentSession, syncMachineStates, type SessionDeps } from "../session/interactive.ts";
 import { createAgent, ModelRefusedError, type Agent } from "../agent/turns.ts";
 import { ApprovalBody, PermissionMode } from "../agent/approvals.ts";
 import { Cause, CauseError } from "../agent/failures.ts";
@@ -91,9 +91,24 @@ interface Ctx {
 const body = <T extends z.ZodType>(c: Ctx, schema: T) => json(c.req).then((raw) => schema.parse(raw));
 
 const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
-  // Each machine shows its `state` (ready or suspended) and its `kind` (sandbox or device), derived from its row (src/storage/entities.ts).
-  "GET /machines": async (c) => [200, listMachines(c.db, c.user).map(machineView)],
-  "GET /machines/:id": async (c) => [200, machineView(getMachine(c.db, c.user, c.id))],
+  // Each machine shows its `state` (running or paused) and its `kind` (sandbox or device). The state is brought in line with the provider first.
+  "GET /machines": async (c) => {
+    await syncMachineStates(c.db, c.session, c.user);
+    return [200, listMachines(c.db, c.user).map(machineView)];
+  },
+  "GET /machines/:id": async (c) => {
+    await syncMachineStates(c.db, c.session, c.user);
+    return [200, machineView(getMachine(c.db, c.user, c.id))];
+  },
+  // Pause keeps the sandbox's disk and processes; resume starts it again (src/session/interactive.ts).
+  "POST /machines/:id/pause": async (c) => {
+    await pauseMachine(c.db, c.session, c.user, c.id);
+    return [200, machineView(getMachine(c.db, c.user, c.id))];
+  },
+  "POST /machines/:id/resume": async (c) => {
+    await resumeMachine(c.db, c.session, c.user, c.id);
+    return [200, machineView(getMachine(c.db, c.user, c.id))];
+  },
   // P21.5 `agentbase acp --check`: the machine's state and each cause that would stop a session starting. Starts the sandbox if none runs.
   // `?agent=` names the agent to check for; the default agent otherwise.
   "POST /machines/:id/check": async (c) => [200, await c.agent.check(c.user, c.id, AgentChoice.optional().parse(c.url.searchParams.get("agent") ?? undefined))],

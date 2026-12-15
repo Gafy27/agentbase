@@ -57,7 +57,7 @@ export function MachinesView({ machines, selected, onSelect, onChanged }: Props)
             <button type="button" className="item" onClick={() => onSelect(m.name)}>
               <Logo name={m.provider} />
               <span className="name">{m.name}</span>
-              <Status tone={m.state === "ready" ? "ready" : "suspended"} />
+              <Status tone={m.state} />
             </button>
           </li>
         ))}
@@ -143,7 +143,21 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
   // The pairing link is shown once, in this state only: it is not stored, logged or sent anywhere but this dialog.
   const [pairing, setPairing] = useState<{ label: string; link: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [powering, setPowering] = useState(false);
   const repo = settings.data?.agentbaseRepo;
+
+  async function power(action: "pause" | "resume") {
+    setPowering(true);
+    try {
+      await api.call("POST", `/machines/${seg(machine.name)}/${action}`, Machine);
+      setError(undefined);
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPowering(false);
+    }
+  }
 
   async function remove() {
     const listed = stillListed(machine, ades);
@@ -186,7 +200,7 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
       <header className="page-head">
         <Logo name={machine.provider} size={22} />
         <h2>{machine.name}</h2>
-        <Status tone={machine.state === "ready" ? "ready" : "suspended"} />
+        <Status tone={machine.state} />
       </header>
       <dl className="facts">
         <dt>Provider</dt>
@@ -231,6 +245,9 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
         />
       )}
       <div className="actions">
+        {machine.kind === "sandbox" && (machine.state === "running"
+          ? <Button disabled={powering} onClick={() => power("pause")}>Pause</Button>
+          : <Button variant="solid" disabled={powering} onClick={() => power("resume")}>Resume</Button>)}
         <Button variant="danger" onClick={remove}>Delete machine</Button>
       </div>
       {error && <Notice tone="error">{error}</Notice>}

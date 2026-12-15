@@ -4,13 +4,13 @@
 import { z } from "zod";
 import { MACHINE_PROVIDERS, SANDBOX_PROVIDERS } from "./constants.ts";
 
-/** GET /machines: a sandbox is ready or suspended ("Paused" in the app). */
+/** GET /machines: a sandbox is running or paused (src/storage/entities.ts machineView). */
 export const Machine = z.object({
   name: z.string().min(1),
   provider: z.enum(MACHINE_PROVIDERS),
   cpu: z.number().nullish(),
   memory_gib: z.number().nullish(),
-  state: z.enum(["ready", "suspended"]),
+  state: z.enum(["running", "paused"]),
   kind: z.enum(["sandbox", "device"]),
   /** The service ADEs this machine's sandbox is paired with (their names, as GET /ades gives them). */
   paired_ades: z.array(z.string()),

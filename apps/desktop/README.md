@@ -15,7 +15,7 @@ your OS.
 
 ## Screens
 
-- **Machines**: the list, with each one's provider logo and status (Ready or Paused). Open one for its status, its ADEs, or Delete. New
+- **Machines**: the list, with each one's provider logo and status (Running or Paused), with Pause and Resume on its page. Open one for its status, its ADEs, or Delete. New
   machine: a name, a provider, and a size the provider allows.
 - **Apps to pair** (on a machine's page): each service app in `src/ades/registry.ts`, today T3 Code. **Install** installs the version of the
   desktop app on this computer, never a downgrade (a newer app on the machine is only paired), then pairs. **Pair again** makes a new link
@@ -49,7 +49,6 @@ Adding an app: a folder with its artifact, probe, launch and pairing commands an
 
 ## Not built yet
 
-- Start, pause and resume a sandbox: the API has no routes for them.
 - Chat, and the agent sessions it used: removed from the app.
 - T3 Code on Daytona and Freestyle: they cannot publish a port here. Daytona publishes a port without a token only for a public sandbox,
   which agentbase does not make; Freestyle publishes one only under a domain the account verifies in its own DNS. The apps refuse these

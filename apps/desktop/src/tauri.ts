@@ -35,7 +35,7 @@ export async function desktopSettings(): Promise<z.infer<typeof DesktopSettings>
 /** The tray's API state and sandboxes. It is the app's own summary, so the shell only shows it. */
 export const TrayStatus = z.object({
   api: z.enum(["checking", "connected", "unreachable"]),
-  machines: z.array(z.object({ name: z.string().min(1), state: z.enum(["ready", "suspended"]) })),
+  machines: z.array(z.object({ name: z.string().min(1), state: z.enum(["running", "paused"]) })),
 });
 export const setTrayStatus = (status: z.infer<typeof TrayStatus>) => call("tray_status", { status: TrayStatus.parse(status) }, z.null());
 

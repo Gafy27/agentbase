@@ -67,7 +67,7 @@ const MachineFlags = z.object({
   connection: ConnectionName.optional(),
 });
 /** What a machine shows: its name, provider, size and state. */
-/** A machine as the server shows it (src/storage/entities.ts machineView): its state is ready or suspended, and its kind is sandbox or device. */
+/** A machine as the server shows it (src/storage/entities.ts machineView): its state is running or paused, and its kind is sandbox or device. */
 const MachineView = MachineRow.pick({ name: true, provider: true, cpu: true, memory_gib: true }).extend({ state: MachineStatus, kind: MachineKind });
 /** What `sessions` shows: the session's id, its agent, its repo, and when it started. */
 const AgentSessionView = AgentSessionRow.pick({ id: true, agent: true, repo: true, created_at: true });

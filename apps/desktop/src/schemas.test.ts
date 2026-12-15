@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { ApiReply, Connector, DesktopSettings, Machine, PairingLink, PtyData, ServiceAdes, Subscriptions } from "./schemas.ts";
 
 test("a machine must name a known provider and a state the server reports", () => {
-  const base = { name: "dev", provider: "e2b", state: "ready", kind: "sandbox", paired_ades: [] };
+  const base = { name: "dev", provider: "e2b", state: "running", kind: "sandbox", paired_ades: [] };
   assert.equal(Machine.parse(base).name, "dev");
   assert.throws(() => Machine.parse({ ...base, provider: "aws" }));
-  assert.throws(() => Machine.parse({ ...base, state: "running" }));
+  assert.throws(() => Machine.parse({ ...base, state: "ready" }));
+  assert.equal(Machine.parse({ ...base, state: "paused" }).state, "paused");
 });
 
 test("an api reply keeps any body, and its status must be a whole number", () => {
