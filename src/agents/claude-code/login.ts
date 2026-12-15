@@ -41,5 +41,5 @@ export function localLogin(): string {
   }
   const file = join(homedir(), ".claude", CREDENTIALS_FILE);
   if (existsSync(file)) return readFileSync(file, "utf8");
-  throw new Error("no Claude Code login on this computer: run claude and sign in, then run login claude-code again");
+  throw new Error("no Claude Code login on this computer: run claude and sign in, then run agentbase login claude again");
 }

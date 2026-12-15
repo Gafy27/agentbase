@@ -22,7 +22,7 @@ export class ApiError extends CliError {
   readonly body: unknown;
 
   constructor(status: number, body: unknown) {
-    super(status === 401 ? "not authorized: the token in config.json is not the one this service holds; run agentbase init again" : describe(status, body));
+    super(status === 401 ? "not authorized: the server holds a different token than this config.json; check that both use the same AGENTBASE_HOME, then restart agentbase serve" : describe(status, body));
     this.status = status;
     this.body = body;
   }
@@ -33,7 +33,9 @@ export async function api<T extends z.ZodType>(method: string, path: string, sch
   const { url, token } = settings();
   const headers: Record<string, string> = { authorization: `Bearer ${token}` };
   if (call.body !== undefined) headers["content-type"] = "application/json";
-  const res = await fetch(url + path, { method, headers, body: call.body === undefined ? undefined : JSON.stringify(call.body) });
+  const res = await fetch(url + path, { method, headers, body: call.body === undefined ? undefined : JSON.stringify(call.body) }).catch(() => {
+    throw new CliError(`cannot reach the agentbase server at ${url}: start it with agentbase serve`);
+  });
   const payload: unknown = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(res.status, payload);
   return schema.parse(payload);
