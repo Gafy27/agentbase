@@ -80,3 +80,65 @@ test("root steps go through the provider's own root exec when it has one, and fa
   assert.equal(passed[3]!.ok, true);
   assert.deepEqual(asRoot, ['test "$(id -u)" = 0 && echo root']);
 });
+
+// The published-port check, run for real on this machine: the fake driver runs its shell commands here, so the stand-in service and
+// T3's preload really start, and "the edge" is a proxy that keeps none of the public host, as some providers' hops do.
+async function freePort(): Promise<number> {
+  const { createServer } = await import("node:net");
+  return new Promise((done) => {
+    const s = createServer().listen(0, "127.0.0.1", () => {
+      const { port } = s.address() as { port: number };
+      s.close(() => done(port));
+    });
+  });
+}
+
+async function localDriver(edge: (servicePort: number) => Promise<string>): Promise<{ driver: Driver; port: number; stop: () => void }> {
+  const { execSync } = await import("node:child_process");
+  const port = await freePort();
+  const healthy = fakeDriver().driver;
+  const driver: Driver = {
+    ...healthy,
+    exec: async (id, command) => (command.includes("echo-server.cjs") || command.includes("public-url") || command.startsWith("tail") ? execSync(command, { shell: "/bin/sh", encoding: "utf8" }) : healthy.exec(id, command)),
+    publishPort: async (_id, p) => ({ url: await edge(p), port: p }),
+  };
+  const { spawnSync } = await import("node:child_process");
+  return { driver, port, stop: () => void spawnSync("pkill", ["-f", `echo-server.cjs ${port}`]) };
+}
+
+test("a published port whose edge keeps none of the public host still reaches the service as the published address, and the finding names what the edge sent", async (t) => {
+  const { createServer, request } = await import("node:http");
+  const servers: { close(): void; closeAllConnections(): void }[] = [];
+  const edge = async (servicePort: number) => {
+    const port = await freePort();
+    const proxy = createServer((req, res) => {
+      const headers = { ...req.headers, host: `localhost:${servicePort}`, "x-forwarded-proto": "http" };
+      const out = request({ host: "127.0.0.1", port: servicePort, path: req.url, method: req.method, headers }, (r) => {
+        res.writeHead(r.statusCode ?? 502, r.headers);
+        r.pipe(res);
+      });
+      out.on("error", () => res.writeHead(502).end());
+      req.pipe(out);
+    }).listen(port, "127.0.0.1");
+    servers.push(proxy);
+    return `http://127.0.0.1:${port}`;
+  };
+  const { driver, port, stop } = await localDriver(edge);
+  t.after(() => {
+    stop();
+    servers.forEach((s) => {
+      s.closeAllConnections();
+      s.close();
+    });
+  });
+  const findings = await checkProvider(driver, spec, { port, timeoutMs: 10_000, pollMs: 100 });
+  const published = findings.at(-1)!;
+  assert.equal(published.check, "published port");
+  assert.equal(published.ok, true, published.detail);
+  assert.match(published.detail, /reaches the service as itself \(the edge sent host="localhost:\d+" x-forwarded-proto="http"\)$/);
+});
+
+test("a provider without published ports passes the check and says so", async () => {
+  const findings = await checkProvider(fakeDriver().driver, spec, { port: 3774, timeoutMs: 1000, pollMs: 100 });
+  assert.deepEqual(findings.at(-1), { check: "published port", ok: true, detail: "this provider publishes no ports" });
+});
