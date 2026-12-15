@@ -1,6 +1,6 @@
 # Using agentbase
 
-agentbase runs Claude Code in a cloud sandbox and lets you work with it from your terminal. The sandbox is in your own provider account (E2B, Daytona, InstaBox or Freestyle), and the server that manages it runs on your computer.
+agentbase runs Claude Code in a cloud sandbox and lets you work with it from your terminal. The sandbox is in your own provider account (E2B, Daytona, InstaBox, Freestyle, Agent37, boxd or Boat), and the server that manages it runs on your computer.
 
 ## 1. Install
 
@@ -28,7 +28,7 @@ agentbase machines list          # "no machines yet" means the server is answeri
 agentbase needs a key from one sandbox provider, from your own account there:
 
 ```bash
-agentbase provider add e2b       # or daytona, instabox, freestyle
+agentbase provider add e2b       # or daytona, instabox, freestyle, agent37, boxd, boat
 ```
 
 The key is typed hidden and stored sealed on your computer. `agentbase provider list` shows the names and times, never the key. `agentbase provider remove <provider>` deletes it.

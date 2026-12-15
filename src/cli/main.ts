@@ -76,7 +76,7 @@ const AgentSessionView = AgentSessionRow.pick({ id: true, agent: true, repo: tru
 const DeviceMade = MachineView.extend({ token: z.string().min(1) });
 
 /**
- * `machines create <name> --provider <e2b|daytona|instabox|freestyle> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`,
+ * `machines create <name> --provider <e2b|daytona|instabox|freestyle|agent37|boxd|boat> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`,
  * or `machines create <name> --provider device` (docs/device-sandboxes.md): a computer the owner runs the daemon on, whose token is shown once.
  */
 async function machinesCreate(args: string[]): Promise<void> {

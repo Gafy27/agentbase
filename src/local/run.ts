@@ -22,6 +22,7 @@ import {
 import type { AgentProvider } from '../agents/agent.ts';
 import { startProxy } from '../agents/proxy.ts';
 import { SandboxPath, type Config } from './config.ts';
+import { PairableName } from '../sandbox/index.ts';
 import { addSession, liveSessions, makeRunDir, type Session, sweepStaleRuns, takeLockWait } from './lock.ts';
 import { createSession, loadSession, localAgentDir, newSessionId, saveSession, SessionId, stateDir, type SessionRecord } from './session.ts';
 import { MachineName, type Provider, type Session as ProviderSession, type Terminal, type TerminalIO } from './provider.ts';
@@ -50,7 +51,7 @@ export function providerFor(cfg: Config, kind: PairableProvider): Provider {
 export function chooseProvider(input: { known?: PairableProvider; paired: PairableProvider[] }): PairableProvider {
   if (input.known) return input.known;
   if (input.paired.length === 1) return input.paired[0];
-  if (input.paired.length === 0) throw new Error('no provider is paired: run `agentbase pair <instabox|e2b>` first');
+  if (input.paired.length === 0) throw new Error(`no provider is paired: run \`agentbase pair <${PairableName.options.join('|')}>\` first`);
   throw new Error(`${input.paired.join(' and ')} are paired and the machine is new: pair only the provider you want, or remove the other with a fresh store`);
 }
 

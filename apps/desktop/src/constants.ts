@@ -2,7 +2,7 @@
 // records in apps/ade/ades.ts. Hosts and ports are read from config.json by the shell (src-tauri/src/config.rs).
 
 /** The sandbox providers, as the server names them (src/sandbox/index.ts). */
-export const SANDBOX_PROVIDERS = ["e2b", "daytona", "instabox", "freestyle"] as const;
+export const SANDBOX_PROVIDERS = ["e2b", "daytona", "instabox", "freestyle", "agent37", "boxd", "boat"] as const;
 /** A computer running the daemon. The server lists these machines, but the app does not create them. */
 export const DEVICE_PROVIDER = "device";
 export const MACHINE_PROVIDERS = [...SANDBOX_PROVIDERS, DEVICE_PROVIDER] as const;

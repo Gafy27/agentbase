@@ -3,13 +3,13 @@
 
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { Daytona, DaytonaNotFoundError, Image } from "@daytonaio/sdk";
-import { SandboxGoneError } from "../../ports.ts";
+import { Daytona, DaytonaNotFoundError, Image, type SandboxState } from "@daytonaio/sdk";
 import type { Config } from "../../config.ts";
-import { imageName, TAG, type Driver } from "../adapter.ts";
+import { imageName, TAG, type Driver, type ListedState } from "../adapter.ts";
+import { DOCKERFILE } from "../provision.ts";
 
-/** The base image's Dockerfile (image/Dockerfile). Daytona builds its snapshot from it under the name the recipe gives. */
-const DOCKERFILE = fileURLToPath(new URL("../../../image/Dockerfile", import.meta.url));
+/** The states a listing reports. A sandbox between states (starting, stopping, archiving, ...) reports none: the next sync reads it again. */
+const STATES: Partial<Record<SandboxState, ListedState>> = { started: "running", stopped: "paused", paused: "paused", archived: "paused" };
 
 /** P8.1 D5: the client is built with the key the worker opened for it; nothing is read from the environment. */
 export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver {
@@ -26,7 +26,7 @@ export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver
     },
     async buildImage(name, _steps, log) {
       // Built from the same Dockerfile the other providers take their RUN steps from, so the snapshot holds the same tools.
-      await daytona.snapshot.create({ name, image: Image.fromDockerfile(DOCKERFILE) }, { onLogs: log });
+      await daytona.snapshot.create({ name, image: Image.fromDockerfile(fileURLToPath(DOCKERFILE)) }, { onLogs: log });
     },
     async create(spec, tag) {
       const box = await daytona.create({
@@ -38,11 +38,17 @@ export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver
     },
     async list() {
       const all = [];
-      for await (const box of daytona.list()) all.push({ id: box.id, tags: box.labels });
+      for await (const box of daytona.list()) {
+        const state = box.state && STATES[box.state];
+        all.push({ id: box.id, tags: box.labels, ...(state && { state }) });
+      }
       return all;
     },
+    isGone: (err) => err instanceof DaytonaNotFoundError,
     async exec(id, command) {
-      const { exitCode, result } = await (await daytona.get(id)).process.executeCommand(command);
+      // Daytona's own default waits without end; the command gets the same deadline as every provider call, and is ended when it passes.
+      const box = await daytona.get(id);
+      const { exitCode, result } = await box.process.executeCommand(command, undefined, undefined, cfg.timeouts.providerCallSeconds);
       if (exitCode !== 0) throw new Error(`exit ${exitCode}: ${result}`);
       return result;
     },
@@ -61,12 +67,8 @@ export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver
       await daytona.stop(await daytona.get(id));
     },
     async resume(id) {
-      try {
-        const box = await daytona.get(id);
-        if (box.state !== "started") await daytona.start(box);
-      } catch (err) {
-        throw err instanceof DaytonaNotFoundError ? new SandboxGoneError(`sandbox ${id} is gone`) : err;
-      }
+      const box = await daytona.get(id);
+      if (box.state !== "started") await daytona.start(box);
     },
     async destroy(id) {
       await daytona.delete(await daytona.get(id));

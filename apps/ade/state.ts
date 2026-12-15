@@ -6,11 +6,12 @@ import { z } from "zod";
 import { settings } from "../../src/cli/config.ts";
 import { open } from "../../src/credentials/vault.ts";
 import { DEFAULT_CONNECTION } from "../../src/sandbox/record.ts";
+import { SandboxProviderName } from "../../src/sandbox/index.ts";
 
 /** A machine the server knows: the provider and the sandbox its record names. */
 export const MachineRef = z.object({
   name: z.string(),
-  provider: z.enum(["e2b", "instabox", "daytona", "freestyle"]),
+  provider: SandboxProviderName,
   sandboxId: z.string().min(1),
   connection: z.string().min(1),
   userId: z.string().min(1),

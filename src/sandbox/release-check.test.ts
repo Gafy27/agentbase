@@ -11,6 +11,7 @@ function fakeDriver(answers: Record<string, string | Error> = {}) {
   const destroyed: string[] = [];
   const table: Record<string, string | Error> = { "command -v": "", "--version": "2.1.334", "setsid true": "ok\n", "$HOME/.claude": "", ...answers };
   const driver: Driver = {
+    isGone: () => false,
     create: async (_spec, tag) => {
       created.push(tag);
       return "box-1";

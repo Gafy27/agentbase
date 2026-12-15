@@ -8,11 +8,13 @@ import { promisify } from "node:util";
 import { Config } from "../config.ts";
 import { imageName, ProviderTimeoutError, shellAdapter, sizedImage, TAG, type Driver } from "./adapter.ts";
 import { memoryBuildLock, parseRecipe } from "./provision.ts";
+import { SandboxGoneError } from "../ports.ts";
 
 const run = promisify(execFile);
 const MACHINE = "9b1d6c2e-3f4a-4b5c-8d6e-7f8091a2b3c4";
 let execs = 0;
 const local: Driver = {
+  isGone: () => false,
   create: async () => "local",
   suspend: async () => {},
   resume: async () => {},
@@ -87,6 +89,7 @@ test("a sized image is named after the base and the size, only for a spec with n
 test("a sized provider builds its base, then the spec's sized image; a provider without sizes builds only the base", async () => {
   const builds: string[] = [];
   const builder = (sizedImages: boolean): Driver => ({
+    isGone: () => false,
     create: async () => "x",
     suspend: async () => {},
     resume: async () => {},
@@ -105,4 +108,37 @@ test("a sized provider builds its base, then the spec's sized image; a provider 
   builds.length = 0;
   await shellAdapter(builder(false), recipe, Config.parse({})).ensureImage!(spec, memoryBuildLock(), () => {});
   assert.deepEqual(builds, [`${recipe.image} base`]);
+});
+
+test("a long log is read over several polls, each at most the configured chunk, and a full chunk reads as alive", async () => {
+  const small = shellAdapter(local, recipe, Config.parse({ sandbox: { pollChunkBytes: 4 } }));
+  const { pid, logPath } = await small.start("x", "printf abcdefghij", `c-${Date.now()}`);
+  let offset = 0;
+  let text = "";
+  for (let alive = true; alive; ) {
+    const poll = await small.poll("x", pid, logPath, offset);
+    assert.ok(poll.chunk.length <= 4, "no chunk is longer than the cap");
+    offset += poll.chunk.length;
+    text += poll.chunk.toString();
+    alive = poll.alive;
+    if (alive && poll.chunk.length === 0) await sleep(20);
+  }
+  assert.equal(text, "abcdefghij", "a poll that sees the exit has read the rest of the log");
+});
+
+test("the provider's own not-found error becomes SandboxGoneError on every sandbox call, and a destroy of a gone sandbox succeeds", async () => {
+  class NotThere extends Error {}
+  const missing = async () => { throw new NotThere("404"); };
+  const gone = shellAdapter(
+    { ...local, isGone: (err) => err instanceof NotThere, exec: missing, resume: missing, suspend: missing, destroy: missing, publishPort: missing },
+    recipe,
+    Config.parse({}),
+  );
+  await assert.rejects(gone.run("x", "true"), SandboxGoneError);
+  await assert.rejects(gone.resume("x"), SandboxGoneError);
+  await assert.rejects(gone.suspend("x"), SandboxGoneError);
+  await assert.rejects(gone.publishPort!("x", 80), SandboxGoneError);
+  await gone.destroy("x");
+  const other = shellAdapter({ ...local, isGone: () => false, destroy: async () => { throw new Error("denied"); } }, recipe, Config.parse({}));
+  await assert.rejects(other.destroy("x"), /denied/);
 });

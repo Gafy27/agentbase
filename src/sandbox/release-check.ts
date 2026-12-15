@@ -3,7 +3,8 @@
 //   npm run release-check
 // It asks for each provider's key on the terminal, hidden; no environment variable is read. The worker itself
 // reads no key from the environment (P8.1 D5); this operator check is the one place that does. It prints the image name each
-// provider needs: E2B and Daytona have it published by hand under that name; InstaBox and Freestyle build it here if it is missing.
+// provider needs: E2B and Daytona have it published by hand under that name; the providers that build it from the recipe's RUN steps
+// (InstaBox, Freestyle, Agent37, boxd, Boat) build it here if it is missing.
 
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,7 @@ import { loadRecipe, Tool } from "./provision.ts";
 export const CHECK_TAG = "release-check";
 
 /** What the image must leave on the path: the recipe's installs (image/Dockerfile) and the adapter's shell lines. */
-const ImageTool = z.enum([...Tool.options, "setsid", "ps", "tail", "base64"]);
+const ImageTool = z.enum([...Tool.options, "setsid", "ps", "tail", "head", "base64"]);
 /** Files a saved sign-in leaves in the image: the harness CLIs' credentials and gh's hosts file (Linux paths; B-39). */
 const SignInFile = z.enum(["$HOME/.config/gh/hosts.yml", ...AGENT_LIST.map((a) => `$HOME/.${a.binary}/${a.login.file}`)] as [string, ...string[]]);
 

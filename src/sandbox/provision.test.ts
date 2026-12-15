@@ -147,7 +147,7 @@ test("the name is derived from the steps: the same steps give the same name, a c
 
 test("a spec with its own image is never built; one that uses the base image is", async () => {
   const { provider, calls } = fakeProvider();
-  const driver = { ...provider, create: async () => "x", suspend: async () => {}, resume: async () => {}, destroy: async () => {}, list: async () => [], exec: async () => "" } satisfies Driver;
+  const driver = { ...provider, isGone: () => false, create: async () => "x", suspend: async () => {}, resume: async () => {}, destroy: async () => {}, list: async () => [], exec: async () => "" } satisfies Driver;
   const sandbox = shellAdapter(driver, recipe, Config.parse({}));
   const l = fakeLock();
   const spec = { cpu: null, memory_gib: null, image: null };

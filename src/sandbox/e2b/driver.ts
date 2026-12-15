@@ -3,15 +3,10 @@
 
 import { readFileSync } from "node:fs";
 import { GuestUnresponsiveError, NotFoundError, Sandbox, Template } from "e2b";
-import { SandboxGoneError } from "../../ports.ts";
 import type { Config } from "../../config.ts";
-import { imageName, sizedImage, TAG, type Driver } from "../adapter.ts";
+import { imageName, MIB_PER_GIB, sizedImage, TAG, type Driver } from "../adapter.ts";
 import { PortAddress } from "../port.ts";
-
-/** The base image's Dockerfile (image/Dockerfile). E2B builds its template from it under the name the recipe gives. */
-const DOCKERFILE = new URL("../../../image/Dockerfile", import.meta.url);
-/** E2B takes a template's memory in MiB; a size gives it in GiB. */
-const MIB_PER_GIB = 1024;
+import { DOCKERFILE } from "../provision.ts";
 
 /** P8.1 D5: every call takes the key the worker opened for it; nothing is read from the environment. */
 export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
@@ -54,6 +49,8 @@ export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
       // E2B lists running and paused sandboxes by default; a sandbox that auto-paused on timeout shows as paused here.
       return all.map((s) => ({ id: s.sandboxId, tags: s.metadata, state: s.state }));
     },
+    // NotFoundError covers the sandbox (SandboxNotFoundError) and nothing a turn's command touches: a command's missing file is its own exit.
+    isGone: (err) => err instanceof NotFoundError,
     async exec(id, command) {
       // The SDK's own deadlines default to 60 s, shorter than a provider call is allowed (src/sandbox/adapter.ts). `requestTimeoutMs` is the
       // one that bounds the start handshake (the SDK's "Request handshake timed out"); `timeoutMs` is the RPC's connect timeout. Both get the limit.
@@ -80,9 +77,7 @@ export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
       await Sandbox.pause(id, { apiKey });
     },
     async resume(id) {
-      await connect(id).catch((err) => {
-        throw err instanceof NotFoundError ? new SandboxGoneError(`sandbox ${id} is gone`) : err;
-      });
+      await connect(id);
     },
     async destroy(id) {
       await Sandbox.kill(id, { apiKey });

@@ -24,7 +24,7 @@ export interface Limits {
 export type Supervisor = "systemd" | "process";
 
 export interface SandboxProvider {
-  /** The name the record, the API and the CLI use: `e2b`, `daytona`, `instabox`, `freestyle`. */
+  /** The name the record, the API and the CLI use, as `e2b` or `boxd`. SANDBOX_LIST (src/sandbox/index.ts) holds every provider. */
   readonly name: string;
   /** What runs a service in the sandbox. A provider's image without systemd is `process`. */
   readonly supervisor: Supervisor;

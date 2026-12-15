@@ -32,7 +32,7 @@ Read before designing, because it moves three things.
 ## 3. Architecture
 
 ```
- user's computer                                                          sandbox (e2b | daytona | instabox | freestyle)
+ user's computer                                                          sandbox (any provider in src/sandbox/index.ts)
 ┌──────────────────────────────┐                                         ┌──────────────────────────────────────────┐
 │ ACP client (T3 Code | Zed)   │                                         │ ~/.agentbase/repos/<hash>   (one clone)  │
 │   │ stdio, JSON-RPC (ACP)    │                                         │ ~/.agentbase/sessions/<id>/home/work     │

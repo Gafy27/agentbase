@@ -53,6 +53,6 @@ test("provider add takes no device: a device is a machine, and the key prompt is
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const res = cli(home, "provider", "add", "device", "fitlet");
   assert.equal(res.status, 1);
-  assert.match(res.stderr, /expected one of "e2b"\|"daytona"\|"instabox"\|"freestyle"/);
+  assert.match(res.stderr, /expected one of "e2b"\|"daytona"\|"instabox"\|"freestyle"\|"agent37"\|"boxd"\|"boat"/);
   assert.doesNotMatch(res.stdout + res.stderr, /API key/);
 });

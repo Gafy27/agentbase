@@ -9,7 +9,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { AGENT_LIST } from "../agents/registry.ts";
 
-const DOCKERFILE = new URL("../../image/Dockerfile", import.meta.url);
+/** The base image's Dockerfile (image/Dockerfile). The recipe is read from it, and a provider that builds Dockerfiles (E2B, Daytona) builds it as it is. */
+export const DOCKERFILE = new URL("../../image/Dockerfile", import.meta.url);
 /** Characters of the recipe's hash in an image name. */
 const HASH_LENGTH = 12;
 

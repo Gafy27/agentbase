@@ -72,8 +72,44 @@ export const Config = z
     /** The key that seals stored secrets. `init` generates it (Q6). */
     sealKey: z.string().min(1).optional(),
     connectors: Connectors.prefault({}),
+    /** Settings every sandbox provider shares (src/sandbox/adapter.ts). */
+    sandbox: z
+      .object({
+        /**
+         * The most bytes of a turn's log one poll reads. Providers cap the output of one command (Agent37 at 512 KB a stream), and the
+         * chunk travels as base64, a third larger, so the default stays well under the smallest cap. A longer log is read over more polls.
+         */
+        pollChunkBytes: Positive.default(256 * 1024),
+      })
+      .prefault({}),
     /** The InstaBox template a base snapshot is built on. It must provide Node 22 and apt. */
     instabox: z.object({ template: z.string().min(1).default("universal") }).prefault({}),
+    /** Freestyle (src/sandbox/freestyle/): the user the base snapshot's build steps run as. */
+    freestyle: z.object({ buildUser: z.string().min(1).default("root") }).prefault({}),
+    /** Agent37 (src/sandbox/agent37/): its control plane, its command endpoint, and what a new instance is made of. */
+    agent37: z
+      .object({
+        api: z.url().default("https://api.agent37.com/v1"),
+        exec: z.url().default("https://sandbox.agent37.app/v1"),
+        /** The template a base snapshot is built on. It must provide apt and a shell. */
+        template: z.string().min(1).default("agent37-base"),
+        /** The instance type. eu and ap-south serve only the vm and performance types. */
+        type: z.enum(["default", "performance", "vm", "burstable"]).default("default"),
+        region: z.enum(["us", "eu", "ap-south"]).default("us"),
+        /** Sends of a request after the first, while Agent37 answers that it can be sent again (no capacity, a waking instance). */
+        retries: z.number().int().min(0).default(3),
+      })
+      .prefault({}),
+    /** boxd (src/sandbox/boxd/): its API, its region (the account's own when unset) and the image a base snapshot is built on (boxd's own when unset). */
+    boxd: z
+      .object({
+        api: z.url().default("https://boxd.sh:9443"),
+        region: z.string().min(1).optional(),
+        image: z.string().min(1).optional(),
+      })
+      .prefault({}),
+    /** Boat (src/sandbox/boat/): its API. */
+    boat: z.object({ api: z.url().default("https://boat.dev/api/v1") }).prefault({}),
     /**
      * Service ADEs (src/ades/core.ts): an app installed under `prefix` at a pinned version, linked onto PATH, run as a systemd unit on
      * `port`, and paired from the desktop app. One block per ADE; the ADE's own code and files are in its folder (src/ades/<name>/).
@@ -92,6 +128,8 @@ export const Config = z
         imageStepMinutes: Positive.default(10),
         imagePollSeconds: Positive.default(15),
         providerCallSeconds: Positive.default(120),
+        /** How often a driver looks again at a sandbox it waits on to start or wake (src/sandbox/wait.ts). */
+        sandboxPollMs: Positive.default(1000),
         proxyRequestMs: Positive.default(600_000),
         /** How long the one-hour SSH certificate the CLI asks for lasts (the session's length, not more). */
         sshCertificateSeconds: Positive.default(3600),
