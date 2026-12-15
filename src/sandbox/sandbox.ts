@@ -52,6 +52,8 @@ export interface SandboxProvider {
   readonly keyFields?: readonly KeyField[];
   /** The driver for one call, built from the key the server opened for it. The base is the recipe's image name (src/sandbox/provision.ts). */
   driver(cfg: Config, apiKey: string, base: string): Driver;
+  /** The directory the provider's guest agent reads activity probes from, when it has one (InstaBox). An ADE's idle probe goes there. */
+  activityProbeDir?(cfg: Config): string;
   /** One cheap read-only call with the key. The provider's own error, if any, is thrown as it is. */
   check(apiKey: string): Promise<unknown>;
 }

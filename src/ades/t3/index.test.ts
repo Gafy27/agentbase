@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Config } from "../../config.ts";
-import { PUBLIC_URL_ENV, publicUrlScript, Version } from "../core.ts";
+import { PUBLIC_URL_ENV, publicUrlScript, serviceSettings, Version } from "../core.ts";
 import { encodeRust, t3 } from "./index.ts";
 
-const svc = Config.parse({}).ades.t3;
+const svc = serviceSettings(t3, Config.parse({}), {});
 const require = createRequire(import.meta.url);
 
 // The preload reads the published address from the file the launcher names; the tests write it as the pairing flow does, by a rename.
