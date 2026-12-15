@@ -1,6 +1,8 @@
 // Where an agent's files live in a sandbox, as the shell sees them ($HOME is expanded there). Every path follows from an agent's directory
 // name (AgentProvider.dir) and a session's id, so no other code writes one.
 
+/** The home a service ADE reads an agent's login from in the sandbox, e.g. `~/.claude` for the `claude` binary (T3 Code reads it there). */
+export const serviceHome = (binary: string) => `"$HOME/.${binary}"`;
 /** An agent's own home in the sandbox, where its login is placed for a turn or a launch that is not per session. */
 export const nativeDir = (dir: string) => `"$HOME/.agentbase/native/${dir}"`;
 /** The folder of one session on a shared machine: its config dirs, its HOME and its env file. */

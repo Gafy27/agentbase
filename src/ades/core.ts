@@ -123,23 +123,28 @@ export function parseVersion(out: string): Version | null {
   return null;
 }
 
+/** The directory a service keeps its launcher, its preload and its setup in, in the sandbox. One place builds it, so every script agrees. */
+export const serviceDataDir = (def: Pick<ServiceAdeDef, "name">) => `$HOME/.local/share/${def.name}-agentbase`;
+/** The base a service's state is kept under, per machine identity (see identityLines). */
+const serviceBaseDir = (def: Pick<ServiceAdeDef, "name">) => `$HOME/.${def.name}-agentbase`;
+
 /**
  * Sets `base`: the data directory for this machine. Its name is the machine's id (`/etc/machine-id`), or, when the image has none, a random
  * id kept beside the service, so the directory is the same on every start.
  */
 function identityLines(def: ServiceAdeDef): string[] {
-  const dir = `$HOME/.local/share/${def.name}-agentbase`;
+  const dir = serviceDataDir(def);
   return [
     `dir="${dir}"`,
     "identity=$(cat /etc/machine-id 2>/dev/null || true)",
     `case "$identity" in ''|*[!a-f0-9]*) mkdir -p "$dir"; [ -s "$dir/identity" ] || od -An -N16 -tx1 /dev/urandom | tr -d ' \\n' > "$dir/identity"; identity=$(cat "$dir/identity") ;; esac`,
-    `base="$HOME/.${def.name}-agentbase/$identity"`,
+    `base="${serviceBaseDir(def)}/$identity"`,
   ];
 }
 
 /** The files a service is made of. They are written as text into the sandbox, and their hash names the setup (`setupId`). */
 function parts(def: ServiceAdeDef, svc: ServiceAde) {
-  const dir = `$HOME/.local/share/${def.name}-agentbase`;
+  const dir = serviceDataDir(def);
   const preload = def.preload;
   const unit = [
     "[Unit]",
@@ -290,7 +295,7 @@ export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Versio
     p.launcher,
     "S",
     '  chmod 0700 "$dir/start"',
-    ...(supervisor === "process" ? [`  cat > "$dir/run" <<'R'`, `#!/bin/sh`, `while :; do sh "$HOME/.local/share/${def.name}-agentbase/start"; sleep 3; done`, "R"] : []),
+    ...(supervisor === "process" ? [`  cat > "$dir/run" <<'R'`, `#!/bin/sh`, `while :; do sh "${serviceDataDir(def)}/start"; sleep 3; done`, "R"] : []),
     ...(p.preload ? [`  cp "$new/${p.preload.file}" "$dir/${p.preload.file}.new"`, `  mv -f "$dir/${p.preload.file}.new" "$dir/${p.preload.file}"`] : []),
     "  )",
     `  echo "${STAGED_MARK} $new $relink $changed $running $first"`,
@@ -374,7 +379,7 @@ export function publicUrlScript(def: ServiceAdeDef, url: string): string {
 
 /** Prints the installed version, whether the service runs, and the setup id its server was started with. */
 export function versionScript(def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor): string {
-  const d = `$HOME/.local/share/${def.name}-agentbase`;
+  const d = serviceDataDir(def);
   return [
     `${svc.bin} --version 2>/dev/null || true`,
     `dir="${d}"`,
