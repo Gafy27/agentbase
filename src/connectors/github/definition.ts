@@ -13,6 +13,9 @@ export default defineConnector({
   messages: { missing: "the GitHub connection is missing or broken", unreachable: "github could not be reached" },
   env: {},
   connect: "secret",
+  fields: [
+    { name: "base_url", label: "GitHub Enterprise Server URL (default https://github.com)", secret: false },
+  ],
   options: GitHubOptions,
   defaults: {},
   unit: "key",

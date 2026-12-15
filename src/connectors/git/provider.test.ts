@@ -10,6 +10,7 @@ import { bitbucketGitProvider } from "./bitbucket.ts";
 import { githubGitProvider } from "./github.ts";
 import { gitlabGitProvider, gitlabApiBearerAuth } from "./gitlab.ts";
 import { gitProvider, gitProviderForHost, gitProviders, isGitProvider, proxyAuthFor } from "./registry.ts";
+import { bitbucketHooks } from "../bitbucket/hooks.ts";
 import { CACHE_DIR, GIT_HELPER, GIT_HELPER_SOURCE, assembleGitSandbox, sandboxEnv, sandboxFiles } from "./sandbox.ts";
 
 test("all forge providers are registered and look up by id", () => {
@@ -136,4 +137,34 @@ test("sandboxEnv and sandboxFiles alone match assemble for a single provider", (
   const binding = { provider: githubGitProvider, token: "t" };
   assert.deepEqual(sandboxEnv([binding]), assembleGitSandbox([binding]).env);
   assert.deepEqual(sandboxFiles([binding]).files.map((f) => f.path), assembleGitSandbox([binding]).files.map((f) => f.path));
+});
+
+test("GitHub Enterprise Server: a base URL moves git's host and points gh at it; github.com keeps the old account", () => {
+  const ghe = githubGitProvider.store!({ key: "tok", base_url: "https://ghe.example.test/" });
+  assert.deepEqual(ghe, { account: "ghe.example.test", plain: "tok", details: { provider: "github", base_url: "https://ghe.example.test" } });
+  assert.deepEqual(githubGitProvider.hosts(ghe.details), ["ghe.example.test"]);
+  assert.equal(gitProviderForHost("ghe.example.test", { github: ghe.details })?.id, "github");
+  const wrapper = githubGitProvider.cli!.wrapperSource(GIT_HELPER, githubGitProvider.hosts(ghe.details));
+  assert.match(wrapper, /GH_HOST=ghe\.example\.test/);
+  assert.match(wrapper, /export GH_HOST GH_ENTERPRISE_TOKEN/);
+  const dotcom = githubGitProvider.cli!.wrapperSource(GIT_HELPER, githubGitProvider.hosts());
+  assert.ok(!dotcom.includes("GH_HOST"), "github.com needs no GH_HOST");
+  assert.deepEqual(githubGitProvider.store!({ key: "tok", base_url: "" }).account, "", "a connection to github.com keeps the account it had");
+  assert.deepEqual(githubGitProvider.hosts({}), ["github.com"], "a connection stored before base URLs uses github.com");
+});
+
+test("Bitbucket Data Center: a base URL and username go into git's cache entry; Cloud keeps x-token-auth", () => {
+  const dc = bitbucketGitProvider.store!({ key: "tok", base_url: "https://bitbucket.corp.test", username: "gabriel" });
+  assert.equal(dc.account, "bitbucket.corp.test");
+  assert.deepEqual(bitbucketGitProvider.cacheEntry("tok", dc.details), { id: "bitbucket", hosts: ["bitbucket.corp.test"], username: "gabriel", token: "tok" });
+  assert.deepEqual(bitbucketGitProvider.cacheEntry("tok"), { id: "bitbucket", hosts: ["bitbucket.org"], username: "x-token-auth", token: "tok" });
+  assert.equal(bitbucketGitProvider.store!({ key: "tok" }).account, "");
+  assert.throws(() => githubGitProvider.store!({ key: "tok", username: "x" }), "GitHub takes no username");
+});
+
+test("the Bitbucket sandbox hook gives a Data Center connection its own REST API", () => {
+  const hooks = bitbucketHooks({ AGENTBASE_BITBUCKET_API: "https://api.bitbucket.org/2.0" });
+  const given = (details: unknown) => ({ address: "", placeholder: "", scope: {}, session: "s", key: "k", connection: { id: "c", account: "", sealed: null, details, access: "read" } }) as never;
+  assert.equal(hooks.sandbox!(given(null)).BITBUCKET_API_URL, "https://api.bitbucket.org/2.0");
+  assert.equal(hooks.sandbox!(given({ provider: "bitbucket", base_url: "https://bitbucket.corp.test" })).BITBUCKET_API_URL, "https://bitbucket.corp.test/rest/api/latest");
 });

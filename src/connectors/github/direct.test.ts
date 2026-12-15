@@ -18,7 +18,7 @@ import { assembleGitSandbox, CACHE_DIR, GIT_HELPER, GIT_HELPER_SOURCE, GIT_SYSTE
 
 const CACHE_FILE = CACHE_DIR + "/github.json";
 const GH_WRAPPER = githubGitProvider.cli!.binary;
-const GH_WRAPPER_SOURCE = githubGitProvider.cli!.wrapperSource(GIT_HELPER);
+const GH_WRAPPER_SOURCE = githubGitProvider.cli!.wrapperSource(GIT_HELPER, githubGitProvider.hosts());
 const GIT_SYSTEM_CONFIG_SOURCE = assembleGitSandbox([{ provider: githubGitProvider, token: "unused" }]).systemFiles.find((f) => f.path === GIT_SYSTEM_CONFIG)!.content;
 
 /** Two personal tokens the stand-in knows: one may read and write contents, the other only read. Anything else is refused. */

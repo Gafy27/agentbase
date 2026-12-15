@@ -4,9 +4,10 @@
 import { z } from "zod";
 import type { Auth } from "../../gateway/definition.ts";
 import { UserUrl } from "../../gateway/ssrf.ts";
-import type { GitHttpsCredential, GitProvider } from "./provider.ts";
+import { forgeBase, forgeHost, storeForge, type GitHttpsCredential, type GitProvider } from "./provider.ts";
 
-const DEFAULT_BASE = "https://gitlab.com";
+/** GitLab's public site. A connection with no base URL of its own uses it. */
+export const GITLAB_DEFAULT_BASE = "https://gitlab.com";
 
 /** Connection details for GitLab: provider id and the forge's base URL. */
 export const GitLabDetails = z.strictObject({
@@ -21,14 +22,9 @@ export const GitLabConnectFields = z.strictObject({
   base_url: UserUrl.optional(),
 });
 
-export function gitlabBaseUrl(details?: unknown): string {
-  const parsed = GitLabDetails.safeParse(details);
-  return parsed.success ? parsed.data.base_url.replace(/\/$/, "") : DEFAULT_BASE;
-}
+export const gitlabBaseUrl = (details?: unknown): string => forgeBase("gitlab", GITLAB_DEFAULT_BASE, details);
 
-export function gitlabHosts(details?: unknown): string[] {
-  return [new URL(gitlabBaseUrl(details)).host];
-}
+export const gitlabHosts = (details?: unknown): string[] => [forgeHost(gitlabBaseUrl(details))];
 
 export const gitlabGitProvider: GitProvider = {
   id: "gitlab",
@@ -40,15 +36,7 @@ export const gitlabGitProvider: GitProvider = {
   proxyAuth(kind: "git" | "api"): Auth {
     return kind === "git" ? { basic: "oauth2" } : { header: "PRIVATE-TOKEN" };
   },
-  store(input) {
-    const parsed = GitLabConnectFields.parse(input);
-    const base_url = (parsed.base_url ?? DEFAULT_BASE).replace(/\/$/, "");
-    return {
-      account: new URL(base_url).host,
-      plain: parsed.key,
-      details: { provider: "gitlab" as const, base_url },
-    };
-  },
+  store: (input) => storeForge("gitlab", GITLAB_DEFAULT_BASE, input),
   cacheEntry(token, details) {
     return { id: "gitlab", hosts: this.hosts(details), username: "oauth2", token };
   },

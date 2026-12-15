@@ -111,7 +111,7 @@ export function sandboxFiles(bindings: GitBinding[]): { files: SandboxFile[]; pa
     if (b.provider.cli) {
       files.push({
         path: `${HELPER_DIR}/${b.provider.cli.name}`,
-        content: b.provider.cli.wrapperSource(GIT_HELPER),
+        content: b.provider.cli.wrapperSource(GIT_HELPER, b.provider.hosts(b.details)),
         mode: "755",
       });
     }
@@ -131,7 +131,7 @@ export function systemFiles(bindings: GitBinding[]): SandboxFile[] {
     if (!b.provider.cli) continue;
     files.push({
       path: b.provider.cli.binary,
-      content: b.provider.cli.wrapperSource(GIT_HELPER),
+      content: b.provider.cli.wrapperSource(GIT_HELPER, b.provider.hosts(b.details)),
       mode: "755",
     });
   }
