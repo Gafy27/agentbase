@@ -13,7 +13,13 @@ import { gunzipSync } from "node:zlib";
 import { listen } from "../../gateway/test-http.ts";
 import githubDefinition from "./definition.ts";
 import { githubHooks } from "./hooks.ts";
-import { CACHE_FILE, GH_WRAPPER, GH_WRAPPER_SOURCE, GIT_HELPER, GIT_HELPER_SOURCE, GIT_SYSTEM_CONFIG, GIT_SYSTEM_CONFIG_SOURCE, HELPER_DIR } from "./sandbox-files.ts";
+import { githubGitProvider } from "../git/github.ts";
+import { assembleGitSandbox, CACHE_DIR, GIT_HELPER, GIT_HELPER_SOURCE, GIT_SYSTEM_CONFIG, HELPER_DIR } from "../git/sandbox.ts";
+
+const CACHE_FILE = CACHE_DIR + "/github.json";
+const GH_WRAPPER = githubGitProvider.cli!.binary;
+const GH_WRAPPER_SOURCE = githubGitProvider.cli!.wrapperSource(GIT_HELPER);
+const GIT_SYSTEM_CONFIG_SOURCE = assembleGitSandbox([{ provider: githubGitProvider, token: "unused" }]).systemFiles.find((f) => f.path === GIT_SYSTEM_CONFIG)!.content;
 
 /** Two personal tokens the stand-in knows: one may read and write contents, the other only read. Anything else is refused. */
 const WRITE_TOKEN = "github_pat_write_0123456789abcdefghij";
@@ -129,7 +135,7 @@ const run = (cmd: string, args: string[], env: Record<string, string>, input = "
 });
 const git = (args: string[], env: Record<string, string>) => run("git", args, env);
 
-/** The machine's helpers as the launch writes them, with the stand-in's host in place of github.com, and git's settings for that host. */
+/** The machine's helpers as the launch writes them, a cache entry that also names the stand-in's host, and git's settings for that host. */
 async function world(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "agb-home-"));
   writeFileSync(join(home, ".gitconfig"), "[credential]\n\thelper = store\n"); // a store helper the image might carry: it must not run
@@ -152,7 +158,7 @@ async function world(t: TestContext) {
   // The environment git gets in the sandbox: the hook's settings, with the helper pointed at the stand-in's host and this test's token file.
   const gitEnv = (cacheDirPath: string): Record<string, string> => ({
     ...(githubHooks().sandbox!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "" }) as Record<string, string>),
-    PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1", AGENTBASE_GIT_HOST: host, AGENTBASE_GIT_CACHE_DIR: cacheDirPath,
+    PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1", AGENTBASE_GIT_CACHE_DIR: cacheDirPath,
     GIT_CONFIG_COUNT: "3",
     GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "",
     GIT_CONFIG_KEY_1: `credential.http://${host}.helper`, GIT_CONFIG_VALUE_1: helper,
@@ -169,7 +175,9 @@ function placeToken(w: World, token: string, subdir = "default"): string {
   const file = files.find((f) => f.path === CACHE_FILE)!;
   const dir = join(w.cacheDir, subdir);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "github.json"), file.content, { mode: 0o600 });
+  // The stand-in answers on a loopback host, so the entry lists it beside github.com.
+  const entry = JSON.parse(file.content) as { hosts: string[] };
+  writeFileSync(join(dir, "github.json"), JSON.stringify({ ...entry, hosts: [...entry.hosts, w.host] }), { mode: 0o600 });
   return dir;
 }
 
@@ -239,7 +247,7 @@ test("a token GitHub does not know is refused on the wire, and git fails rather 
 test("the helper answers git for github.com with the token, and prints nothing for another host", async (t) => {
   const w = await world(t);
   const token = placeToken(w, WRITE_TOKEN);
-  const env = { ...w.gitEnv(token), AGENTBASE_GIT_HOST: "github.com" };
+  const env = w.gitEnv(token);
   const answered = await run(w.helper, ["get"], env, "protocol=https\nhost=github.com\npath=acme/web.git\n\n");
   assert.equal(answered.code, 0, answered.err);
   assert.equal(answered.out, `username=x-access-token\npassword=${WRITE_TOKEN}\n`);

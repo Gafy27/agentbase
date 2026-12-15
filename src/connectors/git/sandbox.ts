@@ -52,14 +52,7 @@ if (op === "store" || op === "erase") {
     return [line.slice(0, at), line.slice(at + 1)];
   }));
   if (!fields.host || !fields.path) process.exit(0);
-  // AGENTBASE_GIT_HOST remaps the first host of every entry (tests point the helper at a local stand-in).
-  const host = fields.host;
-  const remap = process.env.AGENTBASE_GIT_HOST;
-  const entry = readEntries().find((e) => {
-    const hosts = Array.isArray(e.hosts) ? e.hosts : [];
-    if (remap && hosts[0] && host === remap) return true;
-    return hosts.includes(host);
-  });
+  const entry = readEntries().find((e) => Array.isArray(e.hosts) && e.hosts.includes(fields.host));
   if (!entry) process.exit(0);
   if (!entry.token) fail(\`no \${entry.id} token is set for this session\`);
   process.stdout.write(\`username=\${entry.username}\\npassword=\${entry.token}\\n\`);
@@ -86,7 +79,7 @@ ${sections.join("\n")}`;
 export function sandboxEnv(bindings: GitBinding[]): Record<string, string> {
   const hosts = bindings.flatMap((b) => b.provider.hosts(b.details));
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: "0" };
-  // Reset image/provider helpers (boxd's github.com helper included), then ours. An empty helper clears the list so far.
+  // Clear any helper the image or the sandbox provider configured, then add ours. An empty helper value resets git's list so far.
   let n = 0;
   env[`GIT_CONFIG_KEY_${n}`] = "credential.helper";
   env[`GIT_CONFIG_VALUE_${n}`] = "";
@@ -123,7 +116,7 @@ export function sandboxFiles(bindings: GitBinding[]): { files: SandboxFile[]; pa
       });
     }
   }
-  // Helper dir first on PATH so `gh` is ours even when /etc could not be written (boxd without root).
+  // Helper dir first on PATH, so a CLI wrapper is ours even when the sandbox gives no root to write /etc or /usr/local/bin.
   return { files, path: [HELPER_DIR] };
 }
 
