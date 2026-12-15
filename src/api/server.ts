@@ -37,6 +37,7 @@ import { memoryBuildLock } from "../sandbox/provision.ts";
 import { DeviceHub, DeviceResult, hashToken, newDeviceToken } from "./device.ts";
 import { SERVICE_ADES, ServiceAdeName, serviceAdeNamed } from "../ades/registry.ts";
 import { installService, pairService } from "../ades/core.ts";
+import { placeAgentLogins } from "../ades/logins.ts";
 import { adapterOf, runningSandbox } from "../session/interactive.ts";
 
 // --- Request shapes ---
@@ -272,6 +273,8 @@ async function adeLink(c: Ctx, install: boolean): Promise<string> {
   if (desktop === null) throw new ConflictError(`${def.label} is not installed on this computer: install its desktop app first`);
   const adapter = adapterOf(c.db, c.session, c.user, machine);
   const id = await runningSandbox(c.db, c.session, adapter, c.user, machine);
+  // The agent logins go in before the service starts, so it finds them in the sandbox's home (src/ades/logins.ts).
+  await placeAgentLogins(c.db, c.session.secret, c.user, adapter, id);
   // The pairing label is the machine's name, so T3 shows each machine's environment under its own name (not one shared default).
   const svc = { ...def.settings(c.config), pairLabel: machine.name };
   const input = { ops: adapter, provider: machine.provider, supervisor: sandboxNamed(machine.provider).supervisor, id, def, svc, desktop };
