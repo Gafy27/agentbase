@@ -2,7 +2,7 @@
 // the owner's token, and desktop.json, this app's own settings). The token is read here and is never returned to the webview: only the
 // summary in ConnectionInfo is.
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::path::PathBuf;
 
 // Defaults for the values the server's config schema (src/config.ts) fills in when config.json leaves them out.
@@ -19,15 +19,6 @@ struct ServerFile {
     token: Option<String>,
     host: Option<String>,
     port: Option<u16>,
-}
-
-/// What the webview may know about the connection: where the API is and whether a token exists. The token itself is not in it.
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct ConnectionInfo {
-    pub url: String,
-    pub config_path: String,
-    pub token_found: bool,
 }
 
 fn data_dir() -> PathBuf {
@@ -55,15 +46,6 @@ pub fn server() -> Result<Server, String> {
     let file = read_server_file()?;
     let token = file.token.clone().filter(|t| !t.is_empty()).ok_or_else(|| format!("{} has no token: run agentbase init", data_dir().join(SERVER_FILE).display()))?;
     Ok(Server { url: address(&file), token })
-}
-
-#[tauri::command]
-pub fn connection_info() -> ConnectionInfo {
-    let config_path = data_dir().join(SERVER_FILE).display().to_string();
-    match read_server_file() {
-        Ok(file) => ConnectionInfo { url: address(&file), config_path, token_found: file.token.as_deref().is_some_and(|t| !t.is_empty()) },
-        Err(_) => ConnectionInfo { url: address(&ServerFile { token: None, host: None, port: None }), config_path, token_found: false },
-    }
 }
 
 /// This app's own settings: the text of desktop.json, or None when there is no file. The webview checks it with zod.

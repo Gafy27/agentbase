@@ -82,6 +82,8 @@ export const ProviderConnection = z.object({ provider: SandboxProviderName, name
 export const SandboxKey = z.object({ sealed: Sealed });
 
 export const SubscriptionSealed = z.object({ sealed: Sealed });
+/** A login as the API lists it: its provider and when it is expected to last. The sealed value is never listed. */
+export const SubscriptionView = z.object({ provider: z.string(), expires_at: Timestamp });
 
 export const ConnectionRow = z.object({
   id: Id,

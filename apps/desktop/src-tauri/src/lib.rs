@@ -9,7 +9,6 @@ use tauri::WindowEvent;
 
 pub fn run() {
     tauri::Builder::default()
-        .manage(api::Streams::default())
         .manage(pty::Terminals::default())
         .setup(|app| {
             tray::install(app.handle())?;
@@ -23,11 +22,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            config::connection_info,
             config::read_desktop_settings,
             api::api_call,
-            api::api_stream_start,
-            api::api_stream_stop,
             tray::tray_status,
             pty::pty_open,
             pty::pty_write,

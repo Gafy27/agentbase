@@ -1,39 +1,44 @@
-// The look the app shares: dark panels, a small muted title above each group of rows, hairline-separated rows with the label on the
-// left and its value or button on the right, and outlined buttons. Every view is built from these.
+// The few pieces every view uses: a status word with its dot, a button, a notice, and a provider or agent logo.
 
 import type { ButtonHTMLAttributes, ReactNode } from "react";
+import claudeCode from "../assets/logos/claude-code.svg";
+import codex from "../assets/logos/codex.svg";
+import github from "../assets/logos/github.svg";
+import bitbucket from "../assets/logos/bitbucket.svg";
+import grok from "../assets/logos/grok.svg";
+import e2b from "../assets/logos/e2b.png";
+import daytona from "../assets/logos/daytona.png";
+import freestyle from "../assets/logos/freestyle.png";
+import instabox from "../assets/logos/instabox.svg";
 
-export function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="section">
-      <h2 className="section-title">{title}</h2>
-      <div className="card">{children}</div>
-    </section>
-  );
-}
+/** The logo of each agent, repository connector and sandbox provider, by the name the API uses. A name without a logo shows none. */
+const LOGOS: Record<string, string> = {
+  "claude-code": claudeCode,
+  codex,
+  grok,
+  github,
+  bitbucket,
+  e2b,
+  daytona,
+  freestyle,
+  instabox,
+};
 
-export function Row({ label, hint, children }: { label: ReactNode; hint?: ReactNode; children?: ReactNode }) {
-  return (
-    <div className="row">
-      <div className="row-label">
-        <span>{label}</span>
-        {hint && <span className="row-hint">{hint}</span>}
-      </div>
-      {children !== undefined && <div className="row-value">{children}</div>}
-    </div>
-  );
+export function Logo({ name, size = 18 }: { name: string; size?: number }) {
+  const src = LOGOS[name];
+  return src ? <img src={src} alt="" width={size} height={size} className="logo" /> : null;
 }
 
 export type Tone = "ready" | "suspended" | "ok" | "idle" | "bad";
 
 const TONE_TEXT: Record<Tone, string> = { ready: "Ready", suspended: "Paused", ok: "Signed in", idle: "Not connected", bad: "Broken" };
 
-/** A status word with its dot. The word defaults to the tone's; a view can give its own. */
-export function Status({ tone, children }: { tone: Tone; children?: ReactNode }) {
+/** A status word with its dot. */
+export function Status({ tone }: { tone: Tone }) {
   return (
     <span className={`status status-${tone}`}>
       <span className="dot" aria-hidden="true" />
-      {children ?? TONE_TEXT[tone]}
+      {TONE_TEXT[tone]}
     </span>
   );
 }
@@ -44,17 +49,4 @@ export function Button({ variant = "outline", ...props }: ButtonHTMLAttributes<H
 
 export function Notice({ tone = "info", children }: { tone?: "info" | "error"; children: ReactNode }) {
   return <div className={`notice notice-${tone}`} role={tone === "error" ? "alert" : "status"}>{children}</div>;
-}
-
-export function Empty({ children }: { children: ReactNode }) {
-  return <p className="empty">{children}</p>;
-}
-
-export function PageTitle({ title, action }: { title: string; action?: ReactNode }) {
-  return (
-    <header className="page-title">
-      <h1>{title}</h1>
-      {action}
-    </header>
-  );
 }

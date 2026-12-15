@@ -8,7 +8,7 @@ import { z } from "zod";
 import { DEFAULT_TIMEOUT_MINUTES, Slug, type SandboxRecord } from "../sandbox/record.ts";
 import {
   AgentSessionRow, Caller, ConnectionAccess, ConnectorName, EventRow, MachineRow, ProviderConnection, SandboxKey, SubscriptionSealed, ToolConnection,
-  ToolConnectionView, TurnRow, UserRow,
+  SubscriptionView, ToolConnectionView, TurnRow, UserRow,
 } from "./entities.ts";
 import { type NewEvent, EventKind, StoredEvent, TurnState } from "../agent/events.ts";
 import { PermissionMode } from "../agent/approvals.ts";
@@ -398,6 +398,10 @@ export function subscriptionSealed(db: Db, user: string, provider: string, now: 
     [user, provider, now.toISOString()]);
   return row ? Buffer.from(row.sealed) : null;
 }
+
+/** The logins still in date, without their values, for the agents screen. */
+export const listSubscriptions = (db: Db, user: string, now: Date = new Date()) =>
+  many(db, SubscriptionView, "SELECT provider, expires_at FROM subscriptions WHERE user_id = ? AND expires_at > ? ORDER BY provider", [user, now.toISOString()]);
 
 /**
  * Writes back a login the sandbox refreshed, only while the stored value is still `expected` (the sealed login the refresh started from).

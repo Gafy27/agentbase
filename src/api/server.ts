@@ -23,7 +23,7 @@ import { registry } from "../gateway/registry.ts";
 import { ConnectorName } from "../storage/entities.ts";
 import {
   ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, getMachine, init, listAgentSessions,
-  listConnections, listMachines, listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, sessionById, turnById, type Db,
+  listConnections, listMachines, listSubscriptions, listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, sessionById, turnById, type Db,
 } from "../storage/store.ts";
 import { machineView } from "../storage/entities.ts";
 import { endAgentSession, startAgentSession, type SessionDeps } from "../session/interactive.ts";
@@ -124,6 +124,8 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     removeConnection(c.db, c.user, c.id, ProviderQuery.parse({ name: c.url.searchParams.get("name") ?? undefined }).name);
     return [204, undefined];
   },
+
+  "GET /subscriptions": async (c) => [200, listSubscriptions(c.db, c.user)],
 
   // The login file of an agent, which the person copies into their sandboxes (src/agents/login.ts). The token is never sent back.
   "POST /subscriptions": async (c) => {
