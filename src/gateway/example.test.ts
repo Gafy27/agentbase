@@ -27,8 +27,8 @@ const example = defineConnector({
   refusal: { body: { error: "{message}" }, types: {} },
   messages: { missing: "the example connection is missing or broken", unreachable: "example could not be reached" },
   env: {
-    EXAMPLE_URL: { schema: z.url().optional(), roles: ["proxy"] },
-    EXAMPLE_UPSTREAM: { schema: z.url(), roles: ["proxy"] },
+    EXAMPLE_URL: { schema: z.url().optional() },
+    EXAMPLE_UPSTREAM: { schema: z.url() },
   },
   connect: "secret",
   hooks: () => ({}),
@@ -82,8 +82,8 @@ const shared = defineConnector({
   refusal: { body: { error: "{message}" }, types: {} },
   messages: { missing: "the shared connection is missing or broken", unreachable: "shared could not be reached" },
   env: {
-    SHARED_URL: { schema: z.url().optional(), roles: ["proxy"] },
-    SHARED_UPSTREAM: { schema: z.url(), roles: ["proxy"] },
+    SHARED_URL: { schema: z.url().optional() },
+    SHARED_UPSTREAM: { schema: z.url() },
   },
   connect: "secret",
   hooks: () => ({}),

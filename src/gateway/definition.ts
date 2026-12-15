@@ -5,9 +5,6 @@ import { z } from "zod";
 import type { Caller } from "../storage/entities.ts";
 import { UserUrl } from "./ssrf.ts";
 
-export const Role = z.enum(["api", "worker", "proxy"]);
-export type Role = z.infer<typeof Role>;
-
 export type Verdict = "ok" | "more" | "refuse";
 export type Auth = "bearer" | { basic: string } | { header: string };
 export type Env = Record<string, unknown>;
@@ -41,11 +38,9 @@ export const Route = z.object({
 });
 export type Route = z.infer<typeof Route>;
 
-/** An env key a connector reads. `needed` keys must be set when the connector's host is set; `roles` are the processes that may read it. */
-export const EnvEntry = z.object({
+/** An env key a connector reads (config.json's `connectors` block holds its value). Its hooks see only the keys they declare (envOf). */
+export const EnvEntry = z.strictObject({
   schema: z.instanceof(z.ZodType),
-  roles: z.array(Role).min(1),
-  needed: z.boolean().optional(),
 });
 export type EnvEntry = z.infer<typeof EnvEntry>;
 

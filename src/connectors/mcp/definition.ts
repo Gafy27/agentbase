@@ -27,7 +27,7 @@ export default defineConnector({
   },
   stripResponse: ["www-authenticate", "proxy-authenticate", "set-cookie"],
   env: {
-    AGENTBASE_MCP_URL: { schema: z.url().optional(), roles: ["api", "worker", "proxy"] },
+    AGENTBASE_MCP_URL: { schema: z.url().optional() },
   },
   connect: "upstream",
   input: McpInput,

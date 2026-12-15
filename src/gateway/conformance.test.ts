@@ -67,7 +67,7 @@ test("a host-and-connection definition names :connection in every route, and a s
     routes: [{ methods: ["POST" as const], path: "/shared/x", upstream: "api", operation: "call", auth: "bearer" as const }],
     credential: "sealed" as const, refusal: { body: { error: "{message}" }, types: {} },
     messages: { missing: "m", unreachable: "u" }, connect: "secret" as const, hooks: () => ({}),
-    env: { SHARED_URL: { schema: z.string().optional(), roles: ["proxy" as const] }, SHARED_UPSTREAM: { schema: z.string(), roles: ["proxy" as const] } },
+    env: { SHARED_URL: { schema: z.string().optional() }, SHARED_UPSTREAM: { schema: z.string() } },
   };
   const missing = defineConnector(base);
   assert.throws(() => checkDefinition(missing), /names no :connection/);

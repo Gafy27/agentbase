@@ -19,8 +19,8 @@ export default defineConnector({
   refusal: { body: { success: false, error: "{message}" }, types: {} },
   messages: { missing: "the Firecrawl connection is missing or broken", unreachable: "firecrawl could not be reached" },
   env: {
-    AGENTBASE_FIRECRAWL_URL: { schema: z.url().optional(), roles: ["api", "worker", "proxy"] },
-    AGENTBASE_FIRECRAWL_UPSTREAM: { schema: z.url(), roles: ["proxy"] },
+    AGENTBASE_FIRECRAWL_URL: { schema: z.url().optional() },
+    AGENTBASE_FIRECRAWL_UPSTREAM: { schema: z.url() },
   },
   connect: "secret",
   options: FirecrawlOptions,
