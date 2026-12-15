@@ -105,11 +105,11 @@ test("pair stores a provider key, and status shows names and times but never a s
 test("logout removes only the model credential and returns the message", async () => {
   const done = isolate();
   try {
-    await pair("daytona", asks(false, "daytona-key"));
+    await pair("e2b", asks(false, "e2b-key"));
     await login(asks(true, "sk-ant-api03-value"));
     assert.equal(logout(), LOGOUT_MESSAGE);
     assert.equal(modelCredential("anthropic"), undefined);
-    assert.equal(providerKey("daytona"), "daytona-key");
+    assert.equal(providerKey("e2b"), "e2b-key");
   } finally {
     done();
   }

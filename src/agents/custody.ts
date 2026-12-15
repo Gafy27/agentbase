@@ -7,12 +7,12 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { ModelProvider } from "../credentials/credentials.ts";
 import { AGENTS } from "./registry.ts";
+import { PairableName } from "../sandbox/index.ts";
 import { CredentialKind } from "./agent.ts";
 import type { Credential } from "./proxy.ts";
 
-/** D1: the providers a sandbox can be paired with. */
-export const PAIRABLE_PROVIDERS = ["e2b", "daytona", "instabox"] as const;
-export type PairableProvider = (typeof PAIRABLE_PROVIDERS)[number];
+/** D1: the providers a sandbox can be paired with: the registry's pairable ones (src/sandbox/index.ts). */
+export type PairableProvider = z.infer<typeof PairableName>;
 
 const AddedAt = z.iso.datetime();
 const ModelItem = z.object({
@@ -24,7 +24,7 @@ const ModelItem = z.object({
 });
 const ProviderItem = z.object({
   type: z.literal("provider"),
-  name: z.enum(PAIRABLE_PROVIDERS),
+  name: PairableName,
   secret: z.string().min(1),
   added_at: AddedAt,
 });
@@ -32,7 +32,7 @@ const ProviderItem = z.object({
 const MachineItem = z.object({
   type: z.literal("machine"),
   name: z.string().regex(/^[a-z0-9-]+$/),
-  provider: z.enum(PAIRABLE_PROVIDERS),
+  provider: PairableName,
   sandbox_id: z.string().min(1),
   /** The relay version last uploaded to this sandbox. Absent until the first upload; a run uploads again when it differs. */
   relay_version: z.string().optional(),

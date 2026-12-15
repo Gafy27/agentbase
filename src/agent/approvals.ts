@@ -8,33 +8,9 @@ import { z } from "zod";
 import { placeFile } from "../agents/files.ts";
 import { quote } from "../sandbox/shell.ts";
 
-/** What a session may do: `ask` reads; `edits` also edits files; `all` runs everything (Claude Code's bypass mode, sandboxes only). */
+/** What a session may do: `ask` reads; `edits` also edits files; `all` runs everything (the agent's bypass mode, sandboxes only). */
 export const PermissionMode = z.enum(["ask", "edits", "all"]);
 export type PermissionMode = z.infer<typeof PermissionMode>;
-
-/** The `--permission-mode` values Claude Code takes. */
-export const ClaudeMode = z.enum(["default", "acceptEdits", "bypassPermissions"]);
-export type ClaudeMode = z.infer<typeof ClaudeMode>;
-
-const { ask, edits, all } = PermissionMode.enum;
-export const CLAUDE_MODE: Record<PermissionMode, ClaudeMode> = {
-  [ask]: ClaudeMode.enum.default,
-  [edits]: ClaudeMode.enum.acceptEdits,
-  [all]: ClaudeMode.enum.bypassPermissions,
-};
-
-export const ReadTool = z.enum(["Read", "Grep", "Glob", "LS"]);
-export const EditTool = z.enum(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
-
-/** The tools a policy runs without a round trip. `null` for `all`: bypass mode asks nothing, so no hook is installed. */
-export const ALLOWED_WITHOUT_ASKING: Record<PermissionMode, readonly string[] | null> = {
-  [ask]: ReadTool.options,
-  [edits]: [...ReadTool.options, ...EditTool.options],
-  [all]: null,
-};
-export const allowedWithoutAsking = (policy: PermissionMode): readonly string[] | null => ALLOWED_WITHOUT_ASKING[policy];
-/** Whether a policy sends any call to the client. `all` does not, so its turns have no hook and no mailbox. */
-export const asksClient = (policy: PermissionMode): boolean => allowedWithoutAsking(policy) !== null;
 
 export const Decision = z.enum(["allow", "deny"]);
 export type Decision = z.infer<typeof Decision>;
@@ -44,6 +20,15 @@ export const RequestId = z.string().regex(/^[0-9a-f]{16}$/, "a request id is 16 
 
 /** One line of a turn's mailbox, as the hook writes it. */
 export const MailboxLine = z.object({ id: RequestId, tool: z.string().min(1), input: z.unknown() });
+
+/** A line of JSON, or undefined when it is not JSON. Used for the mailbox, which the hook writes line by line. */
+export function parseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
 
 /** The body of an answer, as the adapter sends it. */
 export const ApprovalBody = z.strictObject({ request: RequestId, decision: Decision });
@@ -61,11 +46,11 @@ export const placeApprovals = (turn: string): string =>
   [`mkdir -p ${APPROVALS_DIR}`, `: >> ${quote(mailboxOf(turn))}`, placeFile(APPROVALS_DIR, "approval-hook.sh", HOOK_SOURCE)].join(" && ");
 
 /**
- * The PreToolUse command of one turn. If the hook itself fails, the call is blocked (exit 2): a hook that cannot answer must not let a
- * call through. Claude Code reads the decision from the hook's stdout.
+ * The approval hook command of one turn. `allowed` is the tools the agent's policy runs without a round trip (its headless run, in
+ * src/agents/agent.ts). If the hook itself fails, the call is blocked (exit 2): a hook that cannot answer must not let a call through.
  */
-export const hookCommand = (policy: PermissionMode, turn: string, timeoutSeconds: number): string =>
-  `sh ${HOOK} ${APPROVALS_DIR} ${turn} ${quote((allowedWithoutAsking(policy) ?? []).join(" "))} ${timeoutSeconds} || exit 2`;
+export const hookCommand = (allowed: readonly string[], turn: string, timeoutSeconds: number): string =>
+  `sh ${HOOK} ${APPROVALS_DIR} ${turn} ${quote(allowed.join(" "))} ${timeoutSeconds} || exit 2`;
 
 /** The command that writes one answer. The file is written under a temporary name and renamed, so the hook never reads half of it. */
 export const answerCommand = (request: string, decision: Decision): string =>

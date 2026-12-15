@@ -242,6 +242,9 @@ export const turnById = (db: Db, user: string, id: string) => one(db, TurnRow, `
 export const runningTurnOf = (db: Db, user: string, session: string): TurnRow | null =>
   many(db, TurnRow, `SELECT ${TURN_COLUMNS} FROM turns WHERE user_id = ? AND session = ? AND state = ?`, [user, session, TurnState.enum.running])[0] ?? null;
 
+/** Every running turn, of every user: the turns a restart left without a pump (src/agent/turns.ts resume). */
+export const runningTurns = (db: Db): TurnRow[] => many(db, TurnRow, `SELECT ${TURN_COLUMNS} FROM turns WHERE state = ?`, [TurnState.enum.running]);
+
 /** Whether another turn of the session has started its process: the conversation exists, so the next turn resumes it. */
 export const hasStartedTurn = (db: Db, user: string, session: string, except: string): boolean =>
   many(db, z.object({ id: z.string() }), "SELECT id FROM turns WHERE user_id = ? AND session = ? AND id <> ? AND pid IS NOT NULL LIMIT 1", [user, session, except]).length > 0;
@@ -292,9 +295,10 @@ export const approvalRequested = (db: Db, user: string, turn: string, request: s
   many(db, z.object({ id: z.number() }), "SELECT id FROM events WHERE user_id = ? AND turn = ? AND kind = ? AND json_extract(payload, '$.request') = ? LIMIT 1",
     [user, turn, EventKind.enum.approval_request, request]).length > 0;
 
-/** The events of a session after `after`, oldest first. The stream sends them in this order and resumes from the last id. */
-export const eventsAfter = (db: Db, user: string, session: string, after: number): StoredEvent[] =>
-  many(db, EventRow, "SELECT id, payload FROM events WHERE user_id = ? AND session = ? AND id > ? ORDER BY id", [user, session, after])
+/** The events of a session after `after`, oldest first, or of one of its turns. The stream sends them in this order and resumes from the last id. */
+export const eventsAfter = (db: Db, user: string, session: string, after: number, turn?: string): StoredEvent[] =>
+  many(db, EventRow, `SELECT id, payload FROM events WHERE user_id = ? AND session = ? AND id > ?${turn === undefined ? "" : " AND turn = ?"} ORDER BY id`,
+    turn === undefined ? [user, session, after] : [user, session, after, turn])
     .map((row) => StoredEvent.parse({ id: row.id, ...(row.payload as object) }));
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");

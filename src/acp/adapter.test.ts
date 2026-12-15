@@ -55,13 +55,17 @@ interface FakeState {
   answers: string[];
   /** The models the adapter chose with session/set_model, in order. */
   chosen: string[];
+  /** The `after` of each events stream the adapter opened, in order. */
+  streams: number[];
 }
 
 /** The id of the tool call the fake's "approve" and "timeout" prompts hold (P21.4). */
 const REQUEST = "0123456789abcdef";
+/** Short reconnect waits, so the tests run fast; the defaults are in config.ts (timeouts.streamReconnect*). */
+const RECONNECT = { firstMs: 1, maxMs: 4, growth: 2, attempts: 3 };
 
 async function fakeServer(): Promise<{ state: FakeState; url: string; close: () => Promise<void> }> {
-  const state: FakeState = { requests: 0, created: [], turns: [], cancels: [], answers: [], chosen: [] };
+  const state: FakeState = { requests: 0, created: [], turns: [], cancels: [], answers: [], chosen: [], streams: [] };
   /** The models the session's agent runs, as the server lists them (src/agents/claude-code/index.ts). */
   const models = [
   { id: "claude-opus-5-5", name: "Claude Opus 5.5" },
@@ -69,8 +73,11 @@ async function fakeServer(): Promise<{ state: FakeState; url: string; close: () 
   { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
 ];
   const events: { id: number; kind: string; [key: string]: unknown }[] = [];
-  const emit = (event: { kind: string; [key: string]: unknown }) => events.push({ id: events.length + 1, ...event });
+  /** Each event names the turn it belongs to, as the server's rows do; a stream that names a turn gets only that turn's. */
+  const emit = (event: { kind: string; [key: string]: unknown }) => events.push({ id: events.length + 1, turn: `t${state.turns.length}`, ...event });
   let held: Promise<void> | undefined;
+  /** How many more events streams the fake drops before it ends one, as a server that restarts mid-stream does. */
+  let cuts = 0;
   let release = () => {};
 
   const send = (res: ServerResponse, status: number, body: unknown) => {
@@ -89,6 +96,9 @@ async function fakeServer(): Promise<{ state: FakeState; url: string; close: () 
       state.created.push(body);
       return send(res, 200, { id: "s1", model: models[0]!.id, models });
     }
+    if (req.method === "GET" && path === "/agent-sessions/s1") {
+      return send(res, 200, { id: "s1", model: models[0]!.id, models });
+    }
     if (req.method === "POST" && path === "/agent-sessions/s1/model") {
       const { model } = body as { model: string };
       // The server refuses an id its agent does not run, as an unprocessable input (src/api/server.ts).
@@ -98,6 +108,11 @@ async function fakeServer(): Promise<{ state: FakeState; url: string; close: () 
     }
     if (req.method === "POST" && path === "/agent-sessions/s1/turns") {
       const text = (body as { text: string }).text;
+      // A turn the stream lost for good ends cancelled before the next starts (a cancel from outside the client), and the server is back.
+      if (cuts === Infinity) {
+        emit({ kind: "turn_end", reason: "cancelled" });
+        cuts = 0;
+      }
       state.turns.push(text);
       if (text === "slow") {
         emit({ kind: "text", text: "working" });
@@ -109,6 +124,14 @@ async function fakeServer(): Promise<{ state: FakeState; url: string; close: () 
       } else if (text === "gone") {
         // The server stored an error whose code names a cause: the client gets that cause's one text (P21.5).
         emit({ kind: "error", code: "sandbox_gone", message: "the sandbox of laptop is gone; start a new session" });
+      } else if (text === "restart") {
+        // The server restarts mid-turn: the first stream is dropped after its first event, and the turn ends on the next one.
+        emit({ kind: "text", text: "before" });
+        cuts = 1;
+      } else if (text === "down") {
+        // The server goes away for good: every stream is dropped.
+        emit({ kind: "text", text: "before" });
+        cuts = Infinity;
       } else if (text === "timeout") {
         // The hook gave up on its deadline: the turn goes on, with no answer from the client.
         emit({ kind: "approval_request", request: REQUEST, tool: "Bash", tool_kind: "execute", input: { command: "ls" } });
@@ -117,7 +140,7 @@ async function fakeServer(): Promise<{ state: FakeState; url: string; close: () 
         emit({ kind: "text", text: "hello" });
         emit({ kind: "turn_end", reason: "end_turn" });
       }
-      return send(res, 200, { turn: state.turns.length, state: "running" });
+      return send(res, 200, { turn: `t${state.turns.length}`, state: "running" });
     }
     if (req.method === "POST" && path === "/agent-sessions/s1/cancel") {
       state.cancels.push("s1");
@@ -137,15 +160,28 @@ async function fakeServer(): Promise<{ state: FakeState; url: string; close: () 
     if (req.method === "GET" && path === "/agent-sessions/s1/events") {
       res.writeHead(200, { "content-type": "text/event-stream" });
       let sent = Number(url.searchParams.get("after"));
+      const turn = url.searchParams.get("turn");
+      state.streams.push(sent);
       const flush = () => {
         for (const event of events) {
-          if (event.id > sent) {
+          if (event.id > sent && (turn === null || event.turn === turn)) {
             res.write(`data: ${JSON.stringify(event)}\n\n`);
             sent = event.id;
           }
         }
       };
       flush();
+      if (cuts > 0) {
+        cuts -= 1;
+        // Stored while no stream reads it: a reconnect after the last event read gets it, with no gap and no repeat.
+        if (cuts === 0) {
+          emit({ kind: "text", text: "after" });
+          emit({ kind: "turn_end", reason: "end_turn" });
+        }
+        // The events written so far reach the adapter before the connection drops: an SSE comment frame, which carries no event, is flushed first.
+        await new Promise<void>((done) => res.write(": restart\n\n", () => done()));
+        return res.socket?.destroy();
+      }
       if (held) await held;
       flush();
       return res.end();
@@ -173,6 +209,7 @@ function agent(url: string, token = TOKEN, fallbackCwd?: string) {
   const rpc = createRpc({ input, output, log: () => {} });
   const adapter = createAdapter({
     server: httpAgentServer({ url, token, machine: "laptop" }),
+    reconnect: RECONNECT,
     machine: "laptop",
     policy: "ask",
     fallbackCwd,
@@ -351,7 +388,7 @@ test("initialize answers the newest version it implements, and makes no call to 
 
   assert.equal(reply.result.protocolVersion, 1);
   assert.equal(reply.result.agentInfo.title, "agentbase · laptop");
-  assert.equal(reply.result.agentCapabilities.loadSession, false);
+  assert.equal(reply.result.agentCapabilities.loadSession, true);
   assert.deepEqual(reply.result.authMethods, []);
   assert.equal(fake.state.requests, 0);
 });
@@ -381,9 +418,79 @@ test("session/new starts a session from the pushed commit, and says what it did 
           { modelId: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
         ],
       },
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "claude-opus-5-5",
+          options: [
+            { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+            { value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+            { value: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
+          ],
+        },
+      ],
     },
   });
   assert.deepEqual(fake.state.created, [{ machine: "laptop", policy: "ask", repo: ORIGIN, subdir: "" }]);
+});
+
+test("session/load reattaches to a session the server holds: its stored text is replayed before the answer, and a prompt goes on from it", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const first = agent(fake.url);
+  t.after(() => first.end());
+  first.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  const { sessionId } = (await first.next()).result;
+  first.send({ id: 2, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: "hi" }] } });
+  assert.equal((await first.next()).params.update.content.text, "hello");
+  assert.deepEqual(await first.next(), { jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn" } });
+
+  // A new adapter process, as after a restart: it knows nothing of the session until the client loads it.
+  const second = agent(fake.url);
+  t.after(() => second.end());
+  second.send({ id: 3, method: "session/load", params: { sessionId, cwd: repo, mcpServers: [] } });
+  assert.equal((await second.next()).params.update.content.text, "hello", "the stored text is replayed");
+  const loaded = await second.next();
+  assert.equal(loaded.id, 3);
+  assert.equal(loaded.result.sessionId, sessionId);
+  assert.equal(loaded.result.models.currentModelId, "claude-opus-5-5");
+  assert.equal(loaded.result.models.availableModels.length, 3);
+  assert.equal(loaded.result.configOptions[0].id, "model");
+
+  second.send({ id: 4, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: "again" }] } });
+  assert.equal((await second.next()).params.update.content.text, "hello");
+  assert.deepEqual(await second.next(), { jsonrpc: "2.0", id: 4, result: { stopReason: "end_turn" } });
+  assert.deepEqual(fake.state.turns, ["hi", "again"]);
+});
+
+test("session/set_config_option chooses the model the way session/set_model does, answers with the option, and refuses an unknown option", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+  client.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  const { sessionId } = (await client.next()).result;
+
+  client.send({ id: 2, method: "session/set_config_option", params: { sessionId, configId: "model", value: "claude-sonnet-5-5" } });
+  const answer = await client.next();
+  assert.deepEqual(answer.result.configOptions[0].currentValue, "claude-sonnet-5-5");
+  assert.deepEqual(answer.result.configOptions[0].options.map((o: { value: string }) => o.value), [
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+  ]);
+  assert.deepEqual(fake.state.chosen, ["claude-sonnet-5-5"]);
+
+  client.send({ id: 3, method: "session/set_config_option", params: { sessionId, configId: "effort", value: "high" } });
+  assert.equal((await client.next()).error.code, Protocol.rpc.invalidParams);
+  assert.deepEqual(fake.state.chosen, ["claude-sonnet-5-5"], "an unknown option chooses nothing");
 });
 
 test("session/set_model chooses a model the agent runs, and the server refuses one it does not", async (t) => {
@@ -575,7 +682,7 @@ test("a folder outside any repository starts a session with an empty workspace, 
 });
 test("no adapter error carries -32000, the ACP authentication-required code, for any cause", () => {
   for (const cause of Cause.options) {
-    assert.notEqual(failure(cause).code, -32000, `${cause} must not be sent as -32000`);
+    assert.notEqual(failure(cause, "laptop", "claude").code, -32000, `${cause} must not be sent as -32000`);
   }
 });
 
@@ -612,4 +719,55 @@ test("an error the server stored under a cause's code is that cause's one text, 
     code: Protocol.rpc.internal,
     message: 'The sandbox for "laptop" was removed. Start a new thread.',
   });
+});
+
+test("a stream cut by a server restart is reconnected after the last event read: the turn ends, with no gap and no repeat", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+  client.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  const { sessionId } = (await client.next()).result;
+  client.send({ id: 2, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: "restart" }] } });
+  assert.equal((await client.next()).params.update.content.text, "before");
+  assert.equal((await client.next()).params.update.content.text, "after");
+  assert.deepEqual(await client.next(), { jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn" } });
+  assert.deepEqual(fake.state.streams, [0, 1], "the reconnect starts after the one event read");
+  assert.deepEqual(fake.state.turns, ["restart"], "the turn is not sent again");
+});
+
+test("a server that stays away past the reconnect attempts is the server_down text, not the stream's own error", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+  client.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  const { sessionId } = (await client.next()).result;
+  client.send({ id: 2, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: "down" }] } });
+  assert.equal((await client.next()).params.update.content.text, "before");
+  assert.deepEqual((await client.next()).error, { code: Protocol.rpc.internal, message: failure(Cause.enum.server_down, "laptop").message });
+  assert.equal(fake.state.streams.length, RECONNECT.attempts + 1);
+});
+
+test("a prompt follows only its own turn: the end of an earlier turn whose stream was lost does not end it", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+  client.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  const { sessionId } = (await client.next()).result;
+  client.send({ id: 2, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: "down" }] } });
+  assert.equal((await client.next()).params.update.content.text, "before");
+  assert.equal((await client.next()).error.message, failure(Cause.enum.server_down, "laptop").message);
+
+  // The lost turn ends cancelled after the client last read; the next prompt gets its own text and end, not that one.
+  client.send({ id: 3, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: "hi" }] } });
+  assert.equal((await client.next()).params.update.content.text, "hello");
+  assert.deepEqual(await client.next(), { jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } });
 });

@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claudeCode } from "./claude-code/index.ts";
 import { codex } from "./codex/index.ts";
+import { grok } from "./grok/index.ts";
 import { AGENT_LIST, agentForLogin, agentNamed } from "./registry.ts";
 import { HarnessSpec } from "./agent.ts";
 
@@ -86,11 +87,12 @@ test("codex interactive: its own config dir as CODEX_HOME, the instructions besi
 });
 
 test("the registry holds each agent once, by name, and maps its login provider to it", () => {
-  assert.deepEqual(AGENT_LIST.map((a) => a.name), ["claude-code", "codex"]);
+  assert.deepEqual(AGENT_LIST.map((a) => a.name), ["claude-code", "codex", "grok"]);
   assert.equal(agentNamed("codex"), codex);
   assert.throws(() => agentNamed("nope"), /no agent named nope/);
   assert.equal(agentForLogin("anthropic"), claudeCode);
   assert.equal(agentForLogin("openai"), codex);
+  assert.equal(agentForLogin("xai"), grok);
 });
 
 test("codex login: an API key or a sign-in's tokens, and the token a refresh keeps", () => {
@@ -102,3 +104,29 @@ test("codex login: an API key or a sign-in's tokens, and the token a refresh kee
   assert.equal(codex.login.kindOf("sk-proj-abc"), "api-key");
   assert.equal(codex.login.kindOf("sk-ant-api03-abc"), null, "an Anthropic key is not an OpenAI one");
 });
+
+test("grok: its home is the session's config dir (GROK_HOME), resume continues it, and a headless run or MCP servers are refused", () => {
+  const dir = '"$HOME/.agentbase/sessions/0b6f2c1e-2d4a-4c55-9a0e-6f1f2a3b4c5d/grok"';
+  const command = grok.command({ ...spec, run: { agent: "grok", model: { id: "grok-4.7" } }, mcp_servers: [], permissions: { allow: [], deny: [] } }, { mode: "interactive", harnessSession: { id: "s-4", resume: true }, configDir: dir });
+  assert.ok(command.endsWith(`GROK_HOME=${dir} grok --continue -m 'grok-4.7' --always-approve`), command);
+  assert.throws(() => grok.command(spec, { mode: "interactive", harnessSession: { id: "s-5", resume: false }, configDir: dir }), /no MCP servers/);
+  assert.throws(() => grok.command(asCodex, { mode: "turn", prompt: "go", resumeId: null }), /no turn launch yet/);
+  assert.equal(grok.headless, null);
+  assert.notEqual(claudeCode.headless, null);
+});
+
+test("grok login: the sign-in grok login writes, and no API key; the token a refresh changes is the access token", () => {
+  const signIn = (key: string) => JSON.stringify({ "cursor::session": { key, refresh_token: "r-1", auth_mode: "oidc", expires_at: "2027-01-01T00:00:00Z" } });
+  assert.equal(grok.login.tokenOf(signIn("a-1")), "a-1");
+  assert.notEqual(grok.login.tokenOf(signIn("a-2")), grok.login.tokenOf(signIn("a-1")), "a refreshed sign-in is a new token");
+  assert.equal(grok.login.kindOf("xai-abc"), null, "a pasted key is not a Grok login");
+  assert.throws(() => grok.login.parse(JSON.stringify({ XAI_API_KEY: "xai-1" })), "an API key file is not a Grok login");
+  assert.throws(() => grok.login.parse("{}"), "an empty file signs nothing in");
+  assert.throws(() => grok.login.parse(JSON.stringify({ s: { key: "a" } })), "a sign-in without a refresh token is refused");
+});
+
+test("an API key becomes the agent's own login file, which its login reads back; an agent whose file holds no key has none", () => {
+  assert.equal(codex.login.tokenOf(codex.login.fromApiKey!("sk-proj-key")), "sk-proj-key");
+  assert.equal(claudeCode.login.fromApiKey, undefined);
+});
+

@@ -43,7 +43,7 @@ test("the command table is init, one command per agent, acp, sessions, machines,
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const usage = cli(home, "--help").stdout;
   assert.deepEqual(usage.split("\n").slice(1).filter(Boolean).map((l) => l.trim().replace(/^agentbase /, "")), [
-    "init", "acp", "claude", "codex", "daemon", "sessions", "login claude", "login codex", "machines create", "machines list", "machines delete",
+    "init", "acp", "claude", "codex", "grok", "daemon", "sessions", "login claude", "login codex", "login grok", "machines create", "machines list", "machines delete",
     "provider add", "provider list", "provider remove", "connect", "connect list", "disconnect",
   ]);
 });

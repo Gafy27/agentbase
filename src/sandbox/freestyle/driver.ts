@@ -5,10 +5,10 @@
 // size than the snapshot's is refused.
 
 import { Freestyle, FreestyleApiError, type FirewallSpec, type VmData } from "freestyle";
-import { SandboxGoneError } from "../ports.ts";
-import type { Config } from "../config.ts";
-import { imageName, TAG, type Driver } from "./adapter.ts";
-import { runSteps } from "./provision.ts";
+import { SandboxGoneError } from "../../ports.ts";
+import type { Config } from "../../config.ts";
+import { imageName, TAG, type Driver } from "../adapter.ts";
+import { runSteps } from "../provision.ts";
 
 /** Freestyle refuses a VM without a firewall: this one lets it reach the public internet and nothing else. */
 const FIREWALL: FirewallSpec = { rules: [{ action: "allow", source: {}, destination: { public: true } }] };

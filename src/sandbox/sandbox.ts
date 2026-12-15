@@ -1,0 +1,36 @@
+// The one shape every sandbox provider is written to (src/sandbox/<name>/index.ts, listed in registry.ts). The record, the adapters, the key
+// check, the pairing and the local runner reach a provider only through this interface and the registry, so no other code names one.
+
+import type { Config } from "../config.ts";
+import type { Config as LocalConfig } from "../local/config.ts";
+import type { Provider as LocalProvider } from "../local/provider.ts";
+import type { Driver } from "./adapter.ts";
+
+/** Which sizes a provider allows: cpu and memory set together as one of `pairs`, each within its own range, or a computer's own (`fixed`). */
+export type Sizes =
+  | { pairs: readonly (readonly [number, number])[] }
+  | { cpu: readonly [number, number]; memory: readonly [number, number] }
+  | { fixed: true };
+
+/** The limits a provider is held to: its sizes, the size a record gets when it names none, and its timeout in minutes. */
+export interface Limits {
+  sizes: Sizes;
+  /** Used when a record names no size. A provider that keeps the base image's own size uses null. */
+  defaults: { cpu: number | null; memory_gib: number | null };
+  timeout: { min: number; max: number | null };
+}
+
+export interface SandboxProvider {
+  /** The name the record, the API and the CLI use: `e2b`, `daytona`, `instabox`, `freestyle`. */
+  readonly name: string;
+  readonly limits: Limits;
+  /** The driver for one call, built from the key the worker opened for it (P8.1 D5). The base is the recipe's image name (src/sandbox/provision.ts). */
+  driver(cfg: Config, apiKey: string, base: string): Driver;
+  /** One cheap read-only call with the key (P8.1 D4). The provider's own error, if any, is thrown as it is. */
+  check(apiKey: string): Promise<unknown>;
+  /**
+   * The local runner's provider for this key (src/local). Its presence is what makes a provider pairable: `agentbase pair` stores a key
+   * only for a provider the local runner can run a machine on. Absent when it cannot.
+   */
+  local?(apiKey: string, cfg: LocalConfig): LocalProvider;
+}

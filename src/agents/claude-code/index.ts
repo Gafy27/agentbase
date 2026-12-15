@@ -3,9 +3,35 @@
 
 import { z } from "zod";
 import { quote } from "../../sandbox/shell.ts";
-import { ModelId, type AgentProvider, type HarnessSpec, type Launch } from "../agent.ts";
-import { CLAUDE_MODE, ClaudeMode, allowedWithoutAsking } from "../../agent/approvals.ts";
+import { ModelId, type AgentProvider, type HarnessSpec, type HeadlessRun, type Launch } from "../agent.ts";
+import { PermissionMode } from "../../agent/approvals.ts";
 import { CREDENTIALS_FILE, kindOf, localLogin, parseCredentials } from "./login.ts";
+import { createNormalizer, toolKindOf } from "./stream.ts";
+
+/** The `--permission-mode` values Claude Code takes. */
+export const ClaudeMode = z.enum(["default", "acceptEdits", "bypassPermissions"]);
+export type ClaudeMode = z.infer<typeof ClaudeMode>;
+const { ask, edits, all } = PermissionMode.enum;
+export const CLAUDE_MODE: Record<PermissionMode, ClaudeMode> = {
+  [ask]: ClaudeMode.enum.default,
+  [edits]: ClaudeMode.enum.acceptEdits,
+  [all]: ClaudeMode.enum.bypassPermissions,
+};
+
+/** Claude Code's tool names that a policy runs without a round trip. `all` runs everything, so it has none (null: no hook). */
+const READ_TOOLS = ["Read", "Grep", "Glob", "LS"] as const;
+const EDIT_TOOLS = ["Edit", "MultiEdit", "Write", "NotebookEdit"] as const;
+const ALLOWED_WITHOUT_ASKING: Record<PermissionMode, readonly string[] | null> = {
+  [ask]: READ_TOOLS,
+  [edits]: [...READ_TOOLS, ...EDIT_TOOLS],
+  [all]: null,
+};
+
+const HEADLESS: HeadlessRun = {
+  allowedWithoutAsking: (policy) => ALLOWED_WITHOUT_ASKING[policy],
+  toolKind: toolKindOf,
+  normalizer: createNormalizer,
+};
 
 /** Q11, proposed option A: edits are allowed; whatever else would prompt is denied, since nobody is there to answer. */
 const BASELINE_MODE = ClaudeMode.enum.acceptEdits;
@@ -48,6 +74,7 @@ export const claudeCode: AgentProvider = {
     { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
     { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
   ],
+  headless: HEADLESS,
   templates: new URL("./templates/", import.meta.url),
   login: {
     provider: "anthropic",
@@ -65,7 +92,7 @@ export const claudeCode: AgentProvider = {
     const mcpServers = Object.fromEntries(spec.mcp_servers.map(({ name, url, headers }) => [name, { type: "http", url, headers }]));
     const headless = launch.mode === "headless" ? launch : undefined;
     // A headless session allows what its policy allows; any other tool goes to the hook. `all` allows the spec's list (bypass mode).
-    const allowed = headless && allowedWithoutAsking(headless.policy);
+    const allowed = headless && HEADLESS.allowedWithoutAsking(headless.policy);
     const settings = {
       permissions: { allow: allowed ? [...allowed] : rules(spec.permissions.allow), deny: [...rules(spec.permissions.deny), ...LOGIN_DENY] },
       ...(headless?.approval && {

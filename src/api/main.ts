@@ -3,7 +3,7 @@
 
 import type { Server } from "node:http";
 import { join } from "node:path";
-import { createServer } from "../api/server.ts";
+import { createServer } from "./server.ts";
 import { Config, loadConfig } from "../config.ts";
 import { VaultKey } from "../credentials/vault.ts";
 import { createGateway } from "../gateway/core.ts";

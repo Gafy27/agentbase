@@ -23,7 +23,7 @@ import { registry } from "../gateway/registry.ts";
 import { ConnectorName } from "../storage/entities.ts";
 import {
   ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, getMachine, init, listAgentSessions,
-  listConnections, listMachines, listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, sessionById, type Db,
+  listConnections, listMachines, listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, sessionById, turnById, type Db,
 } from "../storage/store.ts";
 import { machineView } from "../storage/entities.ts";
 import { endAgentSession, startAgentSession, type SessionDeps } from "../session/interactive.ts";
@@ -53,14 +53,15 @@ const AgentSshBody = z.strictObject({ name: SandboxId, session: z.uuid(), public
 // bundle of one commit, base64 (src/acp/core/project.ts): never both. Other fields the ACP adapter sends (subdir) are read by no route yet.
 const Sha = z.string().regex(/^[0-9a-f]{40,64}$/, "a commit is 40 or 64 lowercase hex digits");
 const TurnSessionBody = z.looseObject({
-  machine: SandboxId, repo: RepoUrl.optional(), model: z.string().min(1).optional(), policy: PermissionMode.default(PermissionMode.enum.ask),
+  machine: SandboxId, agent: AgentChoice.optional(), repo: RepoUrl.optional(), model: z.string().min(1).optional(), policy: PermissionMode.default(PermissionMode.enum.ask),
   bundle: z.base64().optional(), base_sha: Sha.optional(), patch: z.base64().optional(),
 }).refine((b) => b.repo === undefined || b.bundle === undefined, "a session starts from a repo URL or a bundle, not both")
   .refine((b) => b.patch === undefined || b.bundle !== undefined, "a patch of uncommitted changes comes with the bundle of its commit")
   .refine((b) => (b.bundle === undefined) === (b.base_sha === undefined), "a bundle comes with its base_sha, and a base_sha with a bundle");
 const AgentTurnBody = z.strictObject({ text: z.string().min(1) });
 const AgentModelBody = z.strictObject({ model: z.string().min(1) });
-const EventsQuery = z.object({ after: z.coerce.number().int().nonnegative().default(0) });
+/** Where a stream starts, and the one turn it follows when it names one (a prompt follows its own turn). */
+const EventsQuery = z.object({ after: z.coerce.number().int().nonnegative().default(0), turn: z.uuid().optional() });
 const EVENT_STREAM = "text/event-stream";
 /** Subscription lifetime: a stored login stays usable this long. Its access token expires sooner; the refresh token keeps it alive. */
 const SUBSCRIPTION_MS = 365 * 24 * 60 * 60 * 1000;
@@ -90,7 +91,8 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   "GET /machines": async (c) => [200, listMachines(c.db, c.user).map(machineView)],
   "GET /machines/:id": async (c) => [200, machineView(getMachine(c.db, c.user, c.id))],
   // P21.5 `agentbase acp --check`: the machine's state and each cause that would stop a session starting. Starts the sandbox if none runs.
-  "POST /machines/:id/check": async (c) => [200, await c.agent.check(c.user, c.id)],
+  // `?agent=` names the agent to check for; the default agent otherwise.
+  "POST /machines/:id/check": async (c) => [200, await c.agent.check(c.user, c.id, AgentChoice.optional().parse(c.url.searchParams.get("agent") ?? undefined))],
   // P21: the agent sessions on a machine, newest first, to pick one to resume.
   "GET /machines/:id/sessions": async (c) => [200, listAgentSessions(c.db, c.user, getMachine(c.db, c.user, c.id).id)],
   // P5.1 D7: the record's fields are checked by SandboxRecordSchema; the body only needs its name here.
@@ -156,10 +158,12 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   // P21.3: an agent session, driven by the ACP adapter. A session is created per client session; each prompt is one turn; the events stream
   // resumes from `after`. A turn that is already running is a 409.
   "POST /agent-sessions": async (c) => {
-    const { machine, repo, model, policy, bundle, base_sha, patch } = await body(c, TurnSessionBody);
+    const { machine, agent, repo, model, policy, bundle, base_sha, patch } = await body(c, TurnSessionBody);
     const source = bundle === undefined || base_sha === undefined ? undefined : { base_sha, bytes: Buffer.from(bundle, "base64") };
-    return [201, c.agent.create(c.user, machine, { repo, model, policy, bundle: source, patch: patch === undefined ? undefined : Buffer.from(patch, "base64") })];
+    return [201, c.agent.create(c.user, machine, { agent, repo, model, policy, bundle: source, patch: patch === undefined ? undefined : Buffer.from(patch, "base64") })];
   },
+  // ACP session/load: a session the server holds, with the model its next turn runs and the models its agent runs.
+  "GET /agent-sessions/:id": async (c) => [200, c.agent.get(c.user, c.id)],
   // ACP session/set_model: the model the session's next turn runs. An id its agent does not run is refused (422).
   "POST /agent-sessions/:id/model": async (c) => {
     const { model } = await body(c, AgentModelBody);
@@ -171,13 +175,14 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [202, c.agent.startTurn(c.user, c.id, text)];
   },
   "GET /agent-sessions/:id/events": async (c) => {
-    const { after } = EventsQuery.parse(Object.fromEntries(c.url.searchParams));
-    // The session is checked before the stream starts, so an unknown one is a 404 and not an empty stream.
+    const { after, turn } = EventsQuery.parse(Object.fromEntries(c.url.searchParams));
+    // The session and the turn are checked before the stream starts, so an unknown one is a 404 and not an empty stream.
     sessionById(c.db, c.user, c.id);
+    if (turn !== undefined && turnById(c.db, c.user, turn).session !== c.id) throw new NotFoundError(`no turn ${turn} in this session`);
     let closed = false;
     c.res.on("close", () => (closed = true));
     c.res.writeHead(200, { "content-type": EVENT_STREAM, "cache-control": "no-cache" });
-    for await (const event of c.agent.events(c.user, c.id, after, () => closed)) {
+    for await (const event of c.agent.events(c.user, c.id, after, () => closed, turn)) {
       c.res.write(`id: ${event.id}\nevent: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`);
     }
     c.res.end();
@@ -306,6 +311,8 @@ export function createServer(db: Db, { config, secret, probe = checkKey, resolve
       approvalGraceSeconds: config.timeouts.approvalGraceSeconds,
     },
   });
+  // A turn left running by a restart goes on now, not when a client next opens its stream.
+  agent.resume();
   const server = httpServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
@@ -328,7 +335,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, resolve
       if (res.headersSent) return void res.end();
       // A cause the server names is answered with its status and the cause, so each client shows the one text for it (P21.5).
       const named = err instanceof ProviderTimeoutError ? new CauseError(Cause.enum.provider_down, err.message) : err;
-      if (named instanceof CauseError) return void send(res, named.status, { error: named.message, cause: named.cause });
+      if (named instanceof CauseError) return void send(res, named.status, { error: named.message, cause: named.cause, agent: named.agent });
       const status = statusOf(err);
       if (status === 500) console.error(err);
       send(res, status, err instanceof z.ZodError ? { error: "invalid request", issues: err.issues }

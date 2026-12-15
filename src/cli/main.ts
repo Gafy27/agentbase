@@ -16,7 +16,7 @@ import { init as initStore, open } from "../storage/store.ts";
 import { api } from "./api.ts";
 import { attach } from "./agent-shell.ts";
 import { AGENT_LIST } from "../agents/registry.ts";
-import type { AgentProvider } from "../agents/agent.ts";
+import { CredentialKind, type AgentProvider } from "../agents/agent.ts";
 import { CliError, configPath, settings } from "./config.ts";
 import { serveDevice } from "./daemon.ts";
 import { acp } from "../acp/main.ts";
@@ -217,11 +217,12 @@ async function disconnect(args: string[]): Promise<void> {
 }
 
 /**
- * `login <agent>` (P3.3 D2, owner-only): the agent's login on this computer, as the agent keeps it (src/agents/<name>/login.ts). It is
- * sent to the service, which stores it sealed. It holds the refresh token too, which is what lets a sandbox keep the login current.
+ * `login <agent> [--api-key]` (P3.3 D2, owner-only): the agent's login on this computer, as the agent keeps it (src/agents/<name>/login.ts),
+ * or with --api-key a key typed hidden, made into the agent's login file. It is sent to the service, which stores it sealed. A sign-in holds
+ * the refresh token too, which is what lets a sandbox keep the login current.
  */
-async function login(agent: AgentProvider): Promise<void> {
-  const credentials = agent.login.local();
+async function login(agent: AgentProvider, args: string[]): Promise<void> {
+  const credentials = args.includes("--api-key") ? await apiKeyLogin(agent) : agent.login.local();
   try {
     agent.login.parse(credentials);
   } catch {
@@ -229,6 +230,15 @@ async function login(agent: AgentProvider): Promise<void> {
   }
   const saved = await api("POST", "/subscriptions", z.object({ provider: z.string(), expires_at: z.string() }), { body: { provider: agent.login.provider, credentials } });
   console.log(`${agent.name} login connected; expected to last until ${saved.expires_at}`);
+}
+
+/** The login file for an API key typed hidden. Refused for an agent whose login holds no key, and for a key that is not this agent's. */
+async function apiKeyLogin(agent: AgentProvider): Promise<string> {
+  const { fromApiKey } = agent.login;
+  if (!fromApiKey) throw new CliError(`${agent.name} takes no API key here: sign in with ${agent.name}, then run login ${agent.binary}`);
+  const key = (await hiddenLine(`${agent.login.provider} API key: `)).trim();
+  if (agent.login.kindOf(key) !== CredentialKind.enum["api-key"]) throw new CliError(`this is not a ${agent.login.provider} API key; nothing was stored`);
+  return fromApiKey(key);
 }
 
 /**
@@ -274,7 +284,7 @@ const commands = new Map<string, Command>([
   ...AGENT_LIST.map((a) => [a.binary, agentCommand(a)] as const),
   ["daemon", daemon],
   ["sessions", sessions],
-  ...AGENT_LIST.map((a) => [`login ${a.binary}`, () => login(a)] as const),
+  ...AGENT_LIST.map((a) => [`login ${a.binary}`, (args: string[]) => login(a, args)] as const),
   ["machines create", machinesCreate],
   ["machines list", machinesList],
   ["machines delete", machinesDelete],

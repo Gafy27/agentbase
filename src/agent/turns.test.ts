@@ -10,7 +10,7 @@ import { memoryBuildLock } from "../sandbox/provision.ts";
 import { SandboxRecordSchema } from "../sandbox/record.ts";
 import { ProviderTimeoutError } from "../sandbox/adapter.ts";
 import { SandboxGoneError } from "../ports.ts";
-import { ConflictError, connectSubscription, createDeviceMachine, createMachine, getMachine, NotFoundError, setMachineRunning, subscriptionSealed } from "../storage/store.ts";
+import { addTurn, ConflictError, connectSubscription, setTurnStarted, turnById, createDeviceMachine, createMachine, getMachine, NotFoundError, setMachineRunning, subscriptionSealed } from "../storage/store.ts";
 import { tempDb } from "../test-db.ts";
 import { machineView } from "../storage/entities.ts";
 import { createAgent, ModelRefusedError } from "./turns.ts";
@@ -458,4 +458,18 @@ test("a machine is ready while its sandbox runs, suspended otherwise; a device i
   assert.equal(machineView(getMachine(db, user, "dev")).kind, "sandbox");
   const laptop = createDeviceMachine(db, user, "laptop", "hash");
   assert.equal(machineView(laptop).kind, "device");
+});
+
+test("a turn a restart left running goes on at boot: resume starts its pump, and it ends with no stream open", async (t) => {
+  const { db, agent, fake, user, session } = setup(t);
+  // The store as a restart leaves it: a running turn whose process started, and no pump in this process.
+  const turn = crypto.randomUUID();
+  addTurn(db, user, session, turn, "go");
+  fake.next(INIT + text("before") + RESULT);
+  setTurnStarted(db, user, turn, { sandbox: "sbx-1", ...(await fake.runner.start("sbx-1", "claude", turn)) });
+
+  agent.resume();
+  await until(() => turnById(db, user, turn).state === "done");
+  assert.equal(fake.started.length, 1, "the process is followed, not started again");
+  assert.deepEqual((await collect(agent.events(user, session, 0, () => false))).map((e) => (e.kind === "status" ? e.status : e.kind)), ["started", "text", "turn_end"]);
 });

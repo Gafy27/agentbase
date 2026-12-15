@@ -3,12 +3,12 @@
 
 import { readFileSync } from "node:fs";
 import { NotFoundError, Sandbox, Template } from "e2b";
-import { SandboxGoneError } from "../ports.ts";
-import type { Config } from "../config.ts";
-import { imageName, TAG, type Driver } from "./adapter.ts";
+import { SandboxGoneError } from "../../ports.ts";
+import type { Config } from "../../config.ts";
+import { imageName, TAG, type Driver } from "../adapter.ts";
 
 /** The base image's Dockerfile (image/Dockerfile). E2B builds its template from it under the name the recipe gives. */
-const DOCKERFILE = new URL("../../image/Dockerfile", import.meta.url);
+const DOCKERFILE = new URL("../../../image/Dockerfile", import.meta.url);
 
 /** P8.1 D5: every call takes the key the worker opened for it; nothing is read from the environment. */
 export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {

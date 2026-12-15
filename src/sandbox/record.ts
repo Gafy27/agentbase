@@ -1,18 +1,18 @@
-// The sandbox record (P5.1 D1, P8.1 D7, P14.1 D3): what a named sandbox, or a session's machine, is made with. zod checks it, and the
-// provider limits below are the one place each provider's sizes and timeouts are written down (P1.1 D7, Q4, P16.1 D1).
+// The sandbox record (P5.1 D1, P8.1 D7, P14.1 D3): what a named sandbox, or a session's machine, is made with. zod checks it. Each provider's
+// sizes and timeouts are written down once, in its own folder (src/sandbox/<name>/index.ts), and read from there (P1.1 D7, Q4, P16.1 D1).
 
 import { z } from "zod";
+import { SANDBOX_LIST, SandboxProviderName, sandboxNamed, type SandboxProvider } from "./index.ts";
 
-/** The sandbox providers: each has a driver, sizes, and a connection that holds its API key (P8.1). */
-export const SANDBOX_PROVIDERS = ["e2b", "daytona", "instabox", "freestyle"] as const;
-export const SandboxProviderName = z.enum(SANDBOX_PROVIDERS);
-export type SandboxProvider = z.infer<typeof SandboxProviderName>;
-/** The providers whose connection holds a provider API key (P8.1). */
+export { SandboxProviderName };
+
+/** A provider a connection holds a key for: a name the registry holds (src/sandbox/index.ts). */
 export const KeyedProvider = SandboxProviderName;
 export type KeyedProvider = z.infer<typeof KeyedProvider>;
+
 /** A device is a computer the owner runs the daemon on (docs/device-sandboxes.md). It is a machine, not a sandbox provider: no driver, sizes or key. */
-export const PROVIDERS = [...SANDBOX_PROVIDERS, "device"] as const;
-export const ProviderName = z.enum(PROVIDERS);
+export const PROVIDERS = [...SANDBOX_LIST.map((p) => p.name), "device"] as const;
+export const ProviderName = z.enum(PROVIDERS as unknown as [string, ...string[]]);
 export type Provider = z.infer<typeof ProviderName>;
 
 /** A name a person chooses: 1 to 63 lowercase letters, digits or dashes, starting with a letter. Sandboxes, connections and bots use it. */
@@ -27,46 +27,25 @@ export const DEFAULT_CONNECTION = "default";
 export const DEFAULT_TIMEOUT_MINUTES = 10;
 const Image = z.string().regex(/^[A-Za-z0-9._:/@-]{1,200}$/, "must be a provider snapshot or template name");
 
-/** Which sizes a provider allows: cpu and memory set together as one of `pairs`, each within its own range, or a computer's own (`fixed`). */
-type Sizes =
-  | { pairs: readonly (readonly [number, number])[] }
-  | { cpu: readonly [number, number]; memory: readonly [number, number] }
-  | { fixed: true };
-
-interface Limits {
-  sizes: Sizes;
-  /** Used when a record names no size. E2B and Freestyle keep the base image's own size (null). */
-  defaults: { cpu: number | null; memory_gib: number | null };
-  timeout: { min: number; max: number | null };
-}
-
-/** The limits each provider is held to. E2B fixes CPU and memory per template build (Q4). InstaBox pairs are read as a 2:1 ratio (README). */
-const LIMITS: Record<SandboxProvider, Limits> = {
-  e2b: { sizes: { pairs: [[2, 4], [4, 8]] }, defaults: { cpu: null, memory_gib: null }, timeout: { min: 1, max: 1440 } },
-  daytona: { sizes: { cpu: [1, 4], memory: [1, 8] }, defaults: { cpu: 1, memory_gib: 1 }, timeout: { min: 1, max: null } },
-  instabox: { sizes: { pairs: [[2, 4], [4, 8], [8, 16]] }, defaults: { cpu: 4, memory_gib: 8 }, timeout: { min: 5, max: 30 } },
-  // Freestyle resizes a running VM to any size up to the Pro plan's per-VM maximum (32 vCPU, 64 GiB).
-  freestyle: { sizes: { cpu: [1, 32], memory: [1, 64] }, defaults: { cpu: null, memory_gib: null }, timeout: { min: 1, max: null } },
-};
-
 /** The fields a record may set, as written: sizes are checked per provider, the rest here. */
 const Shared = { timeout_minutes: z.number().int().optional(), image: Image.nullish(), connection: ConnectionName.nullish() };
 
-/** One provider's record as written. Its sizes are checked against its own limits; the defaults are filled after the union. */
+/** One provider's record as written. Its sizes are checked against its own limits (src/sandbox/<name>/index.ts); the defaults are filled after the union. */
 function recordFor(provider: SandboxProvider) {
-  const { sizes, timeout } = LIMITS[provider];
+  const { sizes, timeout } = provider.limits;
+  const name = provider.name;
   const timeoutRange = z.number().int().min(timeout.min).max(timeout.max ?? Number.MAX_SAFE_INTEGER).optional();
-  const base = { provider: z.literal(provider), ...Shared, timeout_minutes: timeoutRange };
+  const base = { provider: z.literal(name), ...Shared, timeout_minutes: timeoutRange };
   if ("fixed" in sizes) return z.strictObject(base).superRefine((v, ctx) => {
-    if (v.image) ctx.addIssue({ code: "custom", path: ["image"], message: `${provider}: a ${provider} sandbox has its computer's own image; remove image` });
+    if (v.image) ctx.addIssue({ code: "custom", path: ["image"], message: `${name}: a ${name} sandbox has its computer's own image; remove image` });
   });
   if ("pairs" in sizes) {
     const allowed = sizes.pairs.map(([c, m]) => `${c} vCPU with ${m} GiB`).join("; ");
     return z.strictObject({ ...base, cpu: z.number().int().nullish(), memory_gib: z.number().int().nullish() }).superRefine((v, ctx) => {
       if ((v.cpu == null) !== (v.memory_gib == null)) {
-        ctx.addIssue({ code: "custom", path: [v.cpu == null ? "cpu" : "memory_gib"], message: `${provider}: cpu and memory_gib must be set together; allowed sizes are ${allowed}` });
+        ctx.addIssue({ code: "custom", path: [v.cpu == null ? "cpu" : "memory_gib"], message: `${name}: cpu and memory_gib must be set together; allowed sizes are ${allowed}` });
       } else if (v.cpu != null && !sizes.pairs.some(([c, m]) => c === v.cpu && m === v.memory_gib)) {
-        ctx.addIssue({ code: "custom", path: ["cpu"], message: `${provider}: ${v.cpu} vCPU with ${v.memory_gib} GiB is not an allowed size; allowed sizes are ${allowed}` });
+        ctx.addIssue({ code: "custom", path: ["cpu"], message: `${name}: ${v.cpu} vCPU with ${v.memory_gib} GiB is not an allowed size; allowed sizes are ${allowed}` });
       }
     });
   }
@@ -78,7 +57,7 @@ function recordFor(provider: SandboxProvider) {
 }
 
 export interface SandboxRecord {
-  provider: SandboxProvider;
+  provider: string;
   /** E2B and Freestyle: null means the base image's own size. */
   cpu: number | null;
   memory_gib: number | null;
@@ -88,25 +67,29 @@ export interface SandboxRecord {
   connection: string | null;
 }
 
+/** One record schema per registered provider, each with its own sizes. */
+const RECORDS = SANDBOX_LIST.map(recordFor) as unknown as [z.ZodObject, ...z.ZodObject[]];
+
+/** A record as the union has parsed it: its provider, the sizes it names, and the rest. */
+interface Written { provider: string; cpu?: number | null; memory_gib?: number | null; timeout_minutes?: number; image?: string | null; connection?: string | null }
+
 /** P5.1 D1, D7: a sandbox record, checked against its provider's limits, with the defaults filled in. Unknown fields are refused. */
-export const SandboxRecordSchema = z
-  .discriminatedUnion("provider", [recordFor("e2b"), recordFor("daytona"), recordFor("instabox"), recordFor("freestyle")])
-  .transform((v): SandboxRecord => {
-    const sizes = v as { cpu?: number | null; memory_gib?: number | null };
-    const limits = LIMITS[v.provider];
-    return {
-      provider: v.provider,
-      cpu: sizes.cpu ?? limits.defaults.cpu,
-      memory_gib: sizes.memory_gib ?? limits.defaults.memory_gib,
-      timeout_minutes: v.timeout_minutes ?? DEFAULT_TIMEOUT_MINUTES,
-      image: v.image ?? null,
-      connection: v.connection ?? null,
-    };
-  });
+export const SandboxRecordSchema = z.discriminatedUnion("provider", RECORDS).transform((raw): SandboxRecord => {
+  const v = raw as unknown as Written;
+  const limits = sandboxNamed(v.provider).limits;
+  return {
+    provider: v.provider,
+    cpu: v.cpu ?? limits.defaults.cpu,
+    memory_gib: v.memory_gib ?? limits.defaults.memory_gib,
+    timeout_minutes: v.timeout_minutes ?? DEFAULT_TIMEOUT_MINUTES,
+    image: v.image ?? null,
+    connection: v.connection ?? null,
+  };
+});
 
 /** A sandbox's size when its record or session names none: the provider's defaults (P5.1 D7). */
-export const defaultSize = (provider: SandboxProvider) => ({
-  cpu: LIMITS[provider].defaults.cpu,
-  memory_gib: LIMITS[provider].defaults.memory_gib,
+export const defaultSize = (provider: string) => ({
+  cpu: sandboxNamed(provider).limits.defaults.cpu,
+  memory_gib: sandboxNamed(provider).limits.defaults.memory_gib,
   timeout_minutes: DEFAULT_TIMEOUT_MINUTES,
 });

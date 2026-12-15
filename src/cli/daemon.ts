@@ -1,6 +1,6 @@
 // The device daemon (docs/device-sandboxes.md, step 3). It runs on the computer that is a device: it long-polls the service for a command,
 // runs it with `sh -c`, and posts the output back. It dials out only, holds no model credential, and has no logic beyond that loop.
-// Ported from packages/cli/dist/cli/daemon.js.
+// Ported from an earlier build of the CLI (archived outside the repo).
 
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";

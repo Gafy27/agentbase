@@ -3,7 +3,7 @@
 // format and are not in a capture yet. A line or block this file does not read is passed over, not an error.
 
 import { z } from "zod";
-import { EventKind, RunStatus, StopReason, ToolKind, ToolStatus, type NewEvent } from "./events.ts";
+import { EventKind, RunStatus, StopReason, ToolKind, ToolStatus, type NewEvent } from "../../agent/events.ts";
 
 const LineType = z.enum(["system", "assistant", "user", "result"]);
 const SystemSubtype = z.enum(["init", "status"]);

@@ -11,7 +11,19 @@ export const negotiate = (requested: number, preferred?: number): number => {
   return preferred !== undefined && implemented.includes(preferred) ? preferred : Math.max(...implemented);
 };
 
-export const Method = z.enum(["initialize", "session/new", "session/prompt", "session/cancel", "session/set_model", "session/update", "session/request_permission"]);
+export const Method = z.enum([
+  "initialize",
+  "session/new",
+  "session/load",
+  "session/prompt",
+  "session/cancel",
+  "session/set_model",
+  "session/set_config_option",
+  "session/update",
+  "session/request_permission",
+]);
+/** The session config option that chooses the model. Its id and its category are the same value (ACP v1 config options). */
+export const ModelConfig = z.enum(["model"]);
 export { StopReason } from "../../agent/events.ts";
 export const ContentType = z.enum(["text", "resource_link", "resource"]);
 export const SessionUpdate = z.enum(["agent_message_chunk"]);
@@ -41,10 +53,14 @@ export const messageOf = (err: unknown): string => (err instanceof Error ? err.m
 export const InitializeParams = z.object({ protocolVersion: z.number().int() });
 export const SessionRef = z.object({ sessionId: z.string().min(1) });
 export const SetModelParams = SessionRef.extend({ modelId: z.string().min(1) });
-export const NewSessionParams = z.object({
+export const SetConfigOptionParams = SessionRef.extend({ configId: z.string().min(1), value: z.string().min(1) });
+/** The workspace a session starts or loads in: the client's folder and the MCP servers it names. */
+const WorkspaceParams = z.object({
   cwd: z.string().refine(isAbsolute, "cwd must be an absolute path"),
   mcpServers: z.array(z.unknown()).default([]),
 });
+export const NewSessionParams = WorkspaceParams;
+export const LoadSessionParams = SessionRef.extend(WorkspaceParams.shape);
 export const ContentBlock = z.discriminatedUnion("type", [
   z.object({ type: z.literal(ContentType.enum.text), text: z.string() }),
   z.object({ type: z.literal(ContentType.enum.resource_link), uri: z.string(), name: z.string().optional() }),

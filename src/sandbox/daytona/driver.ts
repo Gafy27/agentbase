@@ -4,12 +4,12 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { Daytona, DaytonaNotFoundError, Image } from "@daytonaio/sdk";
-import { SandboxGoneError } from "../ports.ts";
-import type { Config } from "../config.ts";
-import { imageName, TAG, type Driver } from "./adapter.ts";
+import { SandboxGoneError } from "../../ports.ts";
+import type { Config } from "../../config.ts";
+import { imageName, TAG, type Driver } from "../adapter.ts";
 
 /** The base image's Dockerfile (image/Dockerfile). Daytona builds its snapshot from it under the name the recipe gives. */
-const DOCKERFILE = fileURLToPath(new URL("../../image/Dockerfile", import.meta.url));
+const DOCKERFILE = fileURLToPath(new URL("../../../image/Dockerfile", import.meta.url));
 
 /** P8.1 D5: the client is built with the key the worker opened for it; nothing is read from the environment. */
 export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver {

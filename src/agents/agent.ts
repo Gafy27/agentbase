@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { ModelProvider } from "../credentials/credentials.ts";
 import type { Credential } from "./proxy.ts";
 import type { PermissionMode } from "../agent/approvals.ts";
+import type { NewEvent, ToolKind } from "../agent/events.ts";
 
 /** The spec an agent is launched from (P3.2): the model, the instructions, the MCP servers and the tool permissions. */
 export const HarnessSpec = z.object({
@@ -64,6 +65,8 @@ export interface AgentLogin {
   tokenOf(text: string): string;
   /** The login on this computer, as the agent keeps it. Throws, with the message the person sees, when there is none. */
   local(): string;
+  /** The login file for an API key (`login <agent> --api-key`). Absent when the agent's login file cannot hold one. */
+  fromApiKey?(key: string): string;
   /** The kind of a pasted secret, or null when this agent's login does not take it. */
   kindOf(secret: string): CredentialKind | null;
   /** Shown, and accepted, before a pasted secret is stored. Absent when the provider asks for none. */
@@ -85,7 +88,7 @@ export interface AgentProxy {
   auth(credential: Credential): [string, string];
 }
 
-/** What a local run needs to start the agent in its terminal (packages/claude). */
+/** What a local run needs to start the agent in its terminal (src/local). */
 export interface LocalRun {
   /** The proxy's origin as the sandbox's loopback sees it, e.g. http://127.0.0.1:8787. */
   origin: string;
@@ -94,8 +97,21 @@ export interface LocalRun {
   model: string;
 }
 
+/**
+ * What a headless agent's runs need from the core (P21.3, P21.4): which tools a policy runs without asking, the ACP kind of each tool, and
+ * how one run's output becomes events. An agent with no headless runs has `headless: null`.
+ */
+export interface HeadlessRun {
+  /** The tools the policy runs without a round trip to the client. Null when it asks nothing (bypass), so no approval hook runs. */
+  allowedWithoutAsking(policy: PermissionMode): readonly string[] | null;
+  /** The ACP kind of a tool, by the name this agent gives it in its output. */
+  toolKind(name: string): ToolKind;
+  /** A new normalizer for one run: each line of the run's output in, the events it makes out. */
+  normalizer(): (line: string) => NewEvent[];
+}
+
 export interface AgentProvider {
-  /** The name the spec, the API and the CLI use: `claude-code`, `codex`. */
+  /** The name the spec, the API and the CLI use: `claude-code`, `codex`, `grok`. */
   readonly name: string;
   /** The command the agent runs as, which the sandbox image must have on its PATH (src/sandbox/provision.ts). */
   readonly binary: string;
@@ -103,6 +119,8 @@ export interface AgentProvider {
   readonly dir: string;
   /** The models this agent runs. The first is the default. */
   readonly models: readonly AgentModel[];
+  /** The headless runs this agent makes (P21.3): a turn is one headless run with its prompt in a file. Null: interactive sessions only. */
+  readonly headless: HeadlessRun | null;
   readonly login: AgentLogin;
   readonly proxy: AgentProxy;
   /** Files a new session's config dir starts from, copied in when absent (src/agents/seed.ts). */
@@ -111,7 +129,7 @@ export interface AgentProvider {
   command(spec: HarnessSpec, launch: Launch): string;
   /**
    * The part of a local run's terminal command that is the agent's: its first-run answers, whether to continue a conversation, and the
-   * launch with the proxy's origin and the placeholder key. The HOME and the wait for the relay are the run's (packages/claude/src/run.ts).
+   * launch with the proxy's origin and the placeholder key. The HOME and the wait for the relay are the run's (src/local/run.ts).
    */
   local(run: LocalRun): string;
 }

@@ -4,7 +4,7 @@
 import { quote } from "../../sandbox/shell.ts";
 import { nativeDir } from "../paths.ts";
 import { ModelId, instructionText, type AgentProvider, type HarnessSpec, type Launch } from "../agent.ts";
-import { AUTH_FILE, kindOf, localLogin, parseAuth, tokenOf } from "./login.ts";
+import { AUTH_FILE, fromApiKey, kindOf, localLogin, parseAuth, tokenOf } from "./login.ts";
 
 /**
  * One MCP server as a TOML value, in double quotes for the shell. Header placeholders (${NAME}) are left for the shell
@@ -53,8 +53,10 @@ export const codex: AgentProvider = {
     parse: parseAuth,
     tokenOf,
     local: localLogin,
+    fromApiKey,
     kindOf,
   },
+  headless: null,
   proxy: PROXY,
   command(spec: HarnessSpec, launch: Launch) {
     const mcp = spec.mcp_servers.map(mcpOverride);

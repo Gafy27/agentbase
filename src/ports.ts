@@ -1,5 +1,5 @@
 // What the app needs from a sandbox provider (P3.1 D2). A provider is added by writing one adapter of this shape. Agents are
-// in src/agents (agent.ts). The one process (src/serve/main.ts) has no worker; this file is only the shapes.
+// in src/agents (agent.ts). The one process (src/api/main.ts) has no worker; this file is only the shapes.
 
 import type { KeyedProvider, SandboxRecord } from "./sandbox/record.ts";
 import type { BuildLock, BuildState } from "./sandbox/provision.ts";

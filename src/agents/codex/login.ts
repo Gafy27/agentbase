@@ -26,6 +26,9 @@ export const tokenOf = (text: string): string => {
   return auth.tokens?.access_token ?? auth.OPENAI_API_KEY ?? "";
 };
 
+/** The login file for an OpenAI API key: the form Codex itself writes for `codex login --with-api-key`. */
+export const fromApiKey = (key: string): string => JSON.stringify(AuthFile.parse({ OPENAI_API_KEY: key }));
+
 /** The kind of a pasted OpenAI secret, or null. Anthropic's `sk-ant-` keys are not OpenAI's. */
 export const kindOf = (secret: string) => (secret.startsWith("sk-") && !secret.startsWith("sk-ant-") ? "api-key" : null);
 

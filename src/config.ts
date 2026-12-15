@@ -5,6 +5,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { DEFAULT_AGENT } from "./agents/registry.ts";
 
 const Positive = z.number().int().positive();
 
@@ -85,13 +86,21 @@ export const Config = z
         eventStreamMs: Positive.default(250),
         /** How long a tool call waits for an answer from the client before the hook denies it (P21.4). */
         approvalSeconds: Positive.default(600),
-        /** Claude Code's own hook timeout is this much longer than the hook's deadline, so the hook's deny always comes first (P21.4). */
+        /** The agent's own hook timeout is this much longer than the hook's deadline, so the hook's deny always comes first (P21.4). */
         approvalGraceSeconds: Positive.default(10),
+        /**
+         * The ACP adapter's reconnect when its event stream drops, as when the server restarts (src/acp/core/adapter.ts): the first wait, the
+         * longest, the factor each grows by, and the failed reconnects in a row before the client is told the server is down.
+         */
+        streamReconnectMs: Positive.default(250),
+        streamReconnectMaxMs: Positive.default(5000),
+        streamReconnectGrowth: Positive.default(2),
+        streamReconnectAttempts: Positive.default(30),
       })
       .prefault({}),
     limits: z.object({ inFlight: Positive.default(8), retryAfterSeconds: Positive.default(1) }).prefault({}),
     /** The agent a session runs when it names none (src/agents/registry.ts). Its models are the agent's own. */
-    defaultAgent: z.string().min(1).default("claude-code"),
+    defaultAgent: z.string().min(1).default(DEFAULT_AGENT),
   })
   .transform((c) => ({
     ...c,

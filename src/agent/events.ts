@@ -10,7 +10,7 @@ export type EventKind = z.infer<typeof EventKind>;
 export const StopReason = z.enum(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]);
 export type StopReason = z.infer<typeof StopReason>;
 
-/** ACP's tool kinds. A tool the mapping in src/agent/stream.ts does not name is `other`. */
+/** ACP's tool kinds. A tool the mapping in src/agents/claude-code/stream.ts does not name is `other`. */
 export const ToolKind = z.enum(["read", "edit", "execute", "search", "fetch", "other"]);
 export type ToolKind = z.infer<typeof ToolKind>;
 export const ToolStatus = z.enum(["completed", "failed"]);
@@ -19,10 +19,10 @@ export const ToolStatus = z.enum(["completed", "failed"]);
 export const TurnState = z.enum(["running", "done", "cancelled", "failed"]);
 export type TurnState = z.infer<typeof TurnState>;
 
-/** The status values the server writes itself. Claude Code's own status lines carry their own text. */
+/** The status values the server writes itself. the agent's own status lines carry their own text. */
 export const RunStatus = z.enum(["started", "provider_unreachable", "provider_back"]);
 
-/** The error codes the server writes itself. An error from Claude Code carries the code Claude gave. */
+/** The error codes the server writes itself. An error from the agent carries the code it gave. */
 export const ErrorCode = z.enum(["sandbox_gone", "exited", "turn_failed"]);
 
 const Seq = z.number().int();

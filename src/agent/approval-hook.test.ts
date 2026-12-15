@@ -9,9 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
-import {
-  allowedWithoutAsking, answerCommand, ApprovalBody, asksClient, CLAUDE_MODE, ClaudeMode, Decision, hookCommand, MailboxLine, PermissionMode, RequestId,
-} from "./approvals.ts";
+import { answerCommand, ApprovalBody, Decision, hookCommand, MailboxLine, PermissionMode, RequestId } from "./approvals.ts";
+import { CLAUDE_MODE, ClaudeMode, claudeCode } from "../agents/claude-code/index.ts";
+
+/** The tools Claude Code's policy runs without asking (the provider's headless run). */
+const allowedWithoutAsking = (policy: PermissionMode) => claudeCode.headless!.allowedWithoutAsking(policy);
+const asksClient = (policy: PermissionMode) => allowedWithoutAsking(policy) !== null;
 
 const HOOK = fileURLToPath(new URL("./approval-hook.sh", import.meta.url));
 const TURN = "5d1c2b0e-0000-4000-8000-000000000001";
@@ -148,7 +151,7 @@ test("a policy outside the enum is refused, so is a request id that is not 16 he
 });
 
 test("the hook command fails closed: a hook that cannot run blocks the call", () => {
-  const command = hookCommand(ask, TURN, 600);
+  const command = hookCommand(allowedWithoutAsking(ask)!, TURN, 600);
   assert.match(command, /\|\| exit 2$/);
   assert.ok(command.includes(TURN) && command.includes("600"));
 });

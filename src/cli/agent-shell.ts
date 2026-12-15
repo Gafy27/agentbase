@@ -1,4 +1,4 @@
-// `agentbase claude <machine>` and `agentbase codex <machine>`: an agent in one of the user's machines, in this terminal (P18.2). The server starts the session and says
+// `agentbase <agent> <machine>` (claude, codex, grok, ...): an agent in one of the user's machines, in this terminal (P18.2). The server starts the session and says
 // how this terminal attaches (src/session/terminal.ts): `pty`, a websocket the server relays, or `ssh`, credentials the server issues for a
 // key this CLI makes. The CLI holds no provider key and has no provider-specific code. Key files are deleted when an ssh attempt ends.
 
@@ -19,6 +19,20 @@ const SSH_CONNECTION_FAILED = 255;
 const RECONNECT_SECONDS = 3;
 /** The server answers 410 when the sandbox is gone. */
 const GONE_STATUS = 410;
+/** The WebSocket close code of a normal end. */
+const CLOSE_NORMAL = 1000;
+/** The terminal size when this terminal reports none. */
+const DEFAULT_COLS = 80;
+const DEFAULT_ROWS = 24;
+/** The ssh attempt's own files: a key this CLI makes, its certificate from the server, and the host key it trusts. */
+const KEY_FILE = "id";
+const CERT_FILE = "id-cert.pub";
+const KNOWN_HOSTS_FILE = "known_hosts";
+const TMP_PREFIX = "agentbase-agent-";
+/** The key each attempt makes: ed25519, no passphrase, labelled as this CLI's. */
+const KEYGEN = "ssh-keygen";
+const KEYGEN_ARGS = ["-q", "-t", "ed25519", "-N", "", "-C", "agentbase"];
+const SSH = "ssh";
 
 export interface SshTarget {
   host: string;
@@ -62,8 +76,8 @@ function runPty(name: string, session: string): Promise<Attach> {
   const query = new URLSearchParams({
     name,
     session,
-    cols: String(process.stdout.columns ?? 80),
-    rows: String(process.stdout.rows ?? 24),
+    cols: String(process.stdout.columns ?? DEFAULT_COLS),
+    rows: String(process.stdout.rows ?? DEFAULT_ROWS),
   });
   const socket = new WebSocket(`${url.replace(/^http/, "ws")}/agent-session/terminal?${query}`, { headers: { authorization: `Bearer ${token}` } });
   const { stdin, stdout } = process;
@@ -73,7 +87,7 @@ function runPty(name: string, session: string): Promise<Attach> {
     if (socket.readyState === WebSocket.OPEN) socket.send(chunk);
   };
   const onResize = () => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "resize", cols: stdout.columns ?? 80, rows: stdout.rows ?? 24 }));
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "resize", cols: stdout.columns ?? DEFAULT_COLS, rows: stdout.rows ?? DEFAULT_ROWS }));
   };
 
   return new Promise<Attach>((resolve, reject) => {
@@ -95,7 +109,7 @@ function runPty(name: string, session: string): Promise<Attach> {
     socket.on("message", (data: Buffer) => stdout.write(data));
     socket.on("close", (code, reason) => {
       cleanup();
-      if (code === 1000) return resolve({ kind: "ended", code: 0 });
+      if (code === CLOSE_NORMAL) return resolve({ kind: "ended", code: 0 });
       if (code === CLOSE_GONE) return resolve({ kind: "gone" });
       if (code === CLOSE_REFUSED) {
         console.error(reason.toString());
@@ -108,10 +122,10 @@ function runPty(name: string, session: string): Promise<Attach> {
 
 /** The ssh category: a fresh key for this attempt, its certificate from the server, and ssh with this terminal attached. */
 async function runSsh(name: string, session: string): Promise<Attach> {
-  const dir = mkdtempSync(join(tmpdir(), "agentbase-agent-"));
+  const dir = mkdtempSync(join(tmpdir(), TMP_PREFIX));
   try {
-    const key = join(dir, "id");
-    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "agentbase", "-f", key]);
+    const key = join(dir, KEY_FILE);
+    execFileSync(KEYGEN, [...KEYGEN_ARGS, "-f", key]);
     const attach = await api("POST", "/agent-session/ssh", SshAttach, {
       body: { name, session, publicKey: readFileSync(`${key}.pub`, "utf8") },
     }).catch((err: unknown) => {
@@ -119,10 +133,10 @@ async function runSsh(name: string, session: string): Promise<Attach> {
       throw err;
     });
     if (!attach) return { kind: "gone" };
-    const files: SshFiles = { key, cert: join(dir, "id-cert.pub"), knownHosts: join(dir, "known_hosts") };
+    const files: SshFiles = { key, cert: join(dir, CERT_FILE), knownHosts: join(dir, KNOWN_HOSTS_FILE) };
     writeFileSync(files.cert, attach.certificate);
     writeFileSync(files.knownHosts, `${attach.knownHostsLine}\n`);
-    const child = spawn("ssh", sshArgs({ host: attach.host, port: attach.port, username: attach.username }, files, attach.command), { stdio: "inherit" });
+    const child = spawn(SSH, sshArgs({ host: attach.host, port: attach.port, username: attach.username }, files, attach.command), { stdio: "inherit" });
     const code = await new Promise<number>((resolve, reject) => {
       child.on("error", reject);
       child.on("exit", (exit) => resolve(exit ?? 1));
@@ -147,7 +161,9 @@ export interface AttachOptions {
  * arrives (the end is awaited before exit). A dropped connection reattaches to the session, which keeps running in its tmux session.
  */
 export async function attach(name: string, options: AttachOptions = {}): Promise<number> {
-  const start = await api("POST", "/agent-session", SessionStart, { body: { name, ...options } });
+  // `verbose` is this command's own: the server's body takes only what starts the session.
+  const { verbose: _verbose, ...session } = options;
+  const start = await api("POST", "/agent-session", SessionStart, { body: { name, ...session } });
   if (options.verbose) for (const notice of start.notices) console.error(`  ${notice}`);
   if (start.attach === null) throw new CliError(`there is no terminal path for ${start.provider} yet: the session is running on ${start.sandboxId}`);
 

@@ -122,10 +122,50 @@ test("the check names each cause that would stop a session: here Claude is missi
   const checked = await call("POST", "/machines/dev/check");
   assert.equal(checked.status, 200);
   assert.deepEqual(checked.body.machine, { name: "dev", kind: "sandbox", state: "ready" });
-  // The fake sandbox prints nothing for `command -v claude`, so the one finding is that Claude Code is not installed on the machine.
-  assert.deepEqual(checked.body.findings, [{ cause: "claude_missing", detail: "dev" }]);
+  // The fake sandbox prints nothing for `command -v claude`, so the one finding is that the agent is not installed on the machine.
+  assert.deepEqual(checked.body.findings, [{ cause: "agent_missing", detail: "dev", agent: "claude" }]);
+
+  // `?agent=` checks for another agent: no grok login is stored, and its binary is not in the sandbox either. An unknown agent is refused.
+  const grok = await call("POST", "/machines/dev/check?agent=grok");
+  assert.deepEqual(grok.body.findings, [{ cause: "login_missing", detail: "dev", agent: "grok" }, { cause: "agent_missing", detail: "dev", agent: "grok" }]);
+  assert.equal((await call("POST", "/machines/dev/check?agent=nope")).status, 400);
 
   const unknown = await call("POST", "/machines/nope/check");
   assert.equal(unknown.status, 404);
   assert.equal(unknown.body.cause, "unknown_machine");
+});
+
+test("a session the server holds is read back with its model and the models its agent runs; an unknown one is a 404, an ended one a 409", async (t) => {
+  const { call } = await setup(t);
+  const made = await call("POST", "/agent-sessions", { machine: "dev", model: "claude-sonnet-5-5" });
+  const session = made.body.id as string;
+
+  const read = await call("GET", `/agent-sessions/${session}`);
+  assert.equal(read.status, 200);
+  assert.equal(read.body.id, session);
+  assert.equal(read.body.model, "claude-sonnet-5-5");
+  assert.deepEqual(read.body.models.map((m: { id: string }) => m.id), ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]);
+
+  assert.equal((await call("GET", `/agent-sessions/${crypto.randomUUID()}`)).status, 404);
+  assert.equal((await call("POST", `/agent-sessions/${session}/end`)).status, 204);
+  assert.equal((await call("GET", `/agent-sessions/${session}`)).status, 409);
+});
+
+test("a stream that names a turn sends only that turn's events, not an earlier turn's end; a turn of another session is a 404", async (t) => {
+  const { call } = await setup(t);
+  const session = (await call("POST", "/agent-sessions", { machine: "dev" })).body.id as string;
+  const turns: string[] = [];
+  for (const text of ["one", "two"]) {
+    turns.push((await call("POST", `/agent-sessions/${session}/turns`, { text })).body.turn as string);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal((await call("POST", `/agent-sessions/${session}/cancel`)).status, 204);
+  }
+  const all = frames((await call("GET", `/agent-sessions/${session}/events?after=0`)).text);
+  const own = frames((await call("GET", `/agent-sessions/${session}/events?after=0&turn=${turns[1]}`)).text);
+  assert.equal(all.filter((f) => f.data.kind === "turn_end").length, 2, "the session's stream has both turns");
+  assert.equal(own.filter((f) => f.data.kind === "turn_end").length, 1, "the turn's stream has its own end only");
+  assert.ok(own[0]!.id > all.find((f) => f.data.kind === "turn_end")!.id, "every event comes after the first turn's end");
+
+  const other = (await call("POST", "/agent-sessions", { machine: "dev" })).body.id as string;
+  assert.equal((await call("GET", `/agent-sessions/${other}/events?turn=${turns[1]}`)).status, 404);
 });

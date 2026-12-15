@@ -10,7 +10,7 @@ const normalizeAll = (lines: string[]) => {
 };
 
 test("the P21.1 capture: init, status, a failed login and its result store one error, not two", () => {
-  const captured = readFileSync(new URL("../../spike/captures/claude-stream.jsonl", import.meta.url), "utf8").split("\n").filter(Boolean);
+  const captured = readFileSync(new URL("../../../spike/captures/claude-stream.jsonl", import.meta.url), "utf8").split("\n").filter(Boolean);
   assert.deepEqual(normalizeAll(captured), [
     { kind: "status", status: "started" },
     { kind: "status", status: "requesting" },

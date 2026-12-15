@@ -58,6 +58,10 @@ export async function acp(args: string[]): Promise<void> {
   const rpc = createRpc({ input: process.stdin, output: process.stdout, log });
   const adapter = createAdapter({
     server: httpAgentServer({ url, token, machine }),
+    reconnect: {
+      firstMs: config.timeouts.streamReconnectMs, maxMs: config.timeouts.streamReconnectMaxMs,
+      growth: config.timeouts.streamReconnectGrowth, attempts: config.timeouts.streamReconnectAttempts,
+    },
     machine,
     fallbackCwd: flags["--cwd"],
     ...adapterSettings(profileOf(flags["--client"]), flags["--permissions"]),

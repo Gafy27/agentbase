@@ -7,7 +7,7 @@
     "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
     "prepack": "npm run build",
     "init": "node src/cli/bin.ts init",
-    "start": "node src/serve/main.ts",
+    "start": "node src/api/main.ts",
     "cli": "node src/cli/bin.ts",
     "test": "node --test \"src/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json",

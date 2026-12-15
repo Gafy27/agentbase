@@ -5,12 +5,12 @@
 
 import { z } from "zod";
 
-export const ModelProvider = z.enum(["anthropic", "openai"]);
+/**
+ * A model provider is the name an agent's login is stored under (AgentLogin.provider). It is not a fixed list here: each agent names its own
+ * in src/agents/<name>/index.ts, and src/agents/registry.ts checks that a login's provider is one an agent takes.
+ */
+export const ModelProvider = z.string().regex(/^[a-z][a-z0-9-]*$/, "a provider name is lowercase letters, digits and dashes");
 export type ModelProvider = z.infer<typeof ModelProvider>;
-
-/** P10.1 D6: the providers the model proxy has a profile for. OpenAI joins when an API key can be stored for it. */
-export const ProxiedProvider = ModelProvider.extract(["anthropic"]);
-export type ProxiedProvider = z.infer<typeof ProxiedProvider>;
 
 /** D2: a subscription belongs to one person; an API key belongs to the org. */
 export const CredentialRef = z.object({

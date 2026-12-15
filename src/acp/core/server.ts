@@ -27,12 +27,33 @@ export interface CreatedSession {
   models: ModelChoice[];
 }
 
+/**
+ * The event stream's connection was lost, or could not be made, before the server ended the stream: the server went away (a restart), not a
+ * refusal. The events are stored on the server, so the adapter reconnects after the last one it read.
+ */
+export class StreamCut extends Error {}
+
+/** How the adapter reconnects a cut stream (config.timeouts.streamReconnect*). */
+export interface Reconnect {
+  firstMs: number;
+  maxMs: number;
+  growth: number;
+  attempts: number;
+}
+
 export interface AgentServer {
   createSession(session: NewSession): Promise<CreatedSession>;
+  /** A session the server holds: its model and the models its agent runs. Refused for an unknown or an ended session (ACP session/load). */
+  getSession(id: string): Promise<CreatedSession>;
   /** Chooses the model the session's next turn runs. The server refuses an id its agent does not run; a running turn keeps its model. */
   setModel(id: string, modelId: string): Promise<void>;
-  startTurn(id: string, text: string): Promise<void>;
-  events(id: string, after: number): AsyncIterable<StoredEvent>;
+  /** Starts one turn of the session, and answers its id. */
+  startTurn(id: string, text: string): Promise<string>;
+  /**
+   * The session's events after `after`, until no turn of it runs; with `turn`, only that turn's, until it ends. A lost connection is a
+   * StreamCut; a refusal is an RpcFailure.
+   */
+  events(id: string, after: number, turn?: string): AsyncIterable<StoredEvent>;
   cancel(id: string): Promise<void>;
   /** The client's decision on a tool call the hook holds (P21.4). */
   answer(id: string, request: string, decision: Decision): Promise<void>;

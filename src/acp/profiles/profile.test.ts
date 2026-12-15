@@ -116,6 +116,7 @@ test("a fake profile runs through the unchanged core: its default permission and
   const rpc = createRpc({ input, output, log: () => {} });
   const adapter = createAdapter({
     server: httpAgentServer({ url: fake.url, token: "t", machine: "laptop" }),
+    reconnect: { firstMs: 1, maxMs: 4, growth: 2, attempts: 3 },
     machine: "laptop",
     version: "0.0.0-test",
     log: () => {},

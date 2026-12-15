@@ -1,18 +1,17 @@
-// Agent sessions and turns (P21.3). An agent session is a Claude Code session on one of the user's machines, driven by the ACP adapter over
-// HTTP. A turn is one headless `claude -p` run in that session's sandbox. A pump in this process starts the run and reads its log by offset;
+// Agent sessions and turns (P21.3). An agent session is one agent's session (src/agents/registry.ts) on one of the user's machines, driven by the
+// ACP adapter over HTTP. A turn is one headless run of an agent that has headless runs (AgentProvider.headless), in that session's sandbox. A pump in this process starts the run and reads its log by offset;
 // each line's events are stored in one transaction with the new offset, and only then does the event stream send them. The pump runs in the
 // background and resumes from the stored offset, so a provider timeout does not end a turn and a restart loses nothing.
 
 import { randomUUID } from "node:crypto";
 import { type NewEvent, ErrorCode, EventKind, RunStatus, StopReason, TurnState, type StoredEvent } from "./events.ts";
-import { createNormalizer, parseJson, toolKindOf } from "./stream.ts";
-import { answerCommand, asksClient, Decision, hookCommand, MailboxLine, mailboxOf, PermissionMode, placeApprovals } from "./approvals.ts";
+import { answerCommand, Decision, hookCommand, MailboxLine, mailboxOf, parseJson, PermissionMode, placeApprovals } from "./approvals.ts";
 import { ProviderName } from "../sandbox/record.ts";
 import { type Runner, sandboxRunner } from "./runner.ts";
-import { claudeCode } from "../agents/claude-code/index.ts";
 import { placeFile } from "../agents/files.ts";
 import { keepRefreshedLogin, loginFor, placeLogin, type Login } from "../agents/login.ts";
 import { agentNamed } from "../agents/registry.ts";
+import type { AgentProvider, HeadlessRun } from "../agents/agent.ts";
 import { CONFIG_DIR_WORD, sessionDir, sessionHome, sessionRoot, sessionWorkdir } from "../agents/paths.ts";
 import { seedCommand } from "../agents/seed.ts";
 import { bundlePath, bundleUpload, bundleWorkspaceCommand, patchApplyCommand, patchPath, patchUpload, workspaceCommand } from "../session/workspace.ts";
@@ -23,7 +22,7 @@ import { Cause, CauseError, type Finding } from "./failures.ts";
 import { SandboxGoneError } from "../ports.ts";
 import {
   addTurn, approvalRequested, clearMachineSandbox, ConflictError, eventsAfter, getMachine, hasStartedTurn, machineById, markSessionEnded, NotFoundError,
-  recordMailbox, recordTurn, runningTurnOf, sessionBundle, sessionById, sessionPatch, setSessionModel, setSessionPatch, setTurnStarted, setSessionBundle, turnById, addAgentSession, type Db,
+  recordMailbox, recordTurn, runningTurnOf, runningTurns, sessionBundle, sessionById, sessionPatch, setSessionModel, setSessionPatch, setTurnStarted, setSessionBundle, turnById, addAgentSession, type Db,
 } from "../storage/store.ts";
 import type { AgentSessionRow, MachineRow, TurnRow } from "../storage/entities.ts";
 import { machineView } from "../storage/entities.ts";
@@ -35,7 +34,7 @@ export interface Timing {
   pollGrowth: number;
   providerRetries: number;
   streamMs: number;
-  /** How long the hook waits for an answer before it denies, and how much longer Claude Code's own hook timeout is (P21.4). */
+  /** How long the hook waits for an answer before it denies, and how much longer the agent's own hook timeout is (P21.4). */
   approvalSeconds: number;
   approvalGraceSeconds: number;
 }
@@ -68,7 +67,14 @@ const machineNamed = (db: Db, user: string, name: string): MachineRow => {
 };
 
 /** No subscription login for the user. The text names the fix, which is the same for an expired login (P21.5). */
-const noLogin = () => new CauseError(Cause.enum.login_missing, "no Claude login: connect your subscription first");
+/** The headless runs of the agent with this name. An agent without them cannot run a turn, so it is refused here. */
+const headlessOf = (name: string): HeadlessRun => {
+  const run = agentNamed(name).headless;
+  if (run === null) throw new ConflictError(`${name} has no headless runs yet, so it cannot run a turn: start it as an interactive session`);
+  return run;
+};
+
+const noLogin = (agent: AgentProvider) => new CauseError(Cause.enum.login_missing, `no ${agent.name} login: connect your ${agent.login.provider} login first`, agent.binary);
 
 /** The default runner: the machine's provider sandbox, reached through its own connection. */
 const providerRunner = (d: AgentDeps) => (user: string, machine: MachineRow): Runner => {
@@ -83,22 +89,35 @@ export function createAgent(d: AgentDeps) {
   const pumps = new Map<string, Promise<void>>();
 
   /** Starts a session on a machine. Its conversation begins with its first turn. `all` is refused on a device: a device is not isolated (P21.4). */
-  function create(user: string, machineName: string, options: { repo?: string; bundle?: { base_sha: string; bytes: Uint8Array }; patch?: Uint8Array; model?: string; policy?: PermissionMode }) {
+  function create(user: string, machineName: string, options: { agent?: string; repo?: string; bundle?: { base_sha: string; bytes: Uint8Array }; patch?: Uint8Array; model?: string; policy?: PermissionMode }) {
     const machine = machineNamed(db, user, machineName);
-    const model = options.model ?? claudeCode.models[0]?.id;
-    if (model === undefined || !claudeCode.models.some((m) => m.id === model)) throw new ConflictError(`${options.model ?? "no model"} is not a model this service runs`);
+    const agent = agentNamed(options.agent ?? deps.defaultAgent);
+    if (agent.headless === null) throw new ConflictError(`${agent.name} has no headless runs yet, so it cannot run a turn: start it as an interactive session`);
+    const model = options.model ?? agent.models[0]?.id;
+    if (model === undefined || !agent.models.some((m) => m.id === model)) throw new ConflictError(`${options.model ?? "no model"} is not a model ${agent.name} runs`);
     const policy = options.policy ?? PermissionMode.enum.ask;
     if (policy === PermissionMode.enum.all && machine.provider === ProviderName.enum.device) {
       throw new ConflictError(`--permissions ${PermissionMode.enum.all} is refused on a device: a device is not isolated. Use --permissions ${PermissionMode.enum.ask} or ${PermissionMode.enum.edits}.`);
     }
     const id = randomUUID();
     db.transaction(() => {
-      addAgentSession(db, user, machine.id, id, claudeCode.name, options.repo ?? null, model, policy);
+      addAgentSession(db, user, machine.id, id, agent.name, options.repo ?? null, model, policy);
       if (options.bundle) setSessionBundle(db, user, id, options.bundle.base_sha, options.bundle.bytes);
       if (options.patch) setSessionPatch(db, user, id, options.patch);
     });
     const { name, kind, state } = machineView(machine);
-    return { id, machine: { name, kind, state }, model, models: claudeCode.models };
+    return { id, machine: { name, kind, state }, model, models: agent.models };
+  }
+
+  /**
+   * A session the server holds, by its id: the model its next turn runs and every model its agent runs (ACP session/load). An ended session is
+   * refused, as its turns are. A session with no stored model runs the agent's first, as `create` does.
+   */
+  function get(user: string, sessionId: string): { id: string; model: string; models: readonly { id: string; name: string }[] } {
+    const session = sessionById(db, user, sessionId);
+    if (session.ended_at !== null) throw new ConflictError("this session has ended: start a new one");
+    const agent = agentNamed(session.agent);
+    return { id: session.id, model: session.model ?? agent.models[0]!.id, models: agent.models };
   }
 
   /**
@@ -117,7 +136,8 @@ export function createAgent(d: AgentDeps) {
   function startTurn(user: string, sessionId: string, text: string): { turn: string; state: TurnState } {
     const session = sessionById(db, user, sessionId);
     if (session.ended_at !== null) throw new ConflictError("this session has ended: start a new one");
-    if (!loginFor(db, deps.secret, user, agentNamed(session.agent))) throw noLogin();
+    const agent = agentNamed(session.agent);
+    if (!loginFor(db, deps.secret, user, agent)) throw noLogin(agent);
     const turn = randomUUID();
     addTurn(db, user, sessionId, turn, text);
     pump(user, turn);
@@ -155,18 +175,19 @@ export function createAgent(d: AgentDeps) {
 
   /**
    * What would stop a session on this machine from starting (P21.5 `--check`): the login, the sandbox (started if none runs, as a first turn
-   * would), and Claude Code in it. No prompt is sent. A device has no runner yet (P21.7), so it is refused rather than reported as ready.
+   * would), and the agent in it. No prompt is sent. A device has no runner yet (P21.7), so it is refused rather than reported as ready.
    */
-  async function check(user: string, machineName: string): Promise<{ machine: { name: string; kind: string; state: string }; findings: Finding[] }> {
+  async function check(user: string, machineName: string, agentName?: string): Promise<{ machine: { name: string; kind: string; state: string }; findings: Finding[] }> {
     const machine = machineNamed(db, user, machineName);
     if (machine.provider === ProviderName.enum.device) throw new ConflictError("checking a device arrives with devices (P21.7)");
+    const agent = agentNamed(agentName ?? deps.defaultAgent);
     const findings: Finding[] = [];
-    if (!loginFor(db, deps.secret, user, claudeCode)) findings.push({ cause: Cause.enum.login_missing, detail: machine.name });
+    if (!loginFor(db, deps.secret, user, agent)) findings.push({ cause: Cause.enum.login_missing, detail: machine.name, agent: agent.binary });
     try {
       const runner = runnerFor(user, machine);
       const sandbox = await runner.ensure();
-      const claude = await runner.run(sandbox, "command -v claude >/dev/null 2>&1 && echo yes || echo no");
-      if (claude.trim() !== "yes") findings.push({ cause: Cause.enum.claude_missing, detail: machine.name });
+      const installed = await runner.run(sandbox, `command -v ${agent.binary} >/dev/null 2>&1 && echo yes || echo no`);
+      if (installed.trim() !== "yes") findings.push({ cause: Cause.enum.agent_missing, detail: machine.name, agent: agent.binary });
     } catch (err) {
       if (err instanceof SandboxGoneError) findings.push({ cause: Cause.enum.sandbox_gone, detail: machine.name });
       else if (err instanceof ProviderTimeoutError) findings.push({ cause: Cause.enum.provider_down, detail: messageOf(err) });
@@ -189,21 +210,30 @@ export function createAgent(d: AgentDeps) {
   /**
    * The events of a session after `after`, oldest first, until no turn of it runs. A stream that was cut off passes its last id and gets the
    * rest, with no gap and no repeat, because every event is stored before it is read here. A turn left running by a restart is picked up again.
+   * With `turn`, only that turn's events, until it ends: a prompt follows its own turn, never the end of an earlier one.
    */
-  async function* events(user: string, sessionId: string, after: number, closed: () => boolean): AsyncGenerator<StoredEvent> {
+  async function* events(user: string, sessionId: string, after: number, closed: () => boolean, turn?: string): AsyncGenerator<StoredEvent> {
     sessionById(db, user, sessionId);
     const running = runningTurnOf(db, user, sessionId);
     if (running) pump(user, running.id);
     let cursor = after;
     for (;;) {
-      const live = runningTurnOf(db, user, sessionId) !== null;
-      for (const event of eventsAfter(db, user, sessionId, cursor)) {
+      const live = turn === undefined ? runningTurnOf(db, user, sessionId) !== null : !stopped(user, turn);
+      for (const event of eventsAfter(db, user, sessionId, cursor, turn)) {
         cursor = event.id;
         yield event;
       }
       if (!live || closed()) return;
       await sleep(timing.streamMs);
     }
+  }
+
+  /**
+   * Starts a pump for every turn a restart left running, so a turn goes on, and stores its events, without waiting for a client to open its
+   * stream. The server calls it once at boot; a stream opened later finds the pump already there.
+   */
+  function resume(): void {
+    for (const turn of runningTurns(db)) pump(turn.user_id, turn.id);
   }
 
   // --- The pump ---
@@ -289,7 +319,7 @@ export function createAgent(d: AgentDeps) {
         }
       }
       sandbox = started.sandbox;
-      await follow(user, id, runner, started, session.policy);
+      await follow(user, id, runner, started, session.policy, headlessOf(session.agent));
     } catch (err) {
       if (err instanceof SandboxGoneError) {
         // The provider removed the sandbox: the session's files went with it, so the turn fails and the machine forgets the sandbox.
@@ -322,13 +352,15 @@ export function createAgent(d: AgentDeps) {
   async function place(user: string, turn: TurnRow, session: AgentSessionRow, machine: MachineRow, runner: Runner) {
     const agent = agentNamed(session.agent);
     const login = loginFor(db, deps.secret, user, agent);
-    if (!login) throw noLogin();
+    if (!login) throw noLogin(agent);
+    const headless = headlessOf(agent.name);
     if (session.model === null) throw new ConflictError("this session has no model");
     const sandbox = await runner.ensure();
     const dir = sessionDir(agent.dir, session.id);
     const plan = await planLaunch(db, { tools: deps.tools, secret: deps.secret }, { user, machine: machine.id, session: session.id, agent: agent.name, model: session.model, config_dir: dir });
     const promptName = `prompt-${turn.id}.txt`;
-    const asks = asksClient(session.policy);
+    const allowed = headless.allowedWithoutAsking(session.policy);
+    const asks = allowed !== null;
     // The connector values go into the session's env file, as an interactive session's do (src/session/interactive.ts).
     const bundle = sessionBundle(db, user, session.id);
     // A bundle is uploaded once: the sandbox keeps it, so a later turn finds it there and sends nothing.
@@ -353,9 +385,9 @@ export function createAgent(d: AgentDeps) {
     const launch = agent.command(plan.spec, {
       mode: "headless", promptFile: `${CONFIG_DIR_WORD}/${promptName}`, harnessSession: { id: session.id, resume }, configDir: CONFIG_DIR_WORD,
       policy: session.policy,
-      // Claude Code's timeout is the deadline plus a grace: the hook denies on its own deadline, which is whole seconds, and never loses to
-      // Claude Code's kill of a hook, whose outcome is not a deny.
-      approval: asks ? { command: hookCommand(session.policy, turn.id, timing.approvalSeconds), timeoutSeconds: timing.approvalSeconds + timing.approvalGraceSeconds } : null,
+      // the agent's timeout is the deadline plus a grace: the hook denies on its own deadline, which is whole seconds, and never loses to
+      // the agent's kill of a hook, whose outcome is not a deny.
+      approval: allowed !== null ? { command: hookCommand(allowed, turn.id, timing.approvalSeconds), timeoutSeconds: timing.approvalSeconds + timing.approvalGraceSeconds } : null,
     });
     const command = [`export AGENT_CONFIG_DIR=${dir}`, `cd ${sessionWorkdir(session.id)}`, `. ${sessionRoot(session.id)}/${ENV_FILE}`, `export HOME=${sessionHome(session.id)}`, launch].join(" && ");
     return { sandbox, command, login };
@@ -369,21 +401,21 @@ export function createAgent(d: AgentDeps) {
    * The approval requests the hook wrote to the turn's mailbox since `from` (P21.4), as events, and the offset past their last complete line.
    * A line that is not a request is passed over, as a line of the log is.
    */
-  async function mailbox(user: string, id: string, runner: Runner, proc: { sandbox: string; pid: string }, from: number): Promise<{ events: NewEvent[]; next: number } | undefined> {
+  async function mailbox(user: string, id: string, runner: Runner, proc: { sandbox: string; pid: string }, from: number, headless: HeadlessRun): Promise<{ events: NewEvent[]; next: number } | undefined> {
     const box = await ride(user, id, () => runner.poll(proc.sandbox, proc.pid, mailboxOf(id), from));
     if (box === undefined) return undefined;
     const end = box.chunk.lastIndexOf(NEWLINE) + 1;
     const events = box.chunk.subarray(0, end).toString("utf8").split(NEWLINE).flatMap((text): NewEvent[] => {
       const line = MailboxLine.safeParse(parseJson(text));
       if (!line.success) return [];
-      return [{ kind: EventKind.enum.approval_request, request: line.data.id, tool: line.data.tool, tool_kind: toolKindOf(line.data.tool), input: line.data.input }];
+      return [{ kind: EventKind.enum.approval_request, request: line.data.id, tool: line.data.tool, tool_kind: headless.toolKind(line.data.tool), input: line.data.input }];
     });
     return { events, next: from + end };
   }
 
-  async function follow(user: string, id: string, runner: Runner, proc: { sandbox: string; pid: string; logPath: string }, policy: PermissionMode): Promise<void> {
-    const normalize = createNormalizer();
-    const approvals = asksClient(policy);
+  async function follow(user: string, id: string, runner: Runner, proc: { sandbox: string; pid: string; logPath: string }, policy: PermissionMode, headless: HeadlessRun): Promise<void> {
+    const normalize = headless.normalizer();
+    const approvals = headless.allowedWithoutAsking(policy) !== null;
     /** The end of the mailbox's last complete line whose request is stored (P21.4). */
     let approvalsRead = turnById(db, user, id).approval_offset;
     /** The end of the last complete line whose events are stored: the offset a resumed pump starts from. */
@@ -430,7 +462,7 @@ export function createAgent(d: AgentDeps) {
       const quiet = events.length === 0 && poll.chunk.length === 0;
       // A tool call waiting for the client leaves the log quiet, so the mailbox is read then (P21.4).
       if (approvals && quiet) {
-        const box = await mailbox(user, id, runner, proc, approvalsRead);
+        const box = await mailbox(user, id, runner, proc, approvalsRead, headless);
         if (box === undefined) return;
         recordMailbox(db, user, turnById(db, user, id), box.events, box.next);
         approvalsRead = box.next;
@@ -440,7 +472,7 @@ export function createAgent(d: AgentDeps) {
     }
   }
 
-  return { create, setModel, startTurn, cancel, end, events, answer, check };
+  return { create, get, setModel, startTurn, cancel, end, events, answer, check, resume };
 }
 
 export type Agent = ReturnType<typeof createAgent>;

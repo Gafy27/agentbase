@@ -6,10 +6,10 @@
 // The base snapshot is built from the recipe the first time a connection needs it (provision.ts), in a builder sandbox of its own.
 
 import { InstaboxError, Sandbox } from "@insforge/instabox-sdk";
-import { SandboxGoneError } from "../ports.ts";
-import type { Config } from "../config.ts";
-import { imageName, TAG, type Driver } from "./adapter.ts";
-import { runSteps } from "./provision.ts";
+import { SandboxGoneError } from "../../ports.ts";
+import type { Config } from "../../config.ts";
+import { imageName, TAG, type Driver } from "../adapter.ts";
+import { runSteps } from "../provision.ts";
 
 /** P8.1 D5: every call takes the key the worker opened for it; nothing is read from the environment. */
 export function instaboxDriver(cfg: Config, apiKey: string, base: string): Driver {
