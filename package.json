@@ -1,12 +1,32 @@
 {
   "name": "agentbase",
   "version": "0.1.0",
-  "description": "agentbase control plane. Phase 1: P1.1 agent spec, P1.2 storage and keys, P1.3 session API. Phase 2: P2.1 turn worker.",
+  "description": "Self-hosted control plane that runs coding agents (Claude Code, Codex, Grok) in cloud sandboxes, from your terminal, editor or desktop.",
+  "license": "Apache-2.0",
+  "author": "Gabriel Varela",
+  "homepage": "https://github.com/Gafy27/agentbase#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Gafy27/agentbase.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Gafy27/agentbase/issues"
+  },
+  "keywords": [
+    "agents",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "sandbox",
+    "e2b",
+    "daytona",
+    "acp",
+    "cli"
+  ],
   "type": "module",
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
     "prepack": "npm run build",
-    "init": "node src/cli/bin.ts init",
     "start": "node src/api/main.ts",
     "cli": "node src/cli/bin.ts",
     "test": "node --test \"src/**/*.test.ts\" \"apps/ade/*.test.ts\"",
@@ -42,7 +62,8 @@
   "files": [
     "dist",
     "image",
-    "install.sh",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "NOTICE"
   ]
 }

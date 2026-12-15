@@ -1,0 +1,12 @@
+agentbase
+Copyright 2026 Gabriel Varela and the agentbase contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party material:
+
+- apps/desktop/src/assets/logos: the agent marks come from the Lobe Icons set (MIT License); the GitHub,
+  GitLab and Bitbucket marks come from Simple Icons (CC0 1.0). Sandbox provider and forge names and logos
+  are trademarks of their respective owners and are used only to identify the services agentbase
+  connects to. Their use does not imply endorsement.
+- Runtime dependencies are listed in package.json and apps/desktop/package.json and keep their own licenses.
