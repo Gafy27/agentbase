@@ -5,19 +5,30 @@ import { z } from "zod";
 
 export const Ade = z.object({
   name: z.string().regex(/^[a-z0-9-]+$/),
+  /** The name a window shows (the desktop app's ADE list). */
+  label: z.string().min(1),
   install: z.string().min(1),
   launch: z.string().min(1),
 });
 export type Ade = z.infer<typeof Ade>;
 
 const HERDR_INSTALLER = "https://herdr.dev/install.sh";
+const AMP_INSTALLER = "https://ampcode.com/install.sh";
 const USER_BIN = 'export PATH="$HOME/.local/bin:$PATH"';
+const AMP_BIN = 'export PATH="$HOME/.amp/bin:$HOME/.local/bin:$PATH"';
 
 export const ADES: readonly Ade[] = z.array(Ade).parse([
   {
     name: "herdr",
+    label: "Herdr",
     install: `${USER_BIN}; command -v herdr >/dev/null 2>&1 || curl -fsSL ${HERDR_INSTALLER} | sh`,
     launch: `${USER_BIN}; herdr`,
+  },
+  {
+    name: "ampcode",
+    label: "Ampcode",
+    install: `${AMP_BIN}; command -v amp >/dev/null 2>&1 || curl -fsSL ${AMP_INSTALLER} | bash`,
+    launch: `${AMP_BIN}; amp`,
   },
 ]);
 

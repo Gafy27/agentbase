@@ -23,19 +23,11 @@ export const REPO_CONNECTORS = ["github", "bitbucket"] as const;
 export const CLI_COMMAND = "agentbase";
 /** The Node.js executable that runs the ADE module from the source tree. */
 export const NODE_COMMAND = "node";
-/** The ADE module, relative to the agentbase repository named in desktop.json. */
+/** The ADE module, relative to the agentbase repository named in desktop.json. Its ADE records are apps/ade/ades.ts. */
 export const ADE_MODULE = "apps/ade/cli.ts";
-/** The settings file in the data folder that names the agentbase source tree. */
-export const DESKTOP_SETTINGS_FILE = "desktop.json";
 
-/** An ADE the app opens on a machine. `herdr` runs the ADE module; `t3code` is connected through the ACP adapter instead. */
-export const ADES = [
-  { name: "herdr", label: "Herdr", kind: "terminal" },
-  { name: "t3code", label: "T3 Code", kind: "acp" },
-] as const;
-
-/** The ACP client profile T3 Code uses (src/acp/profiles/t3code.ts), and the permission card it starts with. */
-export const ACP_PROFILE = { id: "t3code", permissions: "ask" } as const;
+/** The ACP client profile T3 Code uses (src/acp/profiles/t3code.ts), its label, and the permission card it starts with. */
+export const ACP_PROFILE = { id: "t3code", label: "T3 Code", permissions: "ask" } as const;
 
 /** How often the machines and the API state refresh (the tray and the Machines view). */
 export const POLL_MS = 5000;

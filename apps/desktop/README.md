@@ -23,8 +23,11 @@ your OS (on Linux: WebKitGTK 4.1, GTK 3 and libayatana-appindicator; see tauri.a
 - **Terminals** (ADE and sign-in) run in a pseudo-terminal the shell owns. The webview picks each terminal's id, so no early output is lost.
 - **zod checks** every reply from the API, every value from the shell, and `desktop.json`. A value that does not match is an error shown on
   screen, never used.
-- **No hardcoded values.** Names, providers, agents, ADEs and event names are in `src/constants.ts`. The host and port are read from
-  `config.json` by the shell, with the server's defaults in `src-tauri/src/config.rs`.
+- **Few hardcoded values.** Names, providers, agents and event names are in `src/constants.ts`. The ADEs are the records in
+  `apps/ade/ades.ts`, imported as they are, so the app and `apps/ade` cannot disagree. The dev port is read from `src-tauri/tauri.conf.json`
+  (`devUrl`). The host and port are read from `config.json` by the shell; when the file leaves them out, the shell uses the server's
+  defaults, which `src-tauri/src/config.rs` repeats because `init` writes only the token and the seal key. The provider and agent lists
+  repeat the server's registries (`src/sandbox/index.ts`, `src/agents/registry.ts`); a server route that returns them would remove the copy.
 - **Keys** are typed into password fields, cleared from the form before the request is awaited, and never shown again.
 
 ## Screens
@@ -36,14 +39,14 @@ your OS (on Linux: WebKitGTK 4.1, GTK 3 and libayatana-appindicator; see tauri.a
 - **Repositories**: GitHub and Bitbucket. Each connection's account and whether it works. Connect (the token is hidden) and disconnect.
 - **Chat**: start an agent session on a machine (optionally a repository URL), send turns, and see the events stream in. A tool call
   that needs approval shows Allow and Deny. Stop ends the turn; End session ends the session.
-- **ADEs**: Herdr runs `apps/ade` in a terminal: it installs Herdr on the machine and starts it. T3 Code shows the ACP card to add in
-  T3 Code (executable, arguments and profile), since T3 Code connects to `agentbase acp` itself.
+- **ADEs**: each ADE in `apps/ade/ades.ts` (Herdr, Ampcode) runs `apps/ade` in a terminal: it installs the ADE on the machine and starts
+  it. T3 Code shows the ACP card to add in T3 Code (executable, arguments and profile), since T3 Code connects to `agentbase acp` itself.
 - **Status**: API reachability, the address, whether a token was found (the value is never shown), and each machine's state.
 - **Tray**: the API state and each machine's state. Picking a machine opens it in the Machines view. Closing the window hides it; Quit ends the app.
 
 ## Setup for the ADE terminals
 
-Herdr needs the agentbase source folder, which the app cannot find on its own. Create `~/.agentbase/desktop.json`:
+The ADE terminals need the agentbase source folder, which the app cannot find on its own. Create `~/.agentbase/desktop.json`:
 
 ```json
 { "agentbaseRepo": "/absolute/path/to/agentbase" }

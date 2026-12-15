@@ -13,7 +13,7 @@ Create the machine in agentbase first. This module opens and pauses existing san
 
 ## Layout
 
-- `ades.ts`: the ADE records. Adding an ADE is one entry in `ADES`: an install command and a launch command.
+- `ades.ts`: the ADE records. Adding an ADE is one entry in `ADES`: a name, a label the desktop app shows, an install command and a launch command.
 - `state.ts`: reads machines and sealed provider keys from the server's database, using the server's seal key. Read-only.
 - `ops.ts`: start, pause and install, through the sandbox driver.
 - `terminal.ts`: the terminal. A provider with SSH credentials gets `ssh -t`; a provider with a pty gets its pty. Anything else is refused.

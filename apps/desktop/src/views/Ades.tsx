@@ -1,15 +1,16 @@
-// Open a machine in an ADE. Herdr runs in a terminal here: the agentbase ADE module installs it in the machine and starts it, the same
-// steps `apps/ade` runs in a terminal. T3 Code connects through the ACP adapter instead, so this shows the command and profile to add.
+// Open a machine in an ADE. The terminal ADEs are the records in apps/ade/ades.ts: the agentbase ADE module installs one on the machine
+// and starts it in a terminal here, the same steps `apps/ade` runs from a shell. T3 Code connects through the ACP adapter instead, so
+// its row shows the command and profile to add.
 
 import { useState } from "react";
-import { ACP_PROFILE, ADES, CLI_COMMAND, NODE_COMMAND, ADE_MODULE } from "../constants.ts";
+import { ADES, type Ade } from "../../../ade/ades.ts";
+import { ACP_PROFILE, CLI_COMMAND, NODE_COMMAND, ADE_MODULE } from "../constants.ts";
 import { desktopSettings } from "../tauri.ts";
 import { useLoad } from "../hooks.ts";
 import type { Machine } from "../schemas.ts";
 import { Button, Notice, PageTitle, Row, Section } from "../components/ui.tsx";
 import { Terminal } from "../components/Terminal.tsx";
 
-type Ade = (typeof ADES)[number];
 interface Opened { machine: string; ade: Ade; run: number }
 
 export function AdesView({ machines }: { machines: Machine[] }) {
@@ -25,22 +26,22 @@ export function AdesView({ machines }: { machines: Machine[] }) {
       {settings.error && <Notice tone="error">{settings.error}</Notice>}
       {settings.data === null && (
         <Notice>
-          Herdr needs the agentbase source folder. Add <code>{`{"agentbaseRepo": "/path/to/agentbase"}`}</code> to desktop.json in your agentbase data folder.
+          The ADEs need the agentbase source folder. Add <code>{`{"agentbaseRepo": "/path/to/agentbase"}`}</code> to desktop.json in your agentbase data folder.
         </Notice>
       )}
       {machines.length === 0 && <Notice>Create a machine first.</Notice>}
       {machines.map((m) => (
         <Section key={m.name} title={m.name}>
           {ADES.map((ade) => (
-            <Row key={ade.name} label={ade.label} hint={ade.kind === "acp" ? "Through the ACP adapter" : undefined}>
-              <Button
-                disabled={ade.kind === "terminal" && !repo}
-                onClick={() => (ade.kind === "acp" ? setAcp(m.name) : setOpened({ machine: m.name, ade, run: (opened?.run ?? 0) + 1 }))}
-              >
+            <Row key={ade.name} label={ade.label}>
+              <Button disabled={!repo} onClick={() => setOpened({ machine: m.name, ade, run: (opened?.run ?? 0) + 1 })}>
                 Open
               </Button>
             </Row>
           ))}
+          <Row label={ACP_PROFILE.label} hint="Through the ACP adapter">
+            <Button onClick={() => setAcp(m.name)}>Open</Button>
+          </Row>
         </Section>
       ))}
       {acp && <AcpCard machine={acp} />}
