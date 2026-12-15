@@ -153,3 +153,52 @@ test("a root command goes through the provider's own root exec when it has one, 
   const out = await sandbox.runAsRoot("x", "id -u").then((o) => o.trim(), (e: Error) => e.message);
   assert.ok(out === "0" || /no passwordless sudo/.test(out), out);
 });
+
+test("a provider that drops processes on a stop has its service loops started again on resume, and one still running left alone", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = mkdtempSync(join(tmpdir(), "revive-"));
+  const loop = (name: string) => {
+    const dir = join(home, ".local/share", `${name}-agentbase`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "run"), `#!/bin/sh\necho started >> "${dir}/started"\nsleep 30\n`);
+    return dir;
+  };
+  const gone = loop("gone"); // its pid is a process that is not its loop (a sandbox that came back numbers processes afresh)
+  const live = loop("live");
+  const pids: number[] = [];
+  try {
+    writeFileSync(join(gone, "pid"), `${process.pid}\n`);
+    const { stdout } = await run("sh", ["-c", `setsid sh "${live}/run" </dev/null >/dev/null 2>&1 & echo $!`]);
+    pids.push(Number(stdout.trim()));
+    await sleep(200);
+    writeFileSync(join(live, "pid"), `${pids[0]}\n`);
+    const started = readFileSync(join(live, "started"), "utf8");
+    const commands: string[] = [];
+    const exec = async (_id: string, command: string) => (await run("sh", ["-c", command], { env: { ...process.env, HOME: home } })).stdout;
+    const adapter = shellAdapter({ ...local, dropsProcesses: true, exec: (id, c) => (commands.push(c), exec(id, c)) }, recipe, Config.parse({}));
+    await adapter.resume("sbx");
+    await sleep(200);
+    pids.push(Number(readFileSync(join(gone, "pid"), "utf8").trim()));
+    assert.notEqual(pids[1], process.pid, "the loop whose pid was not its own is started again");
+    assert.equal(readFileSync(join(gone, "started"), "utf8"), "started\n");
+    assert.equal(readFileSync(join(live, "started"), "utf8"), started, "the running loop is not started a second time");
+    assert.equal(Number(readFileSync(join(live, "pid"), "utf8").trim()), pids[0]);
+    assert.equal(commands.length, 1);
+    // A provider that keeps its processes runs nothing on resume.
+    const kept: string[] = [];
+    await shellAdapter({ ...local, exec: async (_id, c) => (kept.push(c), "") }, recipe, Config.parse({})).resume("sbx");
+    assert.deepEqual(kept, []);
+    assert.ok(existsSync(join(gone, "log")));
+  } finally {
+    for (const pid of pids) {
+      try {
+        process.kill(-pid);
+      } catch {
+        // already gone
+      }
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+});

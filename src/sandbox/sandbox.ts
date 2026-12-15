@@ -23,12 +23,35 @@ export interface Limits {
 /** How a sandbox keeps a service running (src/ades/core.ts): a systemd unit, or a background process a loop restarts. */
 export type Supervisor = "systemd" | "process";
 
+/** One part of a provider's key, as a form asks for it: a secret part is typed hidden. */
+export interface KeyField {
+  readonly name: string;
+  readonly label: string;
+  readonly secret: boolean;
+}
+
+/**
+ * The key a provider with `keyFields` is given: its parts as one JSON object, in the fields' order. A form, the CLI and the release check
+ * build it here; the provider reads it back with its own schema. A part left empty is refused here, so a half-filled form stores nothing.
+ */
+export function composeKey(fields: readonly KeyField[], values: Record<string, string>): string {
+  const parts: Record<string, string> = {};
+  for (const f of fields) {
+    const value = (values[f.name] ?? "").trim();
+    if (!value) throw new Error(`${f.label} is empty`);
+    parts[f.name] = value;
+  }
+  return JSON.stringify(parts);
+}
+
 export interface SandboxProvider {
   /** The name the record, the API and the CLI use, as `e2b` or `boxd`. SANDBOX_LIST (src/sandbox/index.ts) holds every provider. */
   readonly name: string;
   /** What runs a service in the sandbox. A provider's image without systemd is `process`. */
   readonly supervisor: Supervisor;
   readonly limits: Limits;
+  /** The parts of the key, when it is more than one API key (an account's ids beside its token). Absent: the key is one API key. */
+  readonly keyFields?: readonly KeyField[];
   /** The driver for one call, built from the key the worker opened for it (P8.1 D5). The base is the recipe's image name (src/sandbox/provision.ts). */
   driver(cfg: Config, apiKey: string, base: string): Driver;
   /** One cheap read-only call with the key (P8.1 D4). The provider's own error, if any, is thrown as it is. */

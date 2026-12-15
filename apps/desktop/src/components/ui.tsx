@@ -11,6 +11,7 @@ import e2b from "../assets/logos/e2b.png";
 import daytona from "../assets/logos/daytona.png";
 import freestyle from "../assets/logos/freestyle.png";
 import instabox from "../assets/logos/instabox.svg";
+import vercel from "../assets/logos/vercel.svg";
 
 /** The logo of each agent, repository connector and sandbox provider, by the name the API uses. A name without a logo shows none. */
 const LOGOS: Record<string, string> = {
@@ -24,6 +25,7 @@ const LOGOS: Record<string, string> = {
   daytona,
   freestyle,
   instabox,
+  vercel,
 };
 
 export function Logo({ name, size = 18 }: { name: string; size?: number }) {

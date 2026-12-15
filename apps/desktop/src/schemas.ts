@@ -58,12 +58,20 @@ export const ConnectionSaved = z.object({ id: z.string(), connector: z.string() 
 /** GET /subscriptions: an agent login still in date. Its value is never listed. */
 export const Subscriptions = z.array(z.object({ provider: z.string(), expires_at: z.string() }));
 
-/** GET /sandbox-providers: the sizes each provider allows (src/sandbox/sandbox.ts): cpu and memory as pairs, as ranges, or fixed. */
+/** A part of a key that has parts (Vercel's team, project and token): a secret part is typed hidden. */
+export const KeyField = z.object({ name: z.string(), label: z.string(), secret: z.boolean() });
+export type KeyField = z.infer<typeof KeyField>;
+
+/**
+ * GET /sandbox-providers: the sizes each provider allows (src/sandbox/sandbox.ts): cpu and memory as pairs, as ranges, or fixed; and, for a
+ * provider whose key has parts, those parts, which the key form asks one by one.
+ */
 const Range = z.tuple([z.number(), z.number()]);
 export const SandboxSizes = z.array(
   z.object({
     name: z.string(),
     sizes: z.union([z.object({ pairs: z.array(Range) }), z.object({ cpu: Range, memory: Range }), z.object({ fixed: z.literal(true) })]),
+    keyFields: z.array(KeyField).optional(),
   }),
 );
 export type SandboxSizes = z.infer<typeof SandboxSizes>;

@@ -111,6 +111,19 @@ export const Config = z
     /** Boat (src/sandbox/boat/): its API. */
     boat: z.object({ api: z.url().default("https://boat.dev/api/v1") }).prefault({}),
     /**
+     * Vercel Sandbox (src/sandbox/vercel/): the image a base snapshot is built on (an Ubuntu image with Node and apt), the CPU it runs on
+     * (the recipe's downloads are amd64), the region (the project's own when unset), and how long one session may run before Vercel stops
+     * it. A stopped sandbox keeps its disk and starts again on the next call. 45 minutes is the Hobby plan's most; Pro allows 1440.
+     */
+    vercel: z
+      .object({
+        image: z.string().min(1).default("vercel/sandbox/universal"),
+        architecture: z.enum(["amd64", "arm64"]).default("amd64"),
+        region: z.string().min(1).optional(),
+        sessionMinutes: Positive.max(1440).default(45),
+      })
+      .prefault({}),
+    /**
      * Service ADEs (src/ades/core.ts): an app installed under `prefix` at a pinned version, linked onto PATH, run as a systemd unit on
      * `port`, and paired from the desktop app. One block per ADE; the ADE's own code and files are in its folder (src/ades/<name>/).
      */

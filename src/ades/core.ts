@@ -219,6 +219,25 @@ export function installScript(def: ServiceAdeDef, svc: ServiceAde, version: Vers
 
 /** How a sandbox keeps the service running (src/sandbox/sandbox.ts): `systemd` has a unit that restarts it and starts it at boot; `process` is a loop, started by the flows when it is not running. */
 
+/** Starts the process supervisor's loop for the service whose data directory is `$dir`, in its own session, and records its pid. */
+const START_LOOP = `setsid sh "$dir/run" </dev/null >>"$dir/log" 2>&1 & echo $! > "$dir/pid"`;
+
+/**
+ * Starts again every process-supervised service loop on the sandbox whose process is gone: for a provider whose stopped sandbox comes back
+ * with its disk and without its processes (Driver.dropsProcesses, src/sandbox/adapter.ts). A loop whose recorded pid still runs it is left
+ * alone. The pid is checked against the process's own command line, since a sandbox that came back numbers its processes afresh.
+ */
+export const REVIVE_LOOPS_SCRIPT = [
+  `for run in ${serviceDataDir({ name: "*" }).replace("$HOME", '"$HOME"')}/run; do`,
+  '  [ -f "$run" ] || continue',
+  '  dir=${run%/run}',
+  '  pid=$(cat "$dir/pid" 2>/dev/null || true)',
+  `  if [ -n "$pid" ] && tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qF "$run"; then continue; fi`,
+  `  ${START_LOOP}`,
+  "done",
+  "true",
+].join("\n");
+
 /** The shell test that is true while the service runs. */
 const running = (def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor): string =>
   supervisor === "systemd"
@@ -366,7 +385,7 @@ export function startScript(def: ServiceAdeDef, svc: ServiceAde, supervisor: Sup
       ? [
           'pid=$(cat "$dir/pid" 2>/dev/null || true)',
           '[ -n "$pid" ] && kill -- -"$pid" 2>/dev/null || true',
-          `setsid sh "$dir/run" </dev/null >>"$dir/log" 2>&1 & echo $! > "$dir/pid"`,
+          START_LOOP,
         ]
       : []),
     `for _ in $(seq ${svc.startSeconds}); do`,

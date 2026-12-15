@@ -11,7 +11,7 @@ import { AgentChoice, agentForLogin } from "../agents/registry.ts";
 import { ModelProvider } from "../credentials/credentials.ts";
 import { scrub } from "../credentials/credentials.ts";
 import { seal } from "../credentials/vault.ts";
-import { checkKey, SANDBOX_LIST, sandboxAdapters, sandboxNamed } from "../sandbox/index.ts";
+import { checkKey, composeKey, SANDBOX_LIST, sandboxAdapters, sandboxNamed } from "../sandbox/index.ts";
 import type { Adapters } from "../ports.ts";
 import { SandboxGoneError } from "../ports.ts";
 import { ProviderTimeoutError } from "../sandbox/adapter.ts";
@@ -45,7 +45,15 @@ import { adapterOf, runningSandbox } from "../session/interactive.ts";
 const MachineCreate = z.looseObject({ name: SandboxId, provider: ProviderName.optional() });
 const SubscriptionAdd = z.strictObject({ provider: ModelProvider, credentials: z.string().min(1) });
 // P8.1 D2: the key arrives once, in this body, and is never returned. Its shape is checked by the provider.
-const ProviderAdd = z.strictObject({ provider: KeyedProvider, name: ConnectionName.default(DEFAULT_CONNECTION), key: z.string().min(1) });
+/** A key as one string, or, for a provider whose key has parts (its keyFields), the parts by field name, which the service joins. */
+const ProviderAdd = z
+  .strictObject({
+    provider: KeyedProvider,
+    name: ConnectionName.default(DEFAULT_CONNECTION),
+    key: z.string().min(1).optional(),
+    fields: z.record(z.string(), z.string()).optional(),
+  })
+  .refine((b) => (b.key === undefined) !== (b.fields === undefined), { message: "send either key or fields" });
 // P12.1 D5, P15.1 D8: a secret connector takes its key once; an upstream connector takes its name, address and header.
 const ConnectionAdd = z.looseObject({ connector: ConnectorName });
 const ConnectionKey = z.strictObject({ key: z.string().min(1) });
@@ -132,11 +140,16 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
 
   "GET /providers": async (c) => [200, listConnections(c.db, c.user)],
   "POST /providers": async (c) => {
-    const { provider, name, key } = await body(c, ProviderAdd);
+    const { provider, name, key: given, fields } = await body(c, ProviderAdd);
+    const { keyFields } = sandboxNamed(provider);
+    if (fields && !keyFields) throw new KeyRefusedError(`a ${provider} key is one value: send it as key`);
+    const secrets = [given ?? "", ...Object.values(fields ?? {})].filter(Boolean);
+    let key: string;
     try {
+      key = given ?? composeKey(keyFields!, fields!);
       await c.probe(provider, key);
     } catch (err) {
-      throw new KeyRefusedError(`the ${provider} key was refused: ${scrub(err instanceof Error ? err.message : String(err), [key])}`);
+      throw new KeyRefusedError(`the ${provider} key was refused: ${scrub(err instanceof Error ? err.message : String(err), secrets)}`);
     }
     return [201, putConnection(c.db, c.user, provider, name, seal(c.session.secret, key))];
   },
@@ -147,7 +160,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
 
   "GET /subscriptions": async (c) => [200, listSubscriptions(c.db, c.user)],
   // The sizes each sandbox provider allows (src/sandbox/sandbox.ts), so a form offers only those.
-  "GET /sandbox-providers": async () => [200, SANDBOX_LIST.map((p) => ({ name: p.name, sizes: p.limits.sizes }))],
+  "GET /sandbox-providers": async () => [200, SANDBOX_LIST.map((p) => ({ name: p.name, sizes: p.limits.sizes, ...(p.keyFields && { keyFields: p.keyFields }) }))],
 
   // The login file of an agent, which the person copies into their sandboxes (src/agents/login.ts). The token is never sent back.
   "POST /subscriptions": async (c) => {

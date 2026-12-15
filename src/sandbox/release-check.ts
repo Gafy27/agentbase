@@ -14,7 +14,7 @@ import { DEFAULT_TIMEOUT_MINUTES, KeyedProvider, type SandboxRecord } from "./re
 import { Config } from "../config.ts";
 import { AGENT_LIST } from "../agents/registry.ts";
 import { imageName, rootExec, type Driver } from "./adapter.ts";
-import { driverFor } from "./index.ts";
+import { composeKey, driverFor, sandboxNamed } from "./index.ts";
 import { loadRecipe, Tool } from "./provision.ts";
 import { waitFor } from "./wait.ts";
 
@@ -181,7 +181,16 @@ async function main(): Promise<number> {
     return 1;
   }
   const keys: { provider: (typeof named)[number]; key: string }[] = [];
-  for (const provider of named) keys.push({ provider, key: await hiddenAnswer(`${provider} API key: `) });
+  for (const provider of named) {
+    // A key with parts (Vercel's team, project and token) is asked one part at a time, every part hidden, and joined as the service joins it.
+    const fields = sandboxNamed(provider).keyFields;
+    if (!fields) keys.push({ provider, key: await hiddenAnswer(`${provider} API key: `) });
+    else {
+      const values: Record<string, string> = {};
+      for (const field of fields) values[field.name] = await hiddenAnswer(`${provider} ${field.label}: `);
+      keys.push({ provider, key: composeKey(fields, values) });
+    }
+  }
   let failed = 0;
   for (const { provider, key } of keys) {
     const spec: SandboxRecord = { provider, cpu: null, memory_gib: null, timeout_minutes: DEFAULT_TIMEOUT_MINUTES, image: null, connection: null };

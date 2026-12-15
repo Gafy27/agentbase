@@ -68,6 +68,20 @@ test("a provider key is checked, sealed and never returned; a refused key is not
   assert.equal((await call("DELETE", "/providers/e2b")).status, 204);
 });
 
+test("a key with parts is sent as its fields, joined by the service, probed whole, and refused without echoing a part", async (t) => {
+  const call = await setup(t);
+  const listed = (await call("GET", "/sandbox-providers")).body as { name: string; keyFields?: { name: string; secret: boolean }[] }[];
+  assert.deepEqual(listed.find((p) => p.name === "vercel")?.keyFields?.map((f) => [f.name, f.secret]), [["teamId", false], ["projectId", false], ["token", true]]);
+  assert.equal(listed.find((p) => p.name === "e2b")?.keyFields, undefined);
+  const refused = await call("POST", "/providers", { provider: "vercel", fields: { teamId: "team_1", projectId: "prj_1", token: "vcp_secret" } });
+  assert.equal(refused.status, 422);
+  assert.ok(!refused.text.includes("vcp_secret"), refused.text);
+  assert.equal((await call("POST", "/providers", { provider: "vercel", fields: { teamId: "team_1", projectId: " ", token: "vcp_secret" } })).status, 422);
+  assert.equal((await call("POST", "/providers", { provider: "e2b", fields: { key: "e2b-good-key" } })).status, 422);
+  assert.equal((await call("POST", "/providers", { provider: "e2b", key: "e2b-good-key", fields: {} })).status, 400);
+  assert.deepEqual((await call("GET", "/providers")).body, []);
+});
+
 test("a subscription is stored only when it is a Claude Code login, and its token is never echoed (P3.3 D1, D2)", async (t) => {
   const call = await setup(t);
   assert.equal((await call("POST", "/subscriptions", { provider: "anthropic", credentials: "not a login" })).status, 400);

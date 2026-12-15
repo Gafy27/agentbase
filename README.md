@@ -2,7 +2,7 @@
 
 **Managed coding agents, from a YAML file to a live terminal chat.**
 
-Make a bot from a name, a harness and a model, and chat with it from your terminal. Every chat runs a real coding harness (Claude Code or Codex) inside its own cloud sandbox (E2B, Daytona, InstaBox, Freestyle, Agent37, boxd or Boat). The control plane stays outside the sandbox: it stores agents, sessions, messages and events in a local SQLite file, starts and pauses sandboxes, and streams everything the agent does back to you.
+Make a bot from a name, a harness and a model, and chat with it from your terminal. Every chat runs a real coding harness (Claude Code or Codex) inside its own cloud sandbox (E2B, Daytona, InstaBox, Freestyle, Agent37, boxd, Boat or Vercel). The control plane stays outside the sandbox: it stores agents, sessions, messages and events in a local SQLite file, starts and pauses sandboxes, and streams everything the agent does back to you.
 
 ```
  agentbase bot create <name> --harness claude-code --model <id>
@@ -10,7 +10,7 @@ Make a bot from a name, a harness and a model, and chat with it from your termin
  terminal ──► agentbase chat ──► session API ──► SQLite (sessions, messages, events)
                                       ▲                    │
                                       │ SSE event stream   ▼
-                                 worker ──► sandbox (E2B | Daytona | InstaBox | Freestyle | Agent37 | boxd | Boat)
+                                 worker ──► sandbox (E2B | Daytona | InstaBox | Freestyle | Agent37 | boxd | Boat | Vercel)
                                               └─ harness: Claude Code | Codex
 ```
 
@@ -31,7 +31,7 @@ Make a bot from a name, a harness and a model, and chat with it from your termin
 | **Agent specs** | One YAML file: harness, model, sandbox, instructions, MCP servers, permission rules, secrets, env. Every problem is reported at once, with its path. |
 | **Bots** | `bot create` makes a bot from a name, a harness and a model, with no instructions and no YAML. A bot uses the connections its sender has, and has one session, made by its first chat. `bot list` and `bot edit` show and change it. |
 | **Chat from a terminal** | `chat` opens a session, streams the agent's events live, and `stop` ends it. |
-| **Seven sandbox providers** | E2B, Daytona, InstaBox, Freestyle, Agent37, boxd and Boat, each behind the same adapter. Idle sandboxes pause after a grace period and resume on the next message. |
+| **Eight sandbox providers** | E2B, Daytona, InstaBox, Freestyle, Agent37, boxd, Boat and Vercel Sandbox, each behind the same adapter. Idle sandboxes pause after a grace period and resume on the next message. |
 | **Two harnesses** | Claude Code and Codex, run headless in a per-session folder. |
 | **Accounts** | Email and password signup, or Log in with Google (verified email, no password stored), Argon2id hashing (OWASP minimum), hashed server-side sessions, and a browser handoff that gives the CLI its token. |
 | **Machine access** | Organization API keys for scripts and CI, hashed at rest. |
@@ -50,7 +50,7 @@ The installer installs the `agentbase` command globally, creates the local token
 The one step that is yours: a sandbox provider key, which is added to your own provider account.
 
 ```bash
-agentbase provider add e2b        # or daytona, instabox, freestyle, agent37, boxd, boat; the key is asked for, hidden
+agentbase provider add e2b        # or daytona, instabox, freestyle, agent37, boxd, boat, vercel; the key is asked for, hidden (vercel asks for its team ID, project ID and token)
 ```
 
 The sandbox image is built automatically the first time a sandbox is created with that key.
@@ -195,7 +195,7 @@ src/
 │                 claude-code/, codex/ and grok/ (adapter, login, templates). Adding one: a folder, and one line in registry.ts.
 │                 Login custody, the model proxy and seeds are shared
 ├── session/      Session launch, workspaces, interactive terminals
-├── sandbox/      E2B, Daytona, InstaBox, Freestyle, Agent37, boxd and Boat adapters behind one interface
+├── sandbox/      E2B, Daytona, InstaBox, Freestyle, Agent37, boxd, Boat and Vercel adapters behind one interface
 ├── connectors/   GitHub, Bitbucket, Firecrawl and MCP connector definitions
 ├── cli/          The `agentbase` command-line client
 └── config.ts     The one config, read from ~/.agentbase/config.json
@@ -231,7 +231,7 @@ npm test             # node:test over src/**/*.test.ts
 npm run typecheck    # tsc -p tsconfig.json
 ```
 
-Stack: TypeScript on Node 22.5+, SQLite through `node:sqlite`, `zod` for every input boundary, `yaml` for specs, and the provider SDKs for E2B, Daytona, InstaBox, Freestyle, boxd and Boat (Agent37 has no SDK; its API client is in src/sandbox/agent37/client.ts).
+Stack: TypeScript on Node 22.5+, SQLite through `node:sqlite`, `zod` for every input boundary, `yaml` for specs, and the provider SDKs for E2B, Daytona, InstaBox, Freestyle, boxd, Boat and Vercel Sandbox (Agent37 has no SDK; its API client is in src/sandbox/agent37/client.ts).
 
 ## Scope
 

@@ -8,6 +8,7 @@ import type { Adapters } from "../ports.ts";
 import { shellAdapter, type Driver } from "./adapter.ts";
 import { agent37 } from "./agent37/index.ts";
 import { boat } from "./boat/index.ts";
+import { vercel } from "./vercel/index.ts";
 import { boxd } from "./boxd/index.ts";
 import { daytona } from "./daytona/index.ts";
 import { e2b } from "./e2b/index.ts";
@@ -16,9 +17,10 @@ import { instabox } from "./instabox/index.ts";
 import { loadRecipe } from "./provision.ts";
 import type { SandboxProvider } from "./sandbox.ts";
 
-export type { Limits, Sizes, SandboxProvider } from "./sandbox.ts";
+export type { KeyField, Limits, Sizes, SandboxProvider } from "./sandbox.ts";
+export { composeKey } from "./sandbox.ts";
 
-export const SANDBOX_LIST: readonly SandboxProvider[] = [e2b, daytona, instabox, freestyle, agent37, boxd, boat];
+export const SANDBOX_LIST: readonly SandboxProvider[] = [e2b, daytona, instabox, freestyle, agent37, boxd, boat, vercel];
 
 // One name per provider: a second one with the same name would make the lookups below ambiguous, so it fails at load.
 const NAMES = SANDBOX_LIST.map((p) => p.name);

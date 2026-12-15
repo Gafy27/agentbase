@@ -1,5 +1,5 @@
 # The service's base image (P3.1 D1, P6.1). Its name is agentbase-<first 12 hex of sha256 of the RUN steps below, ARGs filled in>, so a
-# changed step is a new image. InstaBox, Freestyle, Agent37, boxd and Boat build it from these RUN steps the first time a connection needs it; E2B and
+# changed step is a new image. InstaBox, Freestyle, Agent37, boxd, Boat and Vercel build it from these RUN steps the first time a connection needs it; E2B and
 # Daytona need it built from this file and published under that name (npm run release-check prints it). The image must hold no
 # sign-in (P6.1 D2). Harness versions are pinned because headless flags change between releases (P3.2 B-10): bump them here.
 FROM node:22-bookworm-slim

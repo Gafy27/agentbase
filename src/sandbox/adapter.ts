@@ -11,6 +11,7 @@ import { SandboxGoneError, type SandboxAdapter } from "../ports.ts";
 import { ensureImage, type ImageBuilder, type ImageSize, type Recipe, type Target } from "./provision.ts";
 import { quote } from "./shell.ts";
 import { waitFor } from "./wait.ts";
+import { REVIVE_LOOPS_SCRIPT } from "../ades/core.ts";
 import type { PortAddress } from "./port.ts";
 
 /** Providers size memory in MiB or GiB; a record names GiB. */
@@ -47,6 +48,11 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
   sshCredentials?: (id: string, publicKey: string, ttlSeconds: number) => Promise<SshCredentials>;
   /** True for a provider whose image fixes the size its sandboxes get (E2B): each size needs its own image (sizedImage). */
   sizedImages?: boolean;
+  /**
+   * True for a provider whose stopped sandbox comes back with its disk and without its processes. Its resume then starts again the
+   * process-supervised service loops whose process is gone (REVIVE_LOOPS_SCRIPT), so a paired ADE answers again without a new pairing.
+   */
+  dropsProcesses?: boolean;
 } &(ImageBuilder | { [K in keyof ImageBuilder]?: never }); // a provider whose image is built from image/Dockerfile has both members; one without has neither
 
 
@@ -113,7 +119,12 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
     ...raw,
     create: within(limit, "create", raw.create),
     suspend: sandboxCall("suspend", raw.suspend),
-    resume: sandboxCall("resume", raw.resume),
+    resume: raw.dropsProcesses
+      ? async (id: string) => {
+          await sandboxCall("resume", raw.resume)(id);
+          await sandboxCall("a service restart", raw.exec)(id, REVIVE_LOOPS_SCRIPT);
+        }
+      : sandboxCall("resume", raw.resume),
     // Destroying a sandbox the provider no longer has leaves it as the caller wants it: gone.
     destroy: async (id: string) => {
       try {

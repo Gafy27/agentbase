@@ -11,6 +11,7 @@ import { z } from "zod";
 import { agentNamed } from "../agents/registry.ts";
 import { Config, loadConfig, RANDOM_BYTES } from "../config.ts";
 import { ConnectionName, DEFAULT_CONNECTION, ProviderName, SandboxProviderName } from "../sandbox/record.ts";
+import type { KeyField } from "../sandbox/sandbox.ts";
 import { AgentSessionRow, ConnectionAccess, MachineKind, MachineRow, MachineStatus, ProviderConnection, ToolConnectionView } from "../storage/entities.ts";
 import { init as initStore, open } from "../storage/store.ts";
 import { api } from "./api.ts";
@@ -76,7 +77,7 @@ const AgentSessionView = AgentSessionRow.pick({ id: true, agent: true, repo: tru
 const DeviceMade = MachineView.extend({ token: z.string().min(1) });
 
 /**
- * `machines create <name> --provider <e2b|daytona|instabox|freestyle|agent37|boxd|boat> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`,
+ * `machines create <name> --provider <e2b|daytona|instabox|freestyle|agent37|boxd|boat|vercel> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`,
  * or `machines create <name> --provider device` (docs/device-sandboxes.md): a computer the owner runs the daemon on, whose token is shown once.
  */
 async function machinesCreate(args: string[]): Promise<void> {
@@ -138,11 +139,31 @@ function hiddenLine(question: string): Promise<string> {
   });
 }
 
-/** P8.1: the key is sent once, checked by the server, sealed and never printed or saved here. */
+/** Asks each field on the terminal: the plain ones first, then the secret ones hidden. Returns the answers by field name. */
+async function askFields(fields: readonly KeyField[]): Promise<Record<string, string>> {
+  const values: Record<string, string> = {};
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    for (const field of fields.filter((f) => !f.secret)) values[field.name] = (await rl.question(`${field.label}: `)).trim();
+  } finally {
+    rl.close();
+  }
+  for (const field of fields.filter((f) => f.secret)) values[field.name] = await hiddenLine(`${field.label}: `);
+  return values;
+}
+
+const SandboxProviderInfo = z.object({ name: z.string(), keyFields: z.array(z.object({ name: z.string(), label: z.string(), secret: z.boolean() })).optional() });
+
+/**
+ * P8.1: the key is sent once, checked by the server, sealed and never printed or saved here. A provider whose key has parts (its keyFields,
+ * as the service lists them) is asked one part at a time, the secret ones hidden.
+ */
 async function providerAdd([provider, name]: string[]): Promise<void> {
   const p = SandboxProviderName.parse(need(provider, "provider"));
-  const key = await hiddenLine(`${p} API key: `);
-  const saved = await api("POST", "/providers", ProviderConnection, { body: { provider: p, name: name ?? DEFAULT_CONNECTION, key } });
+  const fields = (await api("GET", "/sandbox-providers", z.array(SandboxProviderInfo))).find((info) => info.name === p)?.keyFields;
+  if (fields && !process.stdin.isTTY) throw new CliError("this needs a terminal, so the key is entered hidden");
+  const secret = fields ? { fields: await askFields(fields) } : { key: await hiddenLine(`${p} API key: `) };
+  const saved = await api("POST", "/providers", ProviderConnection, { body: { provider: p, name: name ?? DEFAULT_CONNECTION, ...secret } });
   console.log(`${saved.provider} connection ${saved.name} saved`);
 }
 
@@ -200,16 +221,9 @@ async function connect([name]: string[]): Promise<void> {
  * P15.1 D8: an address and its header are typed here, one field at a time, as the service lists them. A secret field is typed hidden, as a
  * key is, so it never comes from a flag, an argument or a pipe.
  */
-async function connectUpstream(name: string, fields: { name: string; label: string; secret: boolean }[]): Promise<void> {
+async function connectUpstream(name: string, fields: readonly KeyField[]): Promise<void> {
   if (!process.stdin.isTTY) throw new CliError(`connect ${name} needs a terminal, so the secret fields are entered hidden`);
-  const values: Record<string, string> = {};
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    for (const field of fields.filter((f) => !f.secret)) values[field.name] = (await rl.question(`${field.label}: `)).trim();
-  } finally {
-    rl.close();
-  }
-  for (const field of fields.filter((f) => f.secret)) values[field.name] = await hiddenLine(`${field.label}: `);
+  const values = await askFields(fields);
   const saved = await api("POST", "/connections", ToolSaved, { body: { connector: name, ...values } });
   console.log(`${name} connection ${saved.account ?? ""} saved${saved.host ? ` (${saved.host})` : ""}`);
 }
