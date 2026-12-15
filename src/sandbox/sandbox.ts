@@ -1,4 +1,4 @@
-// The one shape every sandbox provider is written to (src/sandbox/<name>/index.ts, listed in registry.ts). The record, the adapters, the key
+// The one shape every sandbox provider is written to (src/sandbox/<name>/index.ts, listed in src/sandbox/index.ts). The record, the adapters, the key
 // check, and the API reach a provider only through this interface and the registry, so no other code names one.
 
 import type { Config } from "../config.ts";
