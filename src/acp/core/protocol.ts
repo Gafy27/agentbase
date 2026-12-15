@@ -14,7 +14,10 @@ export const negotiate = (requested: number, preferred?: number): number => {
 export const Method = z.enum(["initialize", "session/new", "session/prompt", "session/cancel", "session/set_model", "session/update", "session/request_permission"]);
 export { StopReason } from "../../agent/events.ts";
 export const ContentType = z.enum(["text", "resource_link", "resource"]);
-export const SessionUpdate = z.enum(["agent_message_chunk"]);
+export const SessionUpdate = z.enum(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"]);
+/** ACP tool call states. `in_progress` is what a call is from its start until its end event arrives. */
+export const ToolCallStatus = z.enum(["in_progress", "completed", "failed"]);
+export const ToolContentType = z.enum(["content", "diff"]);
 
 /** The two options a permission request offers (P21.4). Each id is also the option's kind. */
 export const OptionId = z.enum(["allow_once", "reject_once"]);

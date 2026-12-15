@@ -8,7 +8,7 @@ import { redact } from "../../credentials/secret-scan.ts";
 import type { Handler } from "./rpc.ts";
 import { Cause } from "../../agent/failures.ts";
 import { failure } from "../failures.ts";
-import { ContentBlock, ContentType, InitializeParams, Method, messageOf, NewSessionParams, negotiate, OptionId, PermissionReply, PromptParams, RpcFailure, SessionRef, SessionUpdate, SetModelParams, StopReason, type StopReason as Reason } from "./protocol.ts";
+import { ContentBlock, ContentType, InitializeParams, Method, messageOf, NewSessionParams, negotiate, OptionId, PermissionReply, PromptParams, RpcFailure, SessionRef, SessionUpdate, SetModelParams, StopReason, ToolCallStatus, ToolContentType, type StopReason as Reason } from "./protocol.ts";
 import { repoRootOf, resolveProject } from "./project.ts";
 import { EventKind, type StoredEvent } from "../../agent/events.ts";
 import { Decision, PermissionMode } from "../../agent/approvals.ts";
@@ -88,11 +88,42 @@ export function createAdapter(opts: AdapterOptions) {
     if (!session) throw new RpcFailure(Protocol.rpc.invalidParams, `unknown session ${sessionId}`);
     return session;
   };
-  const say = (sessionId: string, text: string) =>
-    notify(Method.enum["session/update"], {
-      sessionId,
-      update: { sessionUpdate: SessionUpdate.enum.agent_message_chunk, content: { type: ContentType.enum.text, text } },
-    });
+  const update = (sessionId: string, body: Record<string, unknown>) => notify(Method.enum["session/update"], { sessionId, update: body });
+  const say = (sessionId: string, text: string, kind: typeof SessionUpdate.enum.agent_message_chunk | typeof SessionUpdate.enum.agent_thought_chunk = SessionUpdate.enum.agent_message_chunk) =>
+    update(sessionId, { sessionUpdate: kind, content: { type: ContentType.enum.text, text } });
+
+  /** Forwards the events that show the agent's work (its reasoning, tool calls and plan) as ACP updates. Returns false for any other kind. */
+  const show = (sessionId: string, event: StoredEvent): boolean => {
+    switch (event.kind) {
+      case EventKind.enum.thinking:
+        say(sessionId, event.text, SessionUpdate.enum.agent_thought_chunk);
+        return true;
+      case EventKind.enum.tool_start:
+        update(sessionId, {
+          sessionUpdate: SessionUpdate.enum.tool_call,
+          toolCallId: event.tool_id,
+          title: event.name,
+          kind: event.tool_kind,
+          status: ToolCallStatus.enum.in_progress,
+          rawInput: event.input,
+          ...(event.diff === undefined ? {} : { content: [{ type: ToolContentType.enum.diff, ...event.diff }] }),
+        });
+        return true;
+      case EventKind.enum.tool_end:
+        update(sessionId, {
+          sessionUpdate: SessionUpdate.enum.tool_call_update,
+          toolCallId: event.tool_id,
+          status: event.status,
+          content: event.output === "" ? [] : [{ type: ToolContentType.enum.content, content: { type: ContentType.enum.text, text: redact(event.output) } }],
+        });
+        return true;
+      case EventKind.enum.plan:
+        update(sessionId, { sessionUpdate: SessionUpdate.enum.plan, entries: event.entries.map((e) => ({ content: e.content, status: e.status, priority: "medium" })) });
+        return true;
+      default:
+        return false;
+    }
+  };
 
   const initialize: Handler = (params) => {
     const { protocolVersion } = InitializeParams.parse(params);
@@ -165,6 +196,7 @@ export function createAdapter(opts: AdapterOptions) {
       for await (const event of server.events(sessionId, session.lastEventId)) {
         session.lastEventId = event.id;
         if (event.kind === EventKind.enum.text) say(sessionId, event.text);
+        else if (show(sessionId, event)) continue;
         else if (event.kind === EventKind.enum.approval_request) void approve(sessionId, event);
         else if (event.kind === EventKind.enum.error) throw errorOf(event, machine);
         else if (event.kind === EventKind.enum.turn_end) {

@@ -106,6 +106,12 @@ async function fakeServer(): Promise<{ state: FakeState; url: string; close: () 
         // A tool call the hook holds: the turn waits for the answer, which the approvals route releases.
         emit({ kind: "approval_request", request: REQUEST, tool: "Bash", tool_kind: "execute", input: { command: "ls" } });
         held = new Promise<void>((done) => (release = done));
+      } else if (text === "steps") {
+        emit({ kind: "thinking", text: "let me look" });
+        emit({ kind: "tool_start", tool_id: "t1", name: "Edit", tool_kind: "edit", input: { file_path: "a" }, diff: { path: "a", oldText: "x", newText: "y" } });
+        emit({ kind: "tool_end", tool_id: "t1", status: "completed", output: "ok" });
+        emit({ kind: "plan", entries: [{ content: "ship", status: "pending" }] });
+        emit({ kind: "turn_end", reason: "end_turn" });
       } else if (text === "gone") {
         // The server stored an error whose code names a cause: the client gets that cause's one text (P21.5).
         emit({ kind: "error", code: "sandbox_gone", message: "the sandbox of laptop is gone; start a new session" });
@@ -440,6 +446,24 @@ test("--cwd: a session started from a folder that is no repository uses the pinn
   client.send({ id: 2, method: "session/new", params: { cwd: other, mcpServers: [] } });
   await client.next();
   assert.equal((fake.state.created[1] as { repo?: string }).repo, "https://github.com/acme/other.git", "a cwd inside a repository wins over the pinned one");
+});
+
+test("reasoning, tool calls and the plan stream to the client as ACP updates", async (t) => {
+  const repo = makeRepo(t);
+  pushed(repo);
+  const fake = await fakeServer();
+  t.after(fake.close);
+  const client = agent(fake.url);
+  t.after(() => client.end());
+  client.send({ id: 1, method: "session/new", params: { cwd: repo, mcpServers: [] } });
+  await client.next();
+  client.send({ id: 2, method: "session/prompt", params: { sessionId: "s1", prompt: [{ type: "text", text: "steps" }] } });
+  const updates = [(await client.next()).params.update, (await client.next()).params.update, (await client.next()).params.update, (await client.next()).params.update];
+  assert.deepEqual(updates[0], { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "let me look" } });
+  assert.deepEqual(updates[1], { sessionUpdate: "tool_call", toolCallId: "t1", title: "Edit", kind: "edit", status: "in_progress", rawInput: { file_path: "a" }, content: [{ type: "diff", path: "a", oldText: "x", newText: "y" }] });
+  assert.deepEqual(updates[2], { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "content", content: { type: "text", text: "ok" } }] });
+  assert.deepEqual(updates[3], { sessionUpdate: "plan", entries: [{ content: "ship", status: "pending", priority: "medium" }] });
+  assert.deepEqual(await client.next(), { jsonrpc: "2.0", id: 2, result: { stopReason: "end_turn" } });
 });
 
 test("a prompt goes up as text: links under the project become relative paths, embedded context is scanned", async (t) => {
