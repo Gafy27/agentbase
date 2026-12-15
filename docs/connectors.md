@@ -34,7 +34,7 @@ without any token in the environment or the repository config.
 
 For GitHub, a `gh` wrapper in the sandbox gives the GitHub CLI the same token, so `gh pr create` works.
 
-Limits today: GitHub Enterprise Server and Bitbucket Data Center are not supported; self-managed GitLab is.
+Self-managed forges: `agentbase connect github`, `gitlab` or `bitbucket` asks for an optional base URL (GitHub Enterprise Server, GitLab self-managed, Bitbucket Data Center; Bitbucket also asks for the token's username). Git's helper then answers for that host, `gh` is pointed at it (`GH_HOST`), and a Bitbucket Data Center sandbox gets `<base>/rest/api/latest` as `BITBUCKET_API_URL`.
 
 A token placed in the sandbox can be read by the agent. Scope it to what the agent should be able to do. Disconnecting
 removes it from agentbase; sandboxes that already received it keep it until the session ends, so revoke the token at

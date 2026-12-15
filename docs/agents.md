@@ -9,7 +9,7 @@ agentbase runs the agents' own CLIs in your sandboxes, signed in with your own l
 | Grok (`grok`) | `agentbase grok` | `agentbase login grok` | `~/.grok/auth.json` | no | yes | not yet |
 
 The agent CLI versions are pinned in [`image/Dockerfile`](../image/Dockerfile) (headless flags change between releases).
-The models each agent offers are listed by `GET /agents`; the first is the default. `defaultAgent` in
+The models each agent offers are listed by `GET /agents`; the first is the default. `agents.<name>.models` in config.json replaces them, and `image.args` overrides a pinned CLI version. `defaultAgent` in
 [configuration](configuration.md) picks the agent for a session that names none.
 
 ## How a login is used

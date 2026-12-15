@@ -20,8 +20,8 @@ what was deliberately kept.
 | 6. Dead code and experiments | 6 | 6 | 0 |
 | 7. Stale or wrong user-facing messages | 5 | 5 | 0 |
 | 8. Settings and defaults | 9 | 9 (in config) | 0 |
-| 9. Facts about third-party services | 8 | 0 | 8 |
-| **Total** | **49** | **41** | **8** |
+| 9. Second pass (kept items fixed) | 8 | 8 | 0 |
+| 10. Facts about outside services | 5 | n/a | 5 (overridable where they are settings) |
 
 ## 1. Registries duplicated in clients
 
@@ -114,23 +114,31 @@ These were already, or are now, in the config schema (`src/config.ts`) with docu
 | `src/config.ts:179` | Default agent | `defaultAgent` |
 | `src/sandbox/record.ts:27` | Default idle timeout, 10 minutes | Per machine: `--timeout-minutes` |
 
-## 9. Kept on purpose
+## 9. Fixed in the second pass (before the merge to main)
 
-| Now | Value | Why it stays |
+| Was | Now |
+|---|---|
+| T3 unit `t3-instabox` and probe dir `/usr/local/lib/instabox/activity.d` as config defaults | `ades.t3.unit` defaults to `agentbase-t3`; `ades.t3.probeDir` defaults to the provider's own activity directory (InstaBox: `instabox.activityProbeDir`), else `/usr/local/lib/agentbase/activity.d`. The T3 definition lists the old names (`legacy`); an install stops and removes the old unit and probe before starting the new one, and a running old unit counts as running, so a busy ADE is not moved (`src/ades/core.ts`, `serviceSettings`). |
+| Provider sizes and agent model lists only in code | Still each provider's and agent's own definition, now overridable: `sandbox.sizes`, `sandbox.defaultSizes`, `agents.<name>.models`. The registries apply them (`src/runtime.ts`); records are checked against the configured limits. |
+| Dockerfile CLI versions editable only in the file | ARG defaults stay in `image/Dockerfile` (one place); `image.args` overrides them for every provider (`renderDockerfile`); an unknown ARG is refused at start. |
+| Forge hosts `github.com`, `bitbucket.org` | GitHub and Bitbucket take a `base_url` like GitLab (GitHub Enterprise Server, Bitbucket Data Center, plus a Bitbucket `username`); `gh` gets `GH_HOST`/`GH_ENTERPRISE_TOKEN`; Data Center's REST API is `<base>/rest/api/latest`. Old connections keep the public defaults. |
+| Connector env `roles` / `needed` | Removed with `envShape`, `envRules`, `processEnv`. |
+| Scattered tunables (idle 10 min, login 365 days, device retry, machine sync, reattach, Boat command cap) | `sandbox.idleMinutes`, `limits.loginDays`, `timeouts.deviceRetrySeconds`, `timeouts.machineSyncSeconds`, `timeouts.reattachSeconds`, `boat.maxCommandSeconds`. |
+| Desktop logo map | Built from `apps/desktop/src/assets/logos/*` by file name. |
+| Hardcoding guard test marked `todo` | `src/config.test.ts` fails on a URL, a service hostname, a registry name outside its folder or registry, or a tunable constant outside `config.ts`. Its allowlist is four lines, each with a reason (a migration fact, AES-GCM lengths, a unit conversion). |
+
+## 10. True facts about outside services (kept)
+
+| Where | Value | Why |
 |---|---|---|
-| `src/config.ts:49,53` | T3 unit name `t3-instabox` and probe dir `/usr/local/lib/instabox/activity.d` | Configurable defaults. Renaming them would leave sandboxes that already run the old unit with two conflicting services. |
-| `src/config.ts:20-32` (`Protocol`) | JSON-RPC codes, HTTP statuses, secret file patterns, 1 MiB patch cap | Protocol constants and safety limits, not settings; written once. |
-| `src/connectors/git/github.ts:6`, `bitbucket.ts:7` | Hosts `github.com`, `bitbucket.org` | GitHub Enterprise Server and Bitbucket Data Center are not supported yet; the hosts are facts of the supported services, behind the git provider interface. GitLab takes a base URL (`gitlab.ts:9` default `https://gitlab.com`). |
-| `src/sandbox/*/index.ts`, `vercel/index.ts:11`, `boat/sizes.ts` | Each provider's sizes and timeout ranges | Facts of each provider's API, in that provider's folder; served by `GET /sandbox-providers`. |
-| `src/agents/*/index.ts` (`models`: claude-code:54, codex:32, grok:25) | Model ids | Facts of each agent CLI's version pinned in the image; served by `GET /agents`. |
-| `image/Dockerfile:9-12` | Agent CLI and `gh` versions | Pinned on purpose: headless flags change between releases. |
-| `src/api/server.ts:82` | Stored login lifetime, 365 days | The refresh token keeps the login current; a year bounds a forgotten login. |
-| `src/cli/main.ts:330` | Example connector names in `connect` help | Help text only; the CLI asks the server for the real list. |
+| `src/sandbox/*/index.ts`, `src/agents/*/index.ts` | Each provider's sizes and timeout ranges; each agent's models | Facts of the provider's API and the pinned CLI, in their own folders; overridable in config. |
+| `src/connectors/git/*.ts` | `https://github.com`, `https://gitlab.com`, `https://bitbucket.org` | Public defaults; a connection's `base_url` replaces them. |
+| `image/Dockerfile` | ARG defaults and the xAI installer URL | Pinned because headless flags change; overridable with `image.args`. |
+| `apps/ade/ades.ts` | herdr and Amp installer URLs | The vendors' own installers. |
+| `src/config.ts` (`Protocol`) | JSON-RPC codes, HTTP statuses, 1 MiB patch cap | Protocol constants and safety limits. |
 
-## Still to do
+## Left
 
-- `src/config.test.ts:74`: a test that fails on any literal outside the config schema is marked `todo` until the
-  remaining literals (mostly provider facts above) are classified in code.
-- `src/gateway/definition.ts:8`: connector env entries still declare `roles` (`api`, `worker`, `proxy`) from the
-  multi-process design. They have no effect in the single process and can be removed with the next connector change.
 - Devices are registered but not wired to sessions ([devices.md](devices.md)).
+- The guard test covers `src/`; `apps/` was checked by hand.
+- The CI workflow (`.github/workflows/ci.yml`) is not in the repo: pushing it needs a token with the `workflow` scope.

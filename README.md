@@ -114,6 +114,7 @@ the token and the sealing key; every other setting has a default, listed in
 | `host`, `port` | `127.0.0.1`, `3000` | where the API listens |
 | `gatewayPort` | `3001` | where the connector gateway listens |
 | `defaultAgent` | `claude-code` | the agent a session runs when it names none |
+| `sandbox.sizes`, `agents.*.models`, `image.args` | providers' and agents' own | override provider sizes, agent models and pinned CLI versions |
 | `connectors.*` | gateway hosts, public API URLs | Firecrawl, MCP and Bitbucket addresses |
 | `<provider>.*` | per provider | API endpoints, templates, regions |
 | `timeouts.*`, `limits.*`, `ssrf.*` | see the example | waits, retries and the gateway's address guard |
@@ -166,7 +167,6 @@ the HTTP API is not versioned yet. Known limits:
 
 - Headless (ACP) turns run Claude Code only; Codex and Grok are interactive.
 - Freestyle, Agent37, Boat and Vercel have no interactive terminal yet; use them through ACP.
-- GitHub Enterprise Server and Bitbucket Data Center are not supported (self-managed GitLab is).
 - Device machines can be registered and run the daemon, but sessions do not run on them yet.
 
 ## Contributing

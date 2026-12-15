@@ -17,7 +17,8 @@ A machine runs in a sandbox at one of these providers, in your own account. You 
 - **Terminal** is how `agentbase claude <machine>` attaches: **pty**, a terminal the server relays over a websocket;
   **ssh**, short-lived SSH credentials for a key the CLI generates. **Headless only** providers run agents through
   [ACP](acp.md) but have no interactive terminal yet.
-- **Idle timeout** (`--timeout-minutes`, default 10) is how long the sandbox runs with nothing attached before it pauses.
+- Sizes are each provider's own; `sandbox.sizes` and `sandbox.defaultSizes` in config.json override them ([configuration.md](configuration.md#sandbox-providers)).
+- **Idle timeout** (`--timeout-minutes`, default `sandbox.idleMinutes`, 10) is how long the sandbox runs with nothing attached before it pauses.
   Each provider also gets a hard lifetime (`timeouts.safetyNetMinutes`).
 - The **base image** is built on your account the first time it is needed (a few minutes, once per account). See
   [architecture.md](architecture.md#machines-and-sandboxes).
