@@ -1,4 +1,4 @@
-// Daytona (P3.1): paired, but its local runner is not written yet, so it has no `local`.
+// Daytona.
 
 import { Daytona } from "@daytonaio/sdk";
 import type { SandboxProvider } from "../sandbox.ts";

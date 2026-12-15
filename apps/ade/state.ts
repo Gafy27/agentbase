@@ -1,12 +1,17 @@
 // The machines and provider keys the server keeps, read from its database and sealed with its key. Read-only: nothing here writes to the
-// database or to the pairing store, so the server's own state is the only state this module uses.
+// database, so the server's own state is the only state this module uses.
 
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { settings } from "../../src/cli/config.ts";
+import { Config } from "../../src/config.ts";
 import { open } from "../../src/credentials/vault.ts";
 import { DEFAULT_CONNECTION } from "../../src/sandbox/record.ts";
 import { SandboxProviderName } from "../../src/sandbox/index.ts";
+
+/** Where this tool keeps its locks and run dirs: the "ade" folder in the server's data dir. */
+export const adeDir = (): string => join(Config.parse({}).dataDir, "ade");
 
 /** A machine the server knows: the provider and the sandbox its record names. */
 export const MachineRef = z.object({

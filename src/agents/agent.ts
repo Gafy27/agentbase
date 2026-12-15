@@ -1,9 +1,8 @@
-// The one shape every agent provider is written to (src/agents/<name>/index.ts, listed in registry.ts). The session code, the API, the CLI and
-// the local runner reach an agent only through this file and the registry. The config default and the storage migration name one agent.
+// The one shape every agent provider is written to (src/agents/<name>/index.ts, listed in registry.ts). The session code, the API and the CLI
+// reach an agent only through this file and the registry. The config default and the storage migration name one agent.
 
 import { z } from "zod";
 import type { ModelProvider } from "../credentials/credentials.ts";
-import type { Credential } from "./proxy.ts";
 import type { PermissionMode } from "../agent/approvals.ts";
 import type { NewEvent, ToolKind } from "../agent/events.ts";
 
@@ -73,29 +72,7 @@ export interface AgentLogin {
   terms?: string;
 }
 
-/** How a run's proxy reaches one agent's upstream (P19.2). The one upstream and the one header a credential goes in are fixed per agent. */
-export interface AgentProxy {
-  /** The one upstream the proxy forwards to (X3). */
-  upstream: string;
-  /** The paths the proxy serves when the config names none. Every other path is refused. */
-  paths: string[];
-  /** The variable the agent reads its base URL from, and the value it is given for the proxy's origin (http://127.0.0.1:port). */
-  baseUrlEnv: string;
-  baseUrl(origin: string): string;
-  /** The variable the agent reads its placeholder key from. */
-  keyEnv: string;
-  /** The one header a real credential goes in, as the upstream reads it. */
-  auth(credential: Credential): [string, string];
-}
 
-/** What a local run needs to start the agent in its terminal (src/local). */
-export interface LocalRun {
-  /** The proxy's origin as the sandbox's loopback sees it, e.g. http://127.0.0.1:8787. */
-  origin: string;
-  /** The placeholder key the sandbox's agent is given. It is not a secret: the real credential stays on this computer. */
-  key: string;
-  model: string;
-}
 
 /**
  * What a headless agent's runs need from the core (P21.3, P21.4): which tools a policy runs without asking, the ACP kind of each tool, and
@@ -127,14 +104,8 @@ export interface AgentProvider {
   /** The headless runs this agent makes (P21.3): a turn is one headless run with its prompt in a file. Null: interactive sessions only. */
   readonly headless: HeadlessRun | null;
   readonly login: AgentLogin;
-  readonly proxy: AgentProxy;
   /** Files a new session's config dir starts from, copied in when absent (src/agents/seed.ts). */
   readonly templates?: URL;
   /** The shell command for one launch (src/session/launch.ts). */
   command(spec: HarnessSpec, launch: Launch): string;
-  /**
-   * The part of a local run's terminal command that is the agent's: its first-run answers, whether to continue a conversation, and the
-   * launch with the proxy's origin and the placeholder key. The HOME and the wait for the relay are the run's (src/local/run.ts).
-   */
-  local(run: LocalRun): string;
 }

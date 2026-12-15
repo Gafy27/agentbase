@@ -1,6 +1,6 @@
 // Agent37 (https://www.agent37.com): Linux sandboxes in four shapes, 2 vCPU with 4 GB and 4 vCPU with 8, 16 or 32 GB. A free workspace gets
 // only the first; Agent37 refuses the others (403 tier_limit) until the account is topped up. Its base template's init is not documented, so a
-// service runs as a process a loop restarts. Not pairable: no local runner.
+// service runs as a process a loop restarts.
 
 import { Config } from "../../config.ts";
 import type { SandboxProvider } from "../sandbox.ts";

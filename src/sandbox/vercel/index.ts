@@ -1,6 +1,6 @@
 // Vercel Sandbox (https://vercel.com/docs/sandbox): Linux microVMs in a Vercel project, sized by vCPU with 2 GB of memory each. The plan
 // caps the size (Hobby 4 vCPUs, Pro 8, Enterprise 32) and a session's length (vercel.sessionMinutes); Vercel checks both when a sandbox is
-// made. The key is a team, a project and an access token (key.ts). Not pairable: no local runner.
+// made. The key is a team, a project and an access token (key.ts).
 
 import { Sandbox } from "@vercel/sandbox";
 import type { SandboxProvider } from "../sandbox.ts";

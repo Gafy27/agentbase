@@ -1,5 +1,5 @@
 // boxd (https://boxd.sh): microVMs in size classes of 1 vCPU and 4 GiB per step, up to 8 and 32. Its default image's init is not documented,
-// so a service runs as a process a loop restarts. Not pairable: no local runner.
+// so a service runs as a process a loop restarts.
 
 import { Boxd } from "@boxd-sh/sdk";
 import { Config } from "../../config.ts";

@@ -3,7 +3,6 @@
 import { Sandbox } from "@insforge/instabox-sdk";
 import type { SandboxProvider } from "../sandbox.ts";
 import { instaboxDriver } from "./driver.ts";
-import { instaboxProvider } from "./local.ts";
 
 export const instabox: SandboxProvider = {
   name: "instabox",
@@ -11,5 +10,4 @@ export const instabox: SandboxProvider = {
   limits: { sizes: { pairs: [[2, 4], [4, 8], [8, 16]] }, defaults: { cpu: 4, memory_gib: 8 }, timeout: { min: 5, max: 30 } },
   driver: instaboxDriver,
   check: (apiKey) => Sandbox.list({ apiKey }),
-  local: (apiKey, cfg) => instaboxProvider(apiKey, cfg),
 };

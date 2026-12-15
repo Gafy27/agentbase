@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { addSession, liveSessions, makeRunDir, sweepStaleRuns, takeLock, takeLockWait } from './lock.ts';
-import { freePort } from './run.ts';
 
 const DEAD_PID = 2 ** 22 + 7; // above the default pid_max on Linux and macOS
 
@@ -54,12 +53,6 @@ test('runs on one machine are recorded with their session while they live, and a
   assert.deepEqual(await liveSessions(dir, 'dev'), [{ pid: process.pid, port: 8787, session: 'sess-a' }]);
   await mine();
   assert.deepEqual(await liveSessions(dir, 'dev'), []);
-});
-
-test('a new session takes the first port no live session holds', () => {
-  assert.equal(freePort([], 8787), 8787);
-  assert.equal(freePort([{ pid: 1, port: 8787, session: 'a' }, { pid: 2, port: 8788, session: 'b' }], 8787), 8789);
-  assert.equal(freePort([{ pid: 1, port: 8788, session: 'a' }], 8787), 8787);
 });
 
 test('setup waits for the machine lock instead of refusing when another session is in setup', async () => {

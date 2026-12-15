@@ -1,5 +1,5 @@
 // Boat (https://boat.dev): Ubuntu VMs with systemd, in four machine types. large and xlarge need a paid Boat plan, which Boat checks when a
-// sandbox is made. Not pairable: no local runner.
+// sandbox is made.
 
 import { BoatApi, Configuration } from "@boatdev/sdk";
 import { Config } from "../../config.ts";

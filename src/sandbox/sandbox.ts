@@ -1,9 +1,7 @@
 // The one shape every sandbox provider is written to (src/sandbox/<name>/index.ts, listed in registry.ts). The record, the adapters, the key
-// check, the pairing and the local runner reach a provider only through this interface and the registry, so no other code names one.
+// check, and the API reach a provider only through this interface and the registry, so no other code names one.
 
 import type { Config } from "../config.ts";
-import type { Config as LocalConfig } from "../local/config.ts";
-import type { Provider as LocalProvider } from "../local/provider.ts";
 import type { Driver } from "./adapter.ts";
 
 /** Which sizes a provider allows: cpu and memory set together as one of `pairs`, each within its own range, or a computer's own (`fixed`). */
@@ -56,9 +54,4 @@ export interface SandboxProvider {
   driver(cfg: Config, apiKey: string, base: string): Driver;
   /** One cheap read-only call with the key (P8.1 D4). The provider's own error, if any, is thrown as it is. */
   check(apiKey: string): Promise<unknown>;
-  /**
-   * The local runner's provider for this key (src/local). Its presence is what makes a provider pairable: `agentbase pair` stores a key
-   * only for a provider the local runner can run a machine on. Absent when it cannot.
-   */
-  local?(apiKey: string, cfg: LocalConfig): LocalProvider;
 }

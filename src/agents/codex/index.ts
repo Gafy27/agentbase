@@ -3,7 +3,7 @@
 
 import { quote } from "../../sandbox/shell.ts";
 import { nativeDir } from "../paths.ts";
-import { ModelId, instructionText, type AgentProvider, type HarnessSpec, type Launch } from "../agent.ts";
+import { instructionText, type AgentProvider, type HarnessSpec, type Launch } from "../agent.ts";
 import { AUTH_FILE, fromApiKey, kindOf, localLogin, parseAuth, tokenOf } from "./login.ts";
 
 /**
@@ -21,16 +21,6 @@ const writeInstructions = (dir: string, spec: HarnessSpec) => `mkdir -p ${dir} &
 /** Codex's own home in a sandbox: the native directory the agent's login and instructions are in (src/agents/paths.ts). */
 const DIR = "codex";
 const HOME_DIR = nativeDir(DIR);
-
-/** The proxy's view of OpenAI's API: the one upstream, the base URL Codex reads (with its /v1), and the one header a credential goes in. */
-const PROXY: AgentProvider["proxy"] = {
-  upstream: "https://api.openai.com",
-  paths: ["/v1/responses"],
-  baseUrlEnv: "OPENAI_BASE_URL",
-  baseUrl: (origin) => `${origin}/v1`,
-  keyEnv: "OPENAI_API_KEY",
-  auth: ({ secret }) => ["authorization", `Bearer ${secret}`],
-};
 
 export const codex: AgentProvider = {
   name: "codex",
@@ -58,7 +48,6 @@ export const codex: AgentProvider = {
     kindOf,
   },
   headless: null,
-  proxy: PROXY,
   command(spec: HarnessSpec, launch: Launch) {
     const mcp = spec.mcp_servers.map(mcpOverride);
     if (launch.mode === "interactive") {
@@ -77,11 +66,5 @@ export const codex: AgentProvider = {
       ...mcp,
       `-- ${resumeId ? `${quote(resumeId)} ` : ""}${quote(prompt)}`,
     ].join(" ");
-  },
-  local({ origin, key, model }) {
-    // Codex keeps its conversations under the session's HOME. `resume --last` continues the latest one, and no picker opens.
-    const continuing = `if [ -n "$(ls -A "$HOME/.codex/sessions" 2>/dev/null)" ]; then RESUME="resume --last"; else RESUME=; fi`;
-    const env = `${PROXY.baseUrlEnv}=${PROXY.baseUrl(origin)} ${PROXY.keyEnv}=${key}`;
-    return `${continuing}; ${env} codex $RESUME -m ${ModelId.parse(model)} --dangerously-bypass-approvals-and-sandbox`;
   },
 };

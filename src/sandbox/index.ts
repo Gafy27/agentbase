@@ -30,8 +30,6 @@ if (duplicate !== undefined) throw new Error(`two sandbox providers share the na
 /** The names a record, the API and the CLI may give. */
 export const SandboxProviderName = z.enum(NAMES as [string, ...string[]]);
 export type SandboxProviderName = z.infer<typeof SandboxProviderName>;
-/** The names `agentbase pair` takes: the providers the local runner can run a machine on (`local`, src/sandbox/sandbox.ts). */
-export const PairableName = z.enum(SANDBOX_LIST.filter((p) => p.local !== undefined).map((p) => p.name) as [string, ...string[]]);
 
 /** The provider with this name. Throws when there is none. */
 export const sandboxNamed = (name: string): SandboxProvider => {
