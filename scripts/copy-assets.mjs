@@ -17,9 +17,6 @@ function walk(dir) {
 }
 walk(src);
 
-// The sandbox relay is shipped as TypeScript and copied as it is: the local runner reads both modules at run time (src/local/relay/local.ts).
-for (const name of ["frame.ts", "sandbox.ts"]) cpSync(join(src, "local/relay", name), join(dist, "local/relay", name));
-
 // The build deletes dist, so a command's file loses its executable bit each time. Every `bin` target in package.json is made executable.
 const { bin } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 for (const target of Object.values(bin)) chmodSync(join(root, target), 0o755);
