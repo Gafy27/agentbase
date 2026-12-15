@@ -6,14 +6,14 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { listen } from "../../gateway/test-http.ts";
 import githubDefinition from "./definition.ts";
 import { githubHooks } from "./hooks.ts";
-import { CACHE_FILE, GH_WRAPPER_SOURCE, GIT_HELPER_SOURCE, HELPER_DIR } from "./sandbox-files.ts";
+import { CACHE_FILE, GH_WRAPPER, GH_WRAPPER_SOURCE, GIT_HELPER, GIT_HELPER_SOURCE, GIT_SYSTEM_CONFIG, GIT_SYSTEM_CONFIG_SOURCE, HELPER_DIR } from "./sandbox-files.ts";
 
 /** Two personal tokens the stand-in knows: one may read and write contents, the other only read. Anything else is refused. */
 const WRITE_TOKEN = "github_pat_write_0123456789abcdefghij";
@@ -275,6 +275,28 @@ test("gh gets the token for its own run only: the wrapper sets GH_TOKEN for the 
   assert.equal(ran.out.trim(), WRITE_TOKEN);
   const none = await run(join(wrapDir, "gh"), ["api", "user"], { ...env, AGENTBASE_GITHUB_CACHE: join(w.cacheDir, "absent.json") });
   assert.notEqual(none.code, 0, "gh does not run without a token");
+});
+
+test("the system files put git's helper and gh's wrapper where every shell finds them, with no token in them (docs/tokens-on-demand.md)", () => {
+  const system = githubHooks().systemFiles!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "", key: WRITE_TOKEN });
+  const config = system.find((f) => f.path === GIT_SYSTEM_CONFIG)!;
+  const wrapper = system.find((f) => f.path === GH_WRAPPER)!;
+  assert.equal(config.mode, "644");
+  assert.equal(wrapper.mode, "755");
+  assert.equal(GH_WRAPPER, "/usr/local/bin/gh", "gh's wrapper sits on the PATH of login and non-login shells alike");
+  assert.ok(!system.some((f) => f.content.includes(WRITE_TOKEN)), "no system file carries the token");
+});
+
+test("git finds its helper from the system config alone, with no sandbox environment: a plain shell has it too", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agb-sys-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config = join(dir, "gitconfig");
+  writeFileSync(config, GIT_SYSTEM_CONFIG_SOURCE);
+  const got = spawnSync("git", ["config", "-f", config, "--get-all", "credential.https://github.com.helper"], { encoding: "utf8" });
+  assert.equal(got.status, 0, got.stderr);
+  assert.deepEqual(got.stdout.split("\n").slice(0, -1), ["", GIT_HELPER], "the reset first, then the helper by absolute path");
+  const pathed = spawnSync("git", ["config", "-f", config, "--get", "credential.https://github.com.useHttpPath"], { encoding: "utf8" });
+  assert.equal(pathed.stdout.trim(), "true");
 });
 
 test("the token file is owner-only once placed (D7)", async (t) => {
