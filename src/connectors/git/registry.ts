@@ -1,12 +1,13 @@
 // The git provider registry. Shared sandbox injection and proxy auth look up providers here; nothing else hardcodes a forge.
 
+import { bitbucketGitProvider } from "./bitbucket.ts";
 import { githubGitProvider } from "./github.ts";
 import { gitlabGitProvider } from "./gitlab.ts";
 import type { Auth } from "../../gateway/definition.ts";
 import type { GitProvider } from "./provider.ts";
 
 /** Every registered git provider, in stable order. */
-export const gitProviders: readonly GitProvider[] = [githubGitProvider, gitlabGitProvider];
+export const gitProviders: readonly GitProvider[] = [githubGitProvider, gitlabGitProvider, bitbucketGitProvider];
 
 const byId = new Map(gitProviders.map((p) => [p.id, p]));
 

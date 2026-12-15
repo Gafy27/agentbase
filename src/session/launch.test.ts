@@ -54,6 +54,9 @@ test("a Bitbucket key goes to the sandbox itself, never a placeholder or the gat
   assert.equal(plan.env.BITBUCKET_API_KEY, "bb-test-key");
   assert.equal(plan.env.BITBUCKET_API_URL, Config.parse({}).connectors.AGENTBASE_BITBUCKET_API);
   assert.ok(!Object.values(plan.env).some((v) => /^agb_/.test(v)), "no placeholder for a direct connector");
+  // Bitbucket is also a git provider: the helper answers for bitbucket.org with x-token-auth.
+  assert.ok(plan.files.some((f) => f.path.endsWith("bitbucket.json") && f.content.includes("bb-test-key")));
+  assert.ok(Object.values(plan.env).some((v) => String(v).includes("bitbucket.org")));
 });
 
 test("a GitHub connection with no token (an App install) is skipped, and a token connection beside it is used", async (t) => {

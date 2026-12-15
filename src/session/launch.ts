@@ -101,9 +101,11 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
     const placeholder = mintPlaceholder(db, input.user, input.machine, tool.name, tool.connection.id, tool.scope, input.session);
     const given = { address: tool.address, placeholder, connection: tool.connection, scope: tool.scope, session: input.session, key: tool.key };
     // Git providers share one helper and one gitconfig; assemble them together so hosts do not overwrite each other.
+    // Still apply the connector's sandbox env (Bitbucket's API key/URL) before the shared git block overwrites GIT_CONFIG_*.
     if (isGitProvider(tool.name) && tool.key !== undefined) {
       const provider = gitProvider(tool.name)!;
       gitBindings.push({ provider, token: tool.key, details: tool.connection.details });
+      Object.assign(env, tool.hooks.sandbox?.(given) ?? {});
       servers.push(...(tool.hooks.servers?.({ address: tool.address, placeholder, connection: tool.connection }) ?? []));
       continue;
     }

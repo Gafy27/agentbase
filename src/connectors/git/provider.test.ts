@@ -6,28 +6,33 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
+import { bitbucketGitProvider } from "./bitbucket.ts";
 import { githubGitProvider } from "./github.ts";
 import { gitlabGitProvider, gitlabApiBearerAuth } from "./gitlab.ts";
 import { gitProvider, gitProviderForHost, gitProviders, isGitProvider, proxyAuthFor } from "./registry.ts";
 import { CACHE_DIR, GIT_HELPER, GIT_HELPER_SOURCE, assembleGitSandbox, sandboxEnv, sandboxFiles } from "./sandbox.ts";
 
-test("both providers are registered and look up by id", () => {
-  assert.deepEqual(gitProviders.map((p) => p.id), ["github", "gitlab"]);
+test("all forge providers are registered and look up by id", () => {
+  assert.deepEqual(gitProviders.map((p) => p.id), ["github", "gitlab", "bitbucket"]);
   assert.equal(gitProvider("github"), githubGitProvider);
   assert.equal(gitProvider("gitlab"), gitlabGitProvider);
+  assert.equal(gitProvider("bitbucket"), bitbucketGitProvider);
   assert.equal(isGitProvider("github"), true);
+  assert.equal(isGitProvider("bitbucket"), true);
   assert.equal(isGitProvider("firecrawl"), false);
 });
 
-test("host matching: github.com, gitlab.com, and a self-managed base URL", () => {
+test("host matching: github.com, gitlab.com, bitbucket.org, and a self-managed GitLab base URL", () => {
   assert.deepEqual(githubGitProvider.hosts(), ["github.com"]);
   assert.deepEqual(gitlabGitProvider.hosts(), ["gitlab.com"]);
+  assert.deepEqual(bitbucketGitProvider.hosts(), ["bitbucket.org"]);
   assert.deepEqual(
     gitlabGitProvider.hosts({ provider: "gitlab", base_url: "https://git.example.com/gitlab" }),
     ["git.example.com"],
   );
   assert.equal(gitProviderForHost("github.com")?.id, "github");
   assert.equal(gitProviderForHost("gitlab.com")?.id, "gitlab");
+  assert.equal(gitProviderForHost("bitbucket.org")?.id, "bitbucket");
   assert.equal(
     gitProviderForHost("git.example.com", { gitlab: { provider: "gitlab", base_url: "https://git.example.com" } })?.id,
     "gitlab",
@@ -35,16 +40,19 @@ test("host matching: github.com, gitlab.com, and a self-managed base URL", () =>
   assert.equal(gitProviderForHost("example.com"), undefined);
 });
 
-test("HTTPS credential shapes: GitHub x-access-token, GitLab oauth2", () => {
+test("HTTPS credential shapes: GitHub x-access-token, GitLab oauth2, Bitbucket x-token-auth", () => {
   assert.deepEqual(githubGitProvider.httpsCredential("tok"), { username: "x-access-token", password: "tok" });
   assert.deepEqual(gitlabGitProvider.httpsCredential("tok"), { username: "oauth2", password: "tok" });
+  assert.deepEqual(bitbucketGitProvider.httpsCredential("tok"), { username: "x-token-auth", password: "tok" });
 });
 
-test("proxy auth: GitHub basic/bearer, GitLab oauth2 / PRIVATE-TOKEN (Bearer also available)", () => {
+test("proxy auth: GitHub basic/bearer, GitLab oauth2 / PRIVATE-TOKEN, Bitbucket x-token-auth / bearer", () => {
   assert.deepEqual(proxyAuthFor("github", "git"), { basic: "x-access-token" });
   assert.equal(proxyAuthFor("github", "api"), "bearer");
   assert.deepEqual(proxyAuthFor("gitlab", "git"), { basic: "oauth2" });
   assert.deepEqual(proxyAuthFor("gitlab", "api"), { header: "PRIVATE-TOKEN" });
+  assert.deepEqual(proxyAuthFor("bitbucket", "git"), { basic: "x-token-auth" });
+  assert.equal(proxyAuthFor("bitbucket", "api"), "bearer");
   assert.equal(gitlabApiBearerAuth(), "bearer");
   assert.throws(() => proxyAuthFor("nope", "git"), /no git provider/);
 });
