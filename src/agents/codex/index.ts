@@ -55,6 +55,7 @@ export const codex: AgentProvider = {
     local: localLogin,
     kindOf,
   },
+  headless: false,
   proxy: PROXY,
   command(spec: HarnessSpec, launch: Launch) {
     const mcp = spec.mcp_servers.map(mcpOverride);

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claudeCode } from "./claude-code/index.ts";
 import { codex } from "./codex/index.ts";
+import { grok } from "./grok/index.ts";
 import { AGENT_LIST, agentForLogin, agentNamed } from "./registry.ts";
 import { HarnessSpec } from "./agent.ts";
 
@@ -86,11 +87,12 @@ test("codex interactive: its own config dir as CODEX_HOME, the instructions besi
 });
 
 test("the registry holds each agent once, by name, and maps its login provider to it", () => {
-  assert.deepEqual(AGENT_LIST.map((a) => a.name), ["claude-code", "codex"]);
+  assert.deepEqual(AGENT_LIST.map((a) => a.name), ["claude-code", "codex", "grok"]);
   assert.equal(agentNamed("codex"), codex);
   assert.throws(() => agentNamed("nope"), /no agent named nope/);
   assert.equal(agentForLogin("anthropic"), claudeCode);
   assert.equal(agentForLogin("openai"), codex);
+  assert.equal(agentForLogin("xai"), grok);
 });
 
 test("codex login: an API key or a sign-in's tokens, and the token a refresh keeps", () => {
@@ -101,4 +103,21 @@ test("codex login: an API key or a sign-in's tokens, and the token a refresh kee
   assert.throws(() => codex.login.parse("{}"), /neither an API key nor tokens/);
   assert.equal(codex.login.kindOf("sk-proj-abc"), "api-key");
   assert.equal(codex.login.kindOf("sk-ant-api03-abc"), null, "an Anthropic key is not an OpenAI one");
+});
+
+test("grok: its home is the session's config dir (GROK_HOME), resume continues it, and a headless run or MCP servers are refused", () => {
+  const dir = '"$HOME/.agentbase/sessions/0b6f2c1e-2d4a-4c55-9a0e-6f1f2a3b4c5d/grok"';
+  const command = grok.command({ ...spec, run: { agent: "grok", model: { id: "grok-build" } }, mcp_servers: [], permissions: { allow: [], deny: [] } }, { mode: "interactive", harnessSession: { id: "s-4", resume: true }, configDir: dir });
+  assert.ok(command.endsWith(`GROK_HOME=${dir} grok --continue -m 'grok-build' --always-approve`), command);
+  assert.throws(() => grok.command(spec, { mode: "interactive", harnessSession: { id: "s-5", resume: false }, configDir: dir }), /no MCP servers/);
+  assert.throws(() => grok.command(asCodex, { mode: "turn", prompt: "go", resumeId: null }), /no turn launch yet/);
+  assert.equal(grok.headless, false);
+  assert.equal(claudeCode.headless, true);
+});
+
+test("grok login: an xai- API key, and the token a refresh keeps", () => {
+  assert.equal(grok.login.kindOf("xai-abc"), "api-key");
+  assert.equal(grok.login.kindOf("sk-proj-abc"), null, "an OpenAI key is not an xAI one");
+  assert.equal(grok.login.tokenOf(JSON.stringify({ XAI_API_KEY: "xai-1" })), "xai-1");
+  assert.throws(() => grok.login.parse("{}"), /XAI_API_KEY/);
 });

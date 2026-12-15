@@ -48,6 +48,7 @@ export const claudeCode: AgentProvider = {
     { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
     { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
   ],
+  headless: true,
   templates: new URL("./templates/", import.meta.url),
   login: {
     provider: "anthropic",

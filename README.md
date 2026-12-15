@@ -192,7 +192,8 @@ src/
 ├── storage/      SQLite schema (schema.sql), typed store, entities
 ├── credentials/  AES-256-GCM vault for subscription tokens; secret scanner
 ├── agents/       The agent provider interface (agent.ts), the registry, and one folder per agent:
-│                 claude-code/ and codex/ (adapter, login, templates). Login custody, the model proxy and seeds are shared
+│                 claude-code/, codex/ and grok/ (adapter, login, templates). Adding one: a folder, and one line in registry.ts.
+│                 Login custody, the model proxy and seeds are shared
 ├── session/      Session launch, workspaces, interactive terminals
 ├── sandbox/      E2B, Daytona, InstaBox and Freestyle adapters behind one interface
 ├── connectors/   GitHub, Bitbucket, Firecrawl and MCP connector definitions

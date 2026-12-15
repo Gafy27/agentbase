@@ -122,8 +122,8 @@ test("the check names each cause that would stop a session: here Claude is missi
   const checked = await call("POST", "/machines/dev/check");
   assert.equal(checked.status, 200);
   assert.deepEqual(checked.body.machine, { name: "dev", kind: "sandbox", state: "ready" });
-  // The fake sandbox prints nothing for `command -v claude`, so the one finding is that Claude Code is not installed on the machine.
-  assert.deepEqual(checked.body.findings, [{ cause: "claude_missing", detail: "dev" }]);
+  // The fake sandbox prints nothing for `command -v claude`, so the one finding is that the agent is not installed on the machine.
+  assert.deepEqual(checked.body.findings, [{ cause: "agent_missing", detail: "dev" }]);
 
   const unknown = await call("POST", "/machines/nope/check");
   assert.equal(unknown.status, 404);

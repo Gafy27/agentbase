@@ -95,7 +95,7 @@ export interface LocalRun {
 }
 
 export interface AgentProvider {
-  /** The name the spec, the API and the CLI use: `claude-code`, `codex`. */
+  /** The name the spec, the API and the CLI use: `claude-code`, `codex`, `grok`. */
   readonly name: string;
   /** The command the agent runs as, which the sandbox image must have on its PATH (src/sandbox/provision.ts). */
   readonly binary: string;
@@ -103,6 +103,8 @@ export interface AgentProvider {
   readonly dir: string;
   /** The models this agent runs. The first is the default. */
   readonly models: readonly AgentModel[];
+  /** Whether the agent runs headless: a turn is one headless run with its prompt in a file (P21.3). An agent without it runs interactive sessions only. */
+  readonly headless: boolean;
   readonly login: AgentLogin;
   readonly proxy: AgentProxy;
   /** Files a new session's config dir starts from, copied in when absent (src/agents/seed.ts). */

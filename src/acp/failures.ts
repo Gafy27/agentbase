@@ -13,7 +13,7 @@ const TEXT: Record<Cause, (detail: string) => string> = {
   machine_offline: (machine) => `Machine "${machine}" is offline. Start its daemon: agentbase daemon --token <token>`,
   provider_down: (message) => `${message}. The work is safe; send the message again.`,
   sandbox_gone: (machine) => `The sandbox for "${machine}" was removed. Start a new thread.`,
-  claude_missing: (machine) => `claude is not installed on "${machine}".`,
+  agent_missing: (machine) => `The agent is not installed on "${machine}".`,
   login_missing: (machine) => `No Claude login is stored for "${machine}". Run: agentbase login claude`,
 };
 
