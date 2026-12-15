@@ -6,6 +6,7 @@
 // provider needs: E2B and Daytona have it published by hand under that name; the providers that build it from the recipe's RUN steps
 // (InstaBox, Freestyle, Agent37, boxd, Boat) build it here if it is missing.
 
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -15,6 +16,7 @@ import { AGENT_LIST } from "../agents/registry.ts";
 import { imageName, rootExec, type Driver } from "./adapter.ts";
 import { driverFor } from "./index.ts";
 import { loadRecipe, Tool } from "./provision.ts";
+import { waitFor } from "./wait.ts";
 
 /** Not a machine id, so a listing of machines never picks up the check's sandbox (adapter.ts list). */
 export const CHECK_TAG = "release-check";
@@ -55,6 +57,78 @@ const PROBES: Probe[] = [
   },
 ];
 
+/**
+ * A published port, checked end to end: a stand-in service runs behind it with T3's preload, and a request signed the way the desktop
+ * app signs one must reach it as the published address (the host and scheme a DPoP proof is checked against). The finding names the
+ * headers the provider's edge sent, so a provider that forwards the host some new way shows up here, not as a failed pairing.
+ */
+export interface PublishedCheck {
+  /** The port to publish: the one T3 serves on. */
+  port: number;
+  timeoutMs: number;
+  pollMs: number;
+}
+
+const PRELOAD = readFileSync(new URL("../ades/t3/forwarded-host.cjs", import.meta.url), "utf8");
+const ECHO = readFileSync(new URL("./release-check/echo-server.cjs", import.meta.url), "utf8");
+const b64 = (s: string) => Buffer.from(s).toString("base64");
+
+const Echo = z.object({ sent: z.record(z.string(), z.string()).nullable(), host: z.string().nullable(), proto: z.string().nullable() });
+
+/** A proof shaped like the desktop app's, for its htu claim: the stand-in does not verify it, and nothing is signed. */
+function proofFor(url: string): string {
+  const part = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  return `${part({ typ: "dpop+jwt", alg: "ES256" })}.${part({ htm: "GET", htu: url, iat: Math.floor(Date.now() / 1000), jti: "release-check" })}.release-check`;
+}
+
+async function checkPublished(driver: Driver, id: string, published: PublishedCheck): Promise<Finding> {
+  const check = "published port";
+  if (!driver.publishPort) return { check, ok: true, detail: "this provider publishes no ports" };
+  const dir = (
+    await driver.exec(
+      id,
+      [
+        "d=$(mktemp -d)",
+        `printf %s '${b64(PRELOAD)}' | base64 -d > "$d/forwarded-host.cjs"`,
+        `printf %s '${b64(ECHO)}' | base64 -d > "$d/echo-server.cjs"`,
+        `AGENTBASE_PUBLIC_URL_FILE="$d/public-url" NODE_OPTIONS="--require=$d/forwarded-host.cjs" setsid nohup node "$d/echo-server.cjs" ${published.port} > "$d/log" 2>&1 < /dev/null &`,
+        'echo "$d"',
+      ].join("\n"),
+    )
+  ).trim();
+  const url = new URL((await driver.publishPort(id, published.port)).url);
+  if (url.href.includes("'")) return { check, ok: false, detail: `the provider gave the address ${url.href}, which is not a plain URL` };
+  await driver.exec(id, `printf '%s\\n' '${url.href}' > "${dir}/public-url".new && mv -f "${dir}/public-url".new "${dir}/public-url"`);
+  const target = new URL("/agentbase-release-check", url).href;
+  let last = "no answer";
+  const seen = await waitFor(
+    `${target} to answer`,
+    async () => {
+      try {
+        const res = await fetch(target, { headers: { dpop: proofFor(target) }, signal: AbortSignal.timeout(published.pollMs * 4) });
+        const body = Echo.safeParse(JSON.parse(await res.text()));
+        if (body.success && body.data.sent !== null) return body.data;
+        last = `HTTP ${res.status}`;
+      } catch (err) {
+        last = errorText(err);
+      }
+      return undefined;
+    },
+    { timeoutMs: published.timeoutMs, pollMs: published.pollMs },
+  ).catch(async (err: unknown) => {
+    const log = await driver.exec(id, `tail -c 400 "${dir}/log"`).catch(() => "");
+    throw new Error(`${errorText(err)} (last: ${last})${log.trim() ? `; the service said: ${log.trim()}` : ""}`);
+  });
+  const edge = Object.entries(seen.sent ?? {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ");
+  const proto = url.protocol.slice(0, -1);
+  const ok = seen.host === url.host && seen.proto === proto;
+  return {
+    check,
+    ok,
+    detail: ok ? `${url.origin} reaches the service as itself (the edge sent ${edge})` : `${url.origin} reaches the service as ${seen.proto ?? "http"}://${seen.host} (the edge sent ${edge})`,
+  };
+}
+
 interface Finding {
   check: string;
   ok: boolean;
@@ -67,7 +141,7 @@ const errorText = (err: unknown) => (err instanceof Error ? err.message : String
  * Creates one sandbox, runs every probe in it, and destroys it. A probe that fails is recorded and the rest still run.
  * A failed create throws, and a failed destroy throws after the probes ran.
  */
-export async function checkProvider(driver: Driver, spec: SandboxRecord): Promise<Finding[]> {
+export async function checkProvider(driver: Driver, spec: SandboxRecord, published?: PublishedCheck): Promise<Finding[]> {
   const id = await driver.create(spec, CHECK_TAG);
   try {
     const findings: Finding[] = [];
@@ -80,6 +154,7 @@ export async function checkProvider(driver: Driver, spec: SandboxRecord): Promis
         findings.push({ check, ok: false, detail: errorText(err) });
       }
     }
+    if (published) findings.push(await checkPublished(driver, id, published).catch((err): Finding => ({ check: "published port", ok: false, detail: errorText(err) })));
     return findings;
   } finally {
     await driver.destroy(id);
@@ -114,7 +189,11 @@ async function main(): Promise<number> {
     const driver = driverFor(provider, cfg, key, recipe.image);
     const findings = await (async () => {
       if (driver.buildImage && !(await driver.hasImage(recipe.image))) await driver.buildImage(recipe.image, recipe.steps, console.log);
-      return checkProvider(driver, spec);
+      return checkProvider(driver, spec, {
+        port: cfg.ades.t3.port,
+        timeoutMs: cfg.timeouts.providerCallSeconds * 1000,
+        pollMs: cfg.timeouts.sandboxPollMs,
+      });
     })().catch((err): Finding[] => [{ check: "sandbox", ok: false, detail: errorText(err) }]);
     for (const f of findings) {
       console.log(`  ${f.ok ? "ok  " : "FAIL"} ${f.check}: ${f.detail}`);

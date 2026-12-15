@@ -9,8 +9,10 @@
 // - Agent37's public port has a host of its own (a random slug), however its edge forwards it.
 // So the published URL itself is the reference: the pairing flow writes it, as the provider returned it,
 // to the file the launcher names in AGENTBASE_PUBLIC_URL_FILE, before it makes a pairing link. A request
-// whose forwarded host (X-Forwarded-Host, else the RFC 7239 Forwarded host, else Host) is that URL's host
-// gets that host in Host and that URL's scheme in X-Forwarded-Proto. Any other request is left as it is.
+// for that URL's host gets that host in Host and that URL's scheme in X-Forwarded-Proto. A request is for
+// it when any header a proxy names the host in (X-Forwarded-Host, the RFC 7239 Forwarded host,
+// X-Original-Host, Host) is that host, the scheme's own port aside, or when its DPoP proof was signed for
+// it: some edges forward through a hop that keeps none of the public host. Any other request is left as it is.
 // Without this, a client that signs the public https address gets "request_mismatch", which the desktop
 // app reports as an invalid environment credential.
 "use strict";
@@ -73,16 +75,48 @@ function first(value) {
   return head === "" ? null : head;
 }
 
-// The host the client sent the request to, as the proxy in front reports it.
-function requestedHost(headers) {
-  const forwardedHost = first(headers["x-forwarded-host"]);
-  if (forwardedHost !== null) return forwardedHost.toLowerCase();
+// A host as a URL would write it for the published scheme: lower case, no trailing dot, and no port when the port is the scheme's
+// own (an edge may say `host:443`, which the client's URL never does).
+function sameHost(candidate, address) {
+  if (typeof candidate !== "string" || candidate === "") return false;
+  let host = candidate.trim().toLowerCase().replace(/\.(?=:\d+$|$)/, "");
+  const port = address.proto === "https" ? ":443" : ":80";
+  if (host.endsWith(port)) host = host.slice(0, -port.length);
+  return host === address.host;
+}
+
+// Every place a proxy may name the host the client sent the request to: X-Forwarded-Host, the RFC 7239 Forwarded host, X-Original-Host,
+// and Host itself. Proxies differ in which they set and in what they leave in the others, so a match in any one is the request.
+function namedHosts(headers) {
+  const hosts = [first(headers["x-forwarded-host"]), first(headers["x-original-host"]), headers.host];
   const forwarded = first(headers.forwarded);
   if (forwarded !== null) {
     const m = /(?:^|;)\s*host="?([^";]+)"?/i.exec(forwarded);
-    if (m !== null) return m[1].toLowerCase();
+    if (m !== null) hosts.push(m[1]);
   }
-  return typeof headers.host === "string" ? headers.host.toLowerCase() : null;
+  return hosts.filter((h) => typeof h === "string" && h !== "");
+}
+
+// The host of the URL a DPoP proof was signed for (its htu claim), or null. The proof is in the DPoP header, or, on a WebSocket
+// upgrade, in the `dpop` query parameter. This reads the claim only to tell which address the client used; T3 verifies the proof.
+function proofHost(req) {
+  let proof = first(req.headers.dpop);
+  if (proof === null && typeof req.url === "string" && req.url.includes("dpop=")) {
+    try {
+      proof = new URL(req.url, "http://localhost").searchParams.get("dpop");
+    } catch {
+      proof = null;
+    }
+  }
+  if (typeof proof !== "string") return null;
+  const parts = proof.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const htu = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")).htu;
+    return typeof htu === "string" ? new URL(htu).host.toLowerCase() : null;
+  } catch {
+    return null;
+  }
 }
 
 // Sets a header in both the parsed headers and the raw list (the raw list is what
@@ -100,23 +134,33 @@ function setHeader(req, name, value) {
   if (!found) raw.push(name, value);
 }
 
-// A request from outside the sandbox (not loopback) for another host is said once per host in the
-// service log, so a proxy that reports the host some other way shows up there, not only as a failed pairing.
+// A request that names another host is said once per host in the service log, with the headers that name it, when it came from
+// outside the sandbox or carries a DPoP proof (the request that fails pairing, whichever hop it came through). So a proxy that reports
+// the host some other way shows up there, not only as a failed pairing.
 const LOOPBACK = /^(127\.|::1$|::ffff:127\.)/;
 const reported = new Set();
-function report(req, host, address) {
+function report(req, address, signed) {
   const peer = req.socket && req.socket.remoteAddress;
-  if (typeof peer !== "string" || LOOPBACK.test(peer) || reported.has(host) || reported.size >= 8) return;
-  reported.add(host);
-  console.error(`agentbase: a request from ${peer} names the host ${host}, not the published ${address.host}; it is left as it is`);
+  const outside = typeof peer === "string" && !LOOPBACK.test(peer);
+  if (!outside && signed === null) return;
+  const shape = ["host", "x-forwarded-host", "x-original-host", "forwarded", "x-forwarded-proto"]
+    .filter((h) => req.headers[h] !== undefined)
+    .map((h) => `${h}=${JSON.stringify(String(req.headers[h]))}`)
+    .join(" ");
+  const key = `${shape} ${signed}`;
+  if (reported.has(key) || reported.size >= 8) return;
+  reported.add(key);
+  const proof = signed === null ? "" : `, and a DPoP proof signed for ${signed}`;
+  console.error(`agentbase: a request from ${peer} with ${shape || "no host headers"}${proof} does not name the published ${address.host}; it is left as it is`);
 }
 
 function fix(req) {
   const address = publicAddress();
   if (address === null) return;
-  const host = requestedHost(req.headers);
-  if (host !== address.host) {
-    report(req, String(host), address);
+  const signed = proofHost(req);
+  // A proof signed for the published address is a client that sent this request there, however the hops in between wrote the host.
+  if (!namedHosts(req.headers).some((h) => sameHost(h, address)) && !sameHost(signed, address)) {
+    report(req, address, signed);
     return;
   }
   setHeader(req, "host", address.host);
