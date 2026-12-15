@@ -10,8 +10,8 @@ npm test                # API client and schema tests (node:test)
 cd src-tauri && cargo check
 ```
 
-Needs the agentbase server set up (`agentbase init`, which writes `~/.agentbase/config.json`), Node 22.18+, and the Tauri prerequisites for
-your OS.
+Needs the agentbase server set up and running (`agentbase init`, `agentbase serve`), Node 22.18+, and the Tauri prerequisites for your
+OS. The app reads `config.json` from the same data directory as the CLI: `$AGENTBASE_HOME`, else `~/.agentbase`.
 
 ## Screens
 
@@ -23,11 +23,14 @@ your OS.
   machine paired with an app says where that app still lists it. The agents the app runs on the machine (T3's Claude and Codex) are signed
   in with the logins under **Agents**, kept in step at each install, pairing, session, turn and new sign-in (`src/ades/logins.ts`). A key
   or a home set in the app's own provider settings wins over them.
-- **Agents**: Claude Code, Codex and Grok. Signed in, or Sign in, which runs `agentbase login <agent>` in a terminal.
-- **Repos**: GitHub and Bitbucket. Connect (a token, hidden), with the account shown; Disconnect.
-- **Providers**: the sandbox providers. Connect opens a key form (hidden); Remove.
+- **Agents**: the agents the server lists (`GET /agents`): Claude Code, Codex and Grok today. Signed in, or Sign in, which runs
+  `agentbase login <agent>` in a terminal.
+- **Repos**: the git forges the server lists (`GET /connectors`, those with `git: true`): GitHub, GitLab and Bitbucket today. Connect
+  (a token, hidden, plus any field the forge asks for), with the account shown; Disconnect.
+- **Providers**: the sandbox providers the server lists (`GET /sandbox-providers`). Connect opens a key form (hidden, one field per key
+  part); Remove.
 - **ADEs** (on a machine's page): each ADE in `apps/ade/ades.ts` (Herdr, Ampcode). Open installs it on the machine if needed and starts it in
-  a terminal. Opening one needs `~/.agentbase/desktop.json` with `{ "agentbaseRepo": "/absolute/path/to/agentbase" }`.
+  a terminal. Opening one needs `desktop.json` in the data directory with `{ "agentbaseRepo": "/absolute/path/to/agentbase" }`.
 
 ## Service apps (src/ades)
 
@@ -43,10 +46,11 @@ Adding an app: a folder with its artifact, probe, launch and pairing commands an
 
 - **The webview never holds the token.** The Rust shell reads `config.json` and adds the token to each request.
 - **zod checks** every reply from the API, every value from the shell, and `desktop.json`.
-- **Few hardcoded values.** Names are in `src/constants.ts`. The ADEs are `apps/ade/ades.ts`. The dev port is read from
+- **No duplicated registries.** Providers, agents and forges come from the API, so one added to the server shows up here with no
+  change. The few names and timings the app needs are in `src/constants.ts`. The ADEs are `apps/ade/ades.ts`. The dev port is read from
   `src-tauri/tauri.conf.json`. The shell's host and port defaults repeat the server's, because `init` writes only the token and seal key.
-- **Logos** are in `src/assets/logos`: the agent marks from the Lobe icon set (MIT), GitHub and Bitbucket from Simple Icons (CC0), and the
-  sandbox providers' marks as they are in `inspo/vmbridge`.
+- **Logos** are in `src/assets/logos`: the agent marks from the Lobe icon set (MIT), GitHub, GitLab and Bitbucket from Simple Icons (CC0),
+  and the sandbox providers' own marks (see NOTICE). A provider with no logo file shows its name alone.
 - Keys and tokens are typed into hidden fields, cleared from the form before the request is awaited, and never shown again.
 
 ## Not built yet

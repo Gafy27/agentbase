@@ -1,0 +1,94 @@
+# CLI reference
+
+```
+agentbase <command> [arguments]
+agentbase --help
+agentbase --version
+```
+
+Every command except `init`, `serve` and `daemon` talks to a running `agentbase serve` at `http://<host>:<port>`
+from `config.json`, with its token. The data directory is `$AGENTBASE_HOME` or `~/.agentbase`.
+
+Secrets (provider keys, tokens, MCP header values) are always typed hidden at a prompt. They are never read from
+flags, arguments or pipes, so they do not land in shell history.
+
+## Setup
+
+| Command | What it does |
+|---|---|
+| `agentbase init` | Creates the data directory, `config.json` (mode 0600, with a random token and sealing key) and the database. Runs once; refuses to overwrite. |
+| `agentbase serve` | Runs the API and the connector gateway in this terminal. Ctrl-C stops both. |
+
+## Sandbox provider keys
+
+| Command | What it does |
+|---|---|
+| `agentbase provider add <provider> [name]` | Saves a key (default name `default`). Checked with one read-only call first. Vercel asks for team ID, project ID and token. |
+| `agentbase provider list` | Lists saved keys by provider and name. |
+| `agentbase provider remove <provider> [name]` | Removes a key. |
+
+Providers: `e2b`, `daytona`, `instabox`, `freestyle`, `agent37`, `boxd`, `boat`, `vercel`
+([sandbox-providers.md](sandbox-providers.md)).
+
+## Machines
+
+| Command | What it does |
+|---|---|
+| `agentbase machines create <name> --provider <p> [flags]` | Creates a machine. Flags: `--cpu N`, `--memory-gib N`, `--timeout-minutes N`, `--image I`, `--connection C`. With `--provider device` it registers a device and prints its token once ([devices.md](devices.md)). |
+| `agentbase machines list` | Lists machines with provider, size and state (`running`, `paused`). |
+| `agentbase machines delete <name>` | Ends the machine's sessions and deletes the machine and its sandbox. |
+
+Machine names are lowercase letters, digits and dashes.
+
+## Agent logins
+
+| Command | What it does |
+|---|---|
+| `agentbase login claude` | Stores your Claude Code login from this computer. |
+| `agentbase login codex [--api-key]` | Stores your Codex login, or an OpenAI API key typed hidden. |
+| `agentbase login grok` | Stores your Grok login. |
+
+See [agents.md](agents.md).
+
+## Running agents
+
+| Command | What it does |
+|---|---|
+| `agentbase claude <machine> [--repo <url>] [--resume <session>] [--verbose]` | Runs Claude Code on the machine in this terminal. |
+| `agentbase codex <machine> ...` | The same for Codex. |
+| `agentbase grok <machine> ...` | The same for Grok. |
+| `agentbase sessions <machine>` | Lists the machine's agent sessions, newest first. |
+
+`--repo` takes an https, ssh or `git@host:owner/repo` URL. The sandbox clones it once; each session gets its own
+worktree. `--resume` takes a session id from `sessions`.
+
+## Connectors
+
+| Command | What it does |
+|---|---|
+| `agentbase connect <connector>` | Connects `github`, `gitlab`, `bitbucket`, `firecrawl` or `mcp`, asking for the fields the server lists. |
+| `agentbase connect list` | Lists connections. |
+| `agentbase disconnect <connector> [--account A]` | Removes a connection; `--account` picks one when there are several. |
+
+See [connectors.md](connectors.md).
+
+## Editors (ACP)
+
+| Command | What it does |
+|---|---|
+| `agentbase acp --machine <name> [--client <id>] [--permissions ask|edits|all] [--cwd <path>]` | Serves an ACP agent on stdio. Started by the editor, not by hand. |
+| `agentbase acp --check --machine <name>` | Prints the machine's state and anything that would stop a session starting. Exits 0 only when a session could start. |
+
+`--client` is `generic` (default), `t3code` or `zed`. See [acp.md](acp.md).
+
+## Devices (experimental)
+
+| Command | What it does |
+|---|---|
+| `agentbase daemon --token <token> [--server <url>]` | Runs on a computer registered as a device machine. The token can also come from `AGENTBASE_DEVICE_TOKEN`. |
+
+See [devices.md](devices.md).
+
+## Exit codes
+
+`0` on success, `1` on any error, with the reason on stderr.
