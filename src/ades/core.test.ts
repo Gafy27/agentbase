@@ -190,6 +190,8 @@ test("the process supervisor starts a loop in its own session, and never touches
   const all = (supervisor: "process" | "systemd") =>
     [stageScript(def, svc, V("0.1.12"), supervisor), rootScript(def, svc, V("0.1.12"), supervisor, staged()), startScript(def, svc, supervisor, staged())].join("\n");
   assert.ok(startScript(def, svc, "process", staged()).includes('setsid sh "$dir/run"'));
+  assert.ok(stageScript(def, svc, V("0.1.12"), "process").includes(`printf '%s\\n' ${svc.port} > "$dir/port"`), "a process sandbox records the port so a restart can wait for it");
+  assert.ok(!stageScript(def, svc, V("0.1.12"), "systemd").includes('> "$dir/port"'));
   assert.ok(!all("process").includes("systemctl"), "no systemd in a process sandbox");
   assert.ok(all("systemd").includes("systemctl"));
   assert.ok(!startScript(def, svc, "process", staged({ relink: false, changed: false, running: true })).includes("setsid"), "a running current loop is left alone");

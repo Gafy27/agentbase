@@ -311,7 +311,9 @@ export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Versio
     p.launcher,
     "S",
     '  chmod 0700 "$dir/start"',
-    ...(supervisor === "process" ? [`  cat > "$dir/run" <<'R'`, `#!/bin/sh`, `while :; do sh "${serviceDataDir(def)}/start"; sleep 3; done`, "R"] : []),
+    ...(supervisor === "process"
+      ? [`  cat > "$dir/run" <<'R'`, `#!/bin/sh`, `while :; do sh "${serviceDataDir(def)}/start"; sleep 3; done`, "R", `  printf '%s\\n' ${svc.port} > "$dir/port"`]
+      : []),
     `  cp "$new/${PATH_FILE}" "$dir/${PATH_FILE}.new"`,
     `  mv -f "$dir/${PATH_FILE}.new" "$dir/${PATH_FILE}"`,
     ...(p.preload ? [`  cp "$new/${p.preload.file}" "$dir/${p.preload.file}.new"`, `  mv -f "$dir/${p.preload.file}.new" "$dir/${p.preload.file}"`] : []),

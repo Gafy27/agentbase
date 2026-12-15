@@ -7,16 +7,84 @@ import type { Config } from "../../config.ts";
 import { imageName, MIB_PER_GIB, sizedImage, TAG, type Driver } from "../adapter.ts";
 import { PortAddress } from "../port.ts";
 import { DOCKERFILE } from "../provision.ts";
+import { quote } from "../shell.ts";
+
+// The process supervisor's loop (src/ades/core.ts, `$HOME/.local/share/<name>-agentbase/run`). systemd is not on this image.
+const SERVICE_WATCH = [
+  "while true; do",
+  '  for run in "$HOME"/.local/share/*-agentbase/run; do',
+  '    [ -f "$run" ] || continue',
+  '    dir=$(dirname "$run")',
+  '    pid=$(cat "$dir/pid" 2>/dev/null || true)',
+  '    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then continue; fi',
+  '    mkdir "$dir/starting" 2>/dev/null || continue',
+  '    sh "$run" >>"$dir/log" 2>&1 &',
+  '    echo $! > "$dir/pid"',
+  '    rmdir "$dir/starting"',
+  "  done",
+  "  sleep 5",
+  "done",
+].join("\n");
+
+const SERVICE_READY = [
+  "for _ in $(seq 30); do",
+  "  missing=0; found=0",
+  '  for run in "$HOME"/.local/share/*-agentbase/run; do',
+  '    [ -f "$run" ] || continue',
+  "    found=1",
+  '    dir=$(dirname "$run"); port=$(cat "$dir/port" 2>/dev/null || true)',
+  '    curl -sf -o /dev/null "http://127.0.0.1:${port}/" || missing=1',
+  "  done",
+  '[ "$found" = 0 ] || [ "$missing" = 0 ] && exit 0',
+  "  sleep 1",
+  "done",
+  "exit 1",
+].join("\n");
 
 /** P8.1 D5: every call takes the key the worker opened for it; nothing is read from the environment. */
 export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
   const timeoutMs = cfg.timeouts.safetyNetMinutes * 60_000;
   // A sandbox paused while its guest agent was not responding cannot come back with its memory (the SDK's GuestUnresponsiveError). The
   // only way back is a cold boot from its disk, so that is what happens then: the processes in memory are gone, the files are kept.
-  const connect = (id: string) =>
-    Sandbox.connect(id, { apiKey, timeoutMs }).catch((err) =>
+  const limit = cfg.timeouts.providerCallSeconds * 1000;
+  const call = { requestTimeoutMs: limit, timeoutMs: limit };
+  // A cold boot drops every process. The files stay, so the loop beside them (`$dir/run`, written at install) is started again here, as a
+  // background command with no timeout. A pause that kept its memory still has the process; the pid check leaves it alone.
+  const connect = async (id: string) => {
+    const sandbox = await Sandbox.connect(id, { apiKey, timeoutMs }).catch((err) =>
       err instanceof GuestUnresponsiveError ? Sandbox.connect(id, { apiKey, timeoutMs, onResume: "reboot" }) : Promise.reject(err),
     );
+    const listed = await sandbox.commands.run(
+      `for run in "$HOME"/.local/share/*-agentbase/run; do [ -f "$run" ] || continue; echo "$run"; done`,
+      call,
+    );
+    for (const run of listed.stdout.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("/"))) {
+      const dir = quote(run.slice(0, -"/run".length));
+      const state = await sandbox.commands.run(
+        `pid=$(cat ${dir}/pid 2>/dev/null || true); if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo up; else echo down; fi`,
+        call,
+      );
+      if (state.stdout.includes("up")) continue;
+      const claim = await sandbox.commands.run(`mkdir ${dir}/starting 2>/dev/null && echo claimed || echo busy`, call);
+      if (claim.stdout.includes("claimed")) {
+        const handle = await sandbox.commands.run(`sh ${quote(run)} >>${dir}/log 2>&1`, {
+          background: true,
+          timeoutMs: 0,
+          retainOutput: false,
+          requestTimeoutMs: limit,
+        });
+        await sandbox.commands.run(`echo ${handle.pid} > ${dir}/pid; rmdir ${dir}/starting`, call);
+      }
+      const port = (await sandbox.commands.run(`cat ${dir}/port 2>/dev/null || true`, call)).stdout.trim();
+      if (/^\d+$/.test(port)) {
+        await sandbox.commands.run(
+          `for _ in $(seq 30); do curl -sf -o /dev/null http://127.0.0.1:${port}/ && exit 0; sleep 1; done; exit 1`,
+          call,
+        );
+      }
+    }
+    return sandbox;
+  };
   return {
     sizedImages: true,
     async hasImage(name) {
@@ -25,7 +93,10 @@ export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
     async buildImage(name, _steps, log, size) {
       // Built from the same Dockerfile the other providers take their RUN steps from, so the template holds the same tools.
       // A sized template fixes the CPU and memory its sandboxes get; the base template takes the SDK's defaults.
-      const template = Template().fromDockerfile(readFileSync(DOCKERFILE, "utf8"));
+      // No systemd on this image. The start command brings a process-supervised service back after a cold boot (a pause
+      // that kept no memory). It stays running so the loop it starts is not reaped, and it claims `$dir/starting` so a
+      // connect does not start a second copy.
+      const template = Template().fromDockerfile(readFileSync(DOCKERFILE, "utf8")).setStartCmd(SERVICE_WATCH, SERVICE_READY);
       await Template.build(template, name, {
         apiKey,
         onBuildLogs: (entry) => log(entry.message),
@@ -54,8 +125,7 @@ export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
     async exec(id, command) {
       // The SDK's own deadlines default to 60 s, shorter than a provider call is allowed (src/sandbox/adapter.ts). `requestTimeoutMs` is the
       // one that bounds the start handshake (the SDK's "Request handshake timed out"); `timeoutMs` is the RPC's connect timeout. Both get the limit.
-      const limit = cfg.timeouts.providerCallSeconds * 1000;
-      return (await (await connect(id)).commands.run(command, { requestTimeoutMs: limit, timeoutMs: limit })).stdout;
+      return (await (await connect(id)).commands.run(command, call)).stdout;
     },
     async openPty(id, size, onData) {
       const sandbox = await connect(id);
