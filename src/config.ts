@@ -1,5 +1,6 @@
 // The one config. Every default value in the app lives in this schema; code reads values from a parsed Config and never from
-// a literal. The file is config.json in dataDir, written by `init` with mode 0600. No environment variable is read.
+// a literal. The file is config.json in the data directory, written by `init` with mode 0600. The one environment variable read is
+// AGENTBASE_HOME, which moves the data directory (default ~/.agentbase); everything else is in the file.
 
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -61,7 +62,8 @@ export type ServiceAde = z.infer<typeof ServiceAde>;
 
 export const Config = z
   .object({
-    dataDir: z.string().min(1).default(join(homedir(), ".agentbase")),
+    /** Where config.json, the database and per-machine state live: AGENTBASE_HOME when set, else ~/.agentbase. */
+    dataDir: z.string().min(1).default(() => process.env.AGENTBASE_HOME || join(homedir(), ".agentbase")),
     dbFile: z.string().min(1).optional(),
     host: z.string().min(1).default("127.0.0.1"),
     port: z.number().int().min(1).max(65535).default(3000),

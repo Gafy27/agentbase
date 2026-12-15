@@ -28,6 +28,19 @@ test("an empty object parses to the defaults", () => {
   assert.equal(cfg.defaultAgent, "claude-code");
 });
 
+test("AGENTBASE_HOME moves the data directory, and the database with it", () => {
+  const before = process.env.AGENTBASE_HOME;
+  process.env.AGENTBASE_HOME = "/srv/agentbase";
+  try {
+    const cfg = Config.parse({});
+    assert.equal(cfg.dataDir, "/srv/agentbase");
+    assert.equal(cfg.dbFile, join("/srv/agentbase", "agentbase.db"));
+  } finally {
+    if (before === undefined) delete process.env.AGENTBASE_HOME;
+    else process.env.AGENTBASE_HOME = before;
+  }
+});
+
 test("a bad port is rejected", () => {
   assert.throws(() => Config.parse({ port: 0 }));
   assert.throws(() => Config.parse({ port: 70000 }));
