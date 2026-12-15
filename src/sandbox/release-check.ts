@@ -12,7 +12,7 @@ import { z } from "zod";
 import { DEFAULT_TIMEOUT_MINUTES, KeyedProvider, type SandboxRecord } from "./record.ts";
 import { Config } from "../config.ts";
 import { AGENT_LIST } from "../agents/registry.ts";
-import { imageName, type Driver } from "./adapter.ts";
+import { imageName, rootExec, type Driver } from "./adapter.ts";
 import { driverFor } from "./index.ts";
 import { loadRecipe, Tool } from "./provision.ts";
 
@@ -30,6 +30,8 @@ interface Probe {
   command: string;
   /** The stdout that passes. Without it, the probe passes when its command exits 0. */
   expect?: string;
+  /** Run as root, the way an ADE's system steps run (adapter.ts rootExec). */
+  root?: true;
 }
 
 const PROBES: Probe[] = [
@@ -44,6 +46,8 @@ const PROBES: Probe[] = [
     command: "setsid true && ps -o stat= -p $$ >/dev/null && printf ok | base64 -w0 | base64 -d",
     expect: "ok",
   },
+  // An ADE's install writes under /opt and /usr/local and drives systemd as root (src/ades/core.ts): the provider's root exec, or sudo.
+  { check: "root steps", command: 'test "$(id -u)" = 0 && echo root', expect: "root", root: true },
   {
     check: "no saved sign-in",
     command: `for f in ${SignInFile.options.join(" ")}; do test -e "$f" && echo "saved: $f"; done; true`,
@@ -67,9 +71,10 @@ export async function checkProvider(driver: Driver, spec: SandboxRecord): Promis
   const id = await driver.create(spec, CHECK_TAG);
   try {
     const findings: Finding[] = [];
-    for (const { check, command, expect } of PROBES) {
+    const asRoot = rootExec(driver);
+    for (const { check, command, expect, root } of PROBES) {
       try {
-        const out = (await driver.exec(id, command)).trim();
+        const out = (await (root ? asRoot : driver.exec)(id, command)).trim();
         findings.push({ check, ok: expect === undefined || out === expect, detail: out || "(no output)" });
       } catch (err) {
         findings.push({ check, ok: false, detail: errorText(err) });

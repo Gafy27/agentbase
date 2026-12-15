@@ -91,3 +91,15 @@ test("through the adapter: a deleted instance is SandboxGoneError, a cut output 
     { id: "b", tag: "9b1d6c2e-3f4a-4b5c-8d6e-7f8091a2b3c5" },
   ]);
 });
+
+test("through the adapter: a turn's command runs as the default user, and a root step names root in the request, with no sudo", async (t) => {
+  const ok = { status: 200, body: { exit_code: 0, stdout: "", stderr: "", truncated: false } };
+  const sent = fakeApi(t, [ok, ok]);
+  const cfg = Config.parse({ agent37: { api: endpoints.api, exec: endpoints.exec, retries: 0 } });
+  const sandbox = shellAdapter(agent37Driver(cfg, "k", "base"), parseRecipe("FROM x\nRUN true\n"), cfg);
+  await sandbox.run("a", "echo turn");
+  await sandbox.runAsRoot("a", "systemctl daemon-reload");
+  const bodies = sent.map((s) => s.body as { command: string; user?: string });
+  assert.equal(bodies[0].user, undefined, "a turn runs as the instance's own user");
+  assert.deepEqual([bodies[1].user, bodies[1].command], ["root", "systemctl daemon-reload"]);
+});

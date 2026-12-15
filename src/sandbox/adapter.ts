@@ -33,6 +33,11 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
   list(): Promise<{ id: string; tags: Record<string, string>; state?: ListedState }[]>;
   /** Runs a shell command to completion and returns its stdout. Throws on a non-zero exit. */
   exec(id: string, command: string): Promise<string>;
+  /**
+   * Runs a shell command as root, the way exec does. Optional: a provider whose API can name the user a command runs as has it, so a
+   * sandbox user without sudo (Agent37's) still gets its system steps done. Without it, runAsRoot goes through the sandbox user (asRoot).
+   */
+  execAsRoot?(id: string, command: string): Promise<string>;
   /** A terminal in the sandbox (the `pty` attach category). Optional: a provider without one is not in that category. */
   openPty?: OpenPty;
   /** A port of the sandbox published at an address a computer reaches (src/sandbox/port.ts). Optional: a provider that cannot publish one leaves it out. */
@@ -43,6 +48,19 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
   sizedImages?: boolean;
 } &(ImageBuilder | { [K in keyof ImageBuilder]?: never }); // a provider whose image is built from image/Dockerfile has both members; one without has neither
 
+
+/**
+ * A command run as root by a sandbox user who is root or has passwordless sudo. A user who is neither gets an error that says so, not
+ * the shell's bare "sudo: not found". Only for a provider without execAsRoot.
+ */
+export const asRoot = (command: string): string =>
+  `if [ "$(id -u)" = 0 ]; then sh -c ${quote(command)}; ` +
+  `elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then sudo -n sh -c ${quote(command)}; ` +
+  `else echo "agentbase: this step needs root, and the sandbox user $(id -un) is not root and has no passwordless sudo" >&2; false; fi`;
+
+/** The root exec a driver offers: its own when it has one, else its exec through asRoot. */
+export const rootExec = (driver: Pick<Driver, "exec" | "execAsRoot">) =>
+  driver.execAsRoot ? (id: string, command: string) => driver.execAsRoot!(id, command) : (id: string, command: string) => driver.exec(id, asRoot(command));
 
 /** The snapshot or template a sandbox starts from: the spec's own image, else the base image named by the recipe (P6.1 D3). */
 export const imageName = (spec: Pick<SandboxRecord, "image">, base: string) => spec.image ?? base;
@@ -105,6 +123,7 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
     },
     list: within(limit, "list", raw.list),
     exec: sandboxCall("a command", raw.exec),
+    ...(raw.execAsRoot && { execAsRoot: sandboxCall("a root command", raw.execAsRoot) }),
     ...(raw.publishPort && { publishPort: sandboxCall("a port publish", raw.publishPort) }),
     ...(raw.sshCredentials && { sshCredentials: sandboxCall("ssh credentials", raw.sshCredentials) }),
     // A pty stays open as long as the caller wants, so only its opening is bounded.
@@ -156,6 +175,7 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
       await exec(id, `kill -- -${Pid.parse(pid)} 2>/dev/null; true`);
     },
     run: (id, command) => exec(id, command),
+    runAsRoot: rootExec(driver),
     // A provider in neither attach category leaves these undefined, and the caller must say so rather than fall back.
     attach: attachKindOf(raw),
     ...(driver.openPty && { openPty: driver.openPty }),

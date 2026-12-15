@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Config, type ServiceAde } from "../config.ts";
-import { AdeBusyError, BUSY_MARK, compareVersions, installService, installScript, pairService, parseVersion, readServer, serviceScript, setupId, Version, type AdeOps, type ServiceAdeDef } from "./core.ts";
+import { AdeBusyError, BUSY_MARK, compareVersions, installService, installScript, pairService, parseVersion, readServer, readStaged, rootScript, setupId, stageScript, STAGED_MARK, startScript, Version, type AdeOps, type ServiceAdeDef, type Staged } from "./core.ts";
+import { asRoot } from "../sandbox/adapter.ts";
 
 const V = (v: string) => Version.parse(v);
 const svc: ServiceAde = Config.parse({}).ades.t3;
@@ -23,25 +24,35 @@ const def: ServiceAdeDef = {
   desktopVersion: async () => V("0.1.12"),
 };
 
+/** What a stage step decided, for the script tests. */
+const staged = (o: Partial<Staged> = {}): Staged => ({ dir: "/tmp/tmp.AbC123", relink: true, changed: true, running: false, first: true, ...o });
+
 /**
  * A fake sandbox. Its `--version` answer is `installed` until an install runs; then it names the version installed. `pairing` is what the
- * pairing command prints. Every command is recorded, so a test can say what ran.
+ * pairing command prints. The stage step reports `staged` (the running flag from `running`). Every command is recorded, the user's in `ran`
+ * and the root ones in `root`, so a test can say what ran and as whom.
  */
-function fake(opts: { installed?: string; setup?: string; publish?: boolean; pairing?: string; running?: boolean } = {}) {
+function fake(opts: { installed?: string; setup?: string; publish?: boolean; pairing?: string; running?: boolean; changed?: boolean } = {}) {
   const ran: string[] = [];
+  const root: string[] = [];
   let installed = opts.installed ?? "";
   const ops: AdeOps = {
     resume: async () => undefined,
     run: async (_id, command) => {
       ran.push(command);
-      if (command.includes("sha256sum -c")) installed = "demo v0.1.12";
       if (command.includes("--version")) return installed === "" ? "" : `${installed}\n${opts.running ? "running\n" : ""}setup ${opts.setup ?? "none"}\n`;
       if (command.includes("demo pair")) return opts.pairing ?? "Token: ABC123\n";
+      if (command.includes(STAGED_MARK)) return `${STAGED_MARK} /tmp/tmp.AbC123 1 ${opts.changed === false ? 0 : 1} ${opts.running ? 1 : 0} 0\n`;
+      return "";
+    },
+    runAsRoot: async (_id, command) => {
+      root.push(command);
+      if (command.includes("sha256sum -c")) installed = "demo v0.1.12";
       return "";
     },
     ...(opts.publish !== false && { publishPort: async (_id: string, port: number) => ({ url: `https://${port}-x.example.test`, port }) }),
   };
-  return { ops, ran };
+  return { ops, ran, root };
 }
 
 test("versions compare as semver, with a release newer than its pre-release", () => {
@@ -83,16 +94,41 @@ test("the install step downloads the artifact, checks it, and unpacks it under t
   ]) assert.ok(s.includes(want), `missing ${want}`);
 });
 
-test("the service step waits for an idle ADE before it changes anything, and links only with a version", () => {
-  const withVersion = serviceScript(def, svc, V("0.1.12"), "systemd");
-  const refresh = serviceScript(def, svc, null, "systemd");
-  assert.ok(withVersion.includes(`ln -sfn "${svc.prefix}/$v/demo" ${svc.bin}`));
-  assert.ok(!refresh.includes("ln -sfn"), "the refresh keeps the linked version");
+test("the stage step waits for an idle ADE before it writes anything, and checks the link only with a version", () => {
+  const withVersion = stageScript(def, svc, V("0.1.12"), "systemd");
+  const refresh = stageScript(def, svc, null, "systemd");
+  assert.ok(withVersion.includes(`readlink ${svc.bin}`));
+  assert.ok(!refresh.includes("readlink"), "the refresh keeps the linked version");
   assert.ok(withVersion.includes(BUSY_MARK));
   const gate = withVersion.indexOf("busy=1");
-  const write = withVersion.indexOf('if [ "$busy" = 0 ]; then');
+  const write = withVersion.indexOf('cat > "$dir/start"');
   assert.ok(gate > 0 && gate < write, "the busy check comes before anything is written");
-  assert.ok(withVersion.includes(`sudo systemctl restart ${svc.unit}`));
+});
+
+test("the root step installs the probe, links the version and drives systemd, and calls no sudo", () => {
+  const s = rootScript(def, svc, V("0.1.12"), "systemd", staged());
+  assert.ok(s.includes(`ln -sfn "${svc.prefix}/0.1.12/demo" ${svc.bin}`));
+  assert.ok(s.includes(`install -m 0755 '/tmp/tmp.AbC123'/demo-probe ${svc.probeDir}/demo`));
+  assert.ok(s.includes(`systemctl start ${svc.unit}`), "a first install starts the unit");
+  assert.ok(rootScript(def, svc, V("0.1.12"), "systemd", staged({ first: false })).includes(`systemctl restart ${svc.unit}`));
+  assert.ok(!rootScript(def, svc, null, "systemd", staged()).includes("ln -sfn"), "the refresh keeps the linked version");
+  assert.ok(!rootScript(def, svc, V("0.1.12"), "systemd", staged({ relink: false })).includes("ln -sfn"), "a current link stays");
+  for (const script of [s, rootScript(def, svc, V("0.1.12"), "process", staged()), installScript(def, svc, V("0.1.12"))]) {
+    assert.ok(!/\bsudo\b/.test(script), "a root step runs as root, so a sandbox without sudo (Agent37) can run it");
+  }
+});
+
+test("the stage step's result is read back, and a staging path with shell characters is refused", () => {
+  assert.deepEqual(readStaged(`noise\n${STAGED_MARK} /tmp/tmp.AbC123 1 0 1 0\n`), { dir: "/tmp/tmp.AbC123", relink: true, changed: false, running: true, first: false });
+  assert.equal(readStaged(`${STAGED_MARK} /tmp/x;rm 1 0 1 0`), null);
+  assert.equal(readStaged(""), null);
+});
+
+test("a sandbox user who is neither root nor a sudoer gets a plain error from the root fallback, not sudo: not found", () => {
+  const line = asRoot("touch /etc/x");
+  assert.ok(line.startsWith(`if [ "$(id -u)" = 0 ]; then sh -c 'touch /etc/x'`));
+  assert.ok(line.includes("sudo -n sh -c 'touch /etc/x'"));
+  assert.match(line, /is not root and has no passwordless sudo/);
 });
 
 test("the setup id names the service's files, the port and the paths, and not the version", () => {
@@ -109,19 +145,21 @@ test("installing refuses a provider that cannot publish a port, before anything 
   assert.equal(ran.length, 0);
 });
 
-test("a fresh install runs the install and the service step, then pairs, and returns the link", async () => {
-  const { ops, ran } = fake();
+test("a fresh install runs the install and the service steps, the system ones as root, then pairs, and returns the link", async () => {
+  const { ops, ran, root } = fake();
   const link = await installService({ ops, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12") });
-  assert.ok(ran.some((c) => c.includes("curl -fsSL")));
-  assert.ok(ran.some((c) => c.includes("systemctl")));
+  assert.ok(root.some((c) => c.includes("curl -fsSL")), "the install runs as root");
+  assert.ok(root.some((c) => c.includes("systemctl")), "systemd is driven as root");
+  assert.ok(!ran.some((c) => /\bsudo\b/.test(c)), "nothing calls sudo");
+  assert.ok(ran.some((c) => c.includes("rm -rf '/tmp/tmp.AbC123'")), "the staging directory is removed");
   assert.equal(link, `demo://pair?url=${encodeURIComponent(`https://${svc.port}-x.example.test`)}&code=ABC123`);
 });
 
 test("a server newer than the desktop app is only paired, never downgraded", async () => {
-  const { ops, ran } = fake({ installed: "demo v0.1.13", running: true, setup: setupId(def, svc) });
+  const { ops, ran, root } = fake({ installed: "demo v0.1.13", running: true, setup: setupId(def, svc) });
   await installService({ ops, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12") });
-  assert.ok(!ran.some((c) => c.includes("curl -fsSL")), "no download");
-  assert.ok(!ran.some((c) => c.includes("sudo install -m 0644")), "no service step");
+  assert.equal(root.length, 0, "no download and no system change");
+  assert.ok(!ran.some((c) => c.includes(STAGED_MARK)), "no service step");
 });
 
 test("pairing without an installed ADE says to install it first", async () => {
@@ -129,25 +167,28 @@ test("pairing without an installed ADE says to install it first", async () => {
   await assert.rejects(pairService({ ops, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12") }), /install it first/);
 });
 
-test("a busy ADE stops the install with a message that asks to try again", async () => {
-  const { ops } = fake({ installed: "demo v0.1.10" });
+test("a busy ADE stops the install with a message that asks to try again, before any system change", async () => {
+  const { ops, root } = fake({ installed: "demo v0.1.10" });
   const busy: AdeOps = { ...ops, run: async (id, c) => (c.includes("answer=$(") ? `${BUSY_MARK}\n` : ops.run(id, c)) };
   await assert.rejects(installService({ ops: busy, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12") }), (e: unknown) => e instanceof AdeBusyError && /Try again when the agent is idle/.test((e as Error).message));
+  assert.ok(!root.some((c) => c.includes("systemctl")), "the unit is left alone");
 });
 
 test("with DPoP and a stale setup, pairing first runs the service step without a version", async () => {
   const dpopDef: ServiceAdeDef = { ...def, dpop: (d, s) => compareVersions(d, V("0.1.11")) >= 0 && s !== null };
-  const { ops, ran } = fake({ installed: "demo v0.1.12", setup: "old" });
+  const { ops, ran, root } = fake({ installed: "demo v0.1.12", setup: "old" });
   await pairService({ ops, provider: "instabox", supervisor: "systemd", id: "s", def: dpopDef, svc, desktop: V("0.1.12") });
-  assert.ok(ran.some((c) => c.includes("systemctl restart")), "the refresh runs");
-  assert.ok(!ran.some((c) => c.includes("ln -sfn")), "no relink");
+  assert.ok(root.some((c) => c.includes("systemctl restart")), "the refresh runs");
+  assert.ok(![...ran, ...root].some((c) => c.includes("ln -sfn")), "no relink");
 });
 
 test("the process supervisor starts a loop in its own session, and never touches systemd", () => {
-  const s = serviceScript(def, svc, V("0.1.12"), "process");
-  assert.ok(s.includes('setsid sh "$dir/run"'));
-  assert.ok(!s.includes("systemctl"), "no systemd in a process sandbox");
-  assert.ok(serviceScript(def, svc, V("0.1.12"), "systemd").includes("systemctl"));
+  const all = (supervisor: "process" | "systemd") =>
+    [stageScript(def, svc, V("0.1.12"), supervisor), rootScript(def, svc, V("0.1.12"), supervisor, staged()), startScript(def, svc, supervisor, staged())].join("\n");
+  assert.ok(startScript(def, svc, "process", staged()).includes('setsid sh "$dir/run"'));
+  assert.ok(!all("process").includes("systemctl"), "no systemd in a process sandbox");
+  assert.ok(all("systemd").includes("systemctl"));
+  assert.ok(!startScript(def, svc, "process", staged({ relink: false, changed: false, running: true })).includes("setsid"), "a running current loop is left alone");
 });
 
 test("pairing starts a stopped service, and leaves a running current one alone", async () => {
@@ -164,9 +205,9 @@ test("the launcher exports the preload's NODE_OPTIONS, for both supervisors, and
   const withPreload: ServiceAdeDef = { ...def, preload: { file: "demo-preload.cjs", script: "", option: (p) => `--require=${p}` } };
   const line = 'export NODE_OPTIONS="--require=$HOME/.local/share/demo-agentbase/demo-preload.cjs"';
   for (const supervisor of ["process", "systemd"] as const) {
-    const s = serviceScript(withPreload, svc, V("0.1.12"), supervisor);
+    const s = stageScript(withPreload, svc, V("0.1.12"), supervisor);
     assert.ok(s.includes(line), `${supervisor}: the launcher exports the preload`);
     assert.ok(!s.includes("Environment=NODE_OPTIONS"), `${supervisor}: no unit-only copy`);
   }
-  assert.ok(!serviceScript(def, svc, V("0.1.12"), "process").includes("NODE_OPTIONS"), "no preload, no export");
+  assert.ok(!stageScript(def, svc, V("0.1.12"), "process").includes("NODE_OPTIONS"), "no preload, no export");
 });

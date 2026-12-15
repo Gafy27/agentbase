@@ -84,8 +84,8 @@ export const Config = z
       .prefault({}),
     /** The InstaBox template a base snapshot is built on. It must provide Node 22 and apt. */
     instabox: z.object({ template: z.string().min(1).default("universal") }).prefault({}),
-    /** Freestyle (src/sandbox/freestyle/): the user the base snapshot's build steps run as. */
-    freestyle: z.object({ buildUser: z.string().min(1).default("root") }).prefault({}),
+    /** Freestyle (src/sandbox/freestyle/): the VM user that system steps run as (the base snapshot's build, an ADE's install). */
+    freestyle: z.object({ rootUser: z.string().min(1).default("root") }).prefault({}),
     /** Agent37 (src/sandbox/agent37/): its control plane, its command endpoint, and what a new instance is made of. */
     agent37: z
       .object({

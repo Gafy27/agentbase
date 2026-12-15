@@ -9,6 +9,7 @@ import { z } from "zod";
 import type { Config, ServiceAde } from "../config.ts";
 import type { PortAddress } from "../sandbox/port.ts";
 import type { Supervisor } from "../sandbox/sandbox.ts";
+import { quote } from "../sandbox/shell.ts";
 
 /** A version an install script may name: semver's shape, with only characters that are safe in a shell word. */
 export const Version = z.string().regex(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/, "must be a version such as 0.1.12 or 0.1.11-nightly.20261118.4903");
@@ -21,6 +22,8 @@ export const BUSY_MARK = "agentbase: busy, change deferred";
 export interface AdeOps {
   resume(id: string): Promise<void>;
   run(id: string, command: string): Promise<string>;
+  /** Runs a command as root (src/ports.ts runAsRoot): the steps that write under the prefix, the probe directory, PATH and systemd. */
+  runAsRoot(id: string, command: string): Promise<string>;
   /** Absent for a provider that cannot publish a port: the flows say so by name and stop (src/sandbox/port.ts). */
   publishPort?(id: string, port: number): Promise<PortAddress>;
 }
@@ -153,7 +156,10 @@ export function setupId(def: ServiceAdeDef, svc: ServiceAde): string {
   return createHash("sha256").update(JSON.stringify([p.unit, p.launcher, p.probe, p.preload?.script ?? "", svc.port, svc.prefix, svc.probeDir])).digest("hex").slice(0, 16);
 }
 
-/** The install step: downloads the version's artifact, checks it against the release's SHA256SUMS, and unpacks it under the prefix. Idempotent. */
+/**
+ * The install step: downloads the version's artifact, checks it against the release's SHA256SUMS, and unpacks it under the prefix.
+ * Idempotent. It runs as root (AdeOps.runAsRoot), so it calls no sudo.
+ */
 export function installScript(def: ServiceAdeDef, svc: ServiceAde, version: Version): string {
   const file = def.artifact(version);
   const base = `${svc.releases}/v${version}`;
@@ -168,8 +174,8 @@ export function installScript(def: ServiceAdeDef, svc: ServiceAde, version: Vers
     `  awk -v f="${file}" '$2 == f || $2 == "*" f' "$tmp/SHA256SUMS" > "$tmp/want"`,
     `  [ -s "$tmp/want" ] || { echo "no checksum for ${file} in SHA256SUMS" >&2; exit 1; }`,
     '  (cd "$tmp" && sha256sum -c --quiet want)',
-    `  sudo install -d -m 0755 "${svc.prefix}/$v"`,
-    `  sudo tar -xzf "$tmp/${file}" -C "${svc.prefix}/$v" --strip-components=1 --no-same-owner`,
+    `  install -d -m 0755 "${svc.prefix}/$v"`,
+    `  tar -xzf "$tmp/${file}" -C "${svc.prefix}/$v" --strip-components=1 --no-same-owner`,
     "fi",
   ].join("\n");
 }
@@ -182,36 +188,37 @@ const running = (def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor): s
     ? `systemctl is-active -q ${svc.unit}`
     : `pid=$(cat "$dir/pid" 2>/dev/null || true); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null`;
 
-/** The lines that start the service under the supervisor: the unit is installed and started, or the loop is started in its own session. */
-function activate(def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor): string[] {
-  if (supervisor === "systemd") {
-    return [
-      `sudo install -m 0644 "$new/${def.name}.service" /etc/systemd/system/${svc.unit}.service`,
-      "sudo systemctl daemon-reload",
-      `sudo systemctl enable -q ${svc.unit}`,
-      'if [ "$first" = 1 ]; then',
-      `  sudo systemctl start ${svc.unit}`,
-      `elif [ "$relink" = 1 ] || [ "$changed" = 1 ] || ! systemctl is-active -q ${svc.unit}; then`,
-      `  sudo systemctl restart ${svc.unit}`,
-      "fi",
-    ];
-  }
-  return [
-    `if [ "$relink" = 1 ] || [ "$changed" = 1 ] || [ "$running" = 0 ]; then`,
-    '  pid=$(cat "$dir/pid" 2>/dev/null || true)',
-    '  [ -n "$pid" ] && kill -- -"$pid" 2>/dev/null || true',
-    `  setsid sh "$dir/run" </dev/null >>"$dir/log" 2>&1 & echo $! > "$dir/pid"`,
-    "fi",
-  ];
+/** What the stage step prints, on its own line, when it staged a change: the staging directory, then 0 or 1 for relink, changed, running, first. */
+export const STAGED_MARK = "agentbase: staged";
+
+/** What the stage step decided, which the root and start steps act on. */
+export interface Staged {
+  /** The staging directory (mktemp -d) that holds the new probe, preload and unit. */
+  dir: string;
+  /** The version's binary is not the one linked onto PATH. */
+  relink: boolean;
+  /** A file of the setup differs from the one in place, or the setup id was not recorded. */
+  changed: boolean;
+  /** The service was running when the step began. */
+  running: boolean;
+  /** No systemd unit was installed before (systemd only). */
+  first: boolean;
+}
+
+/** The stage step's decision, read from its output. Null when it printed none. A staging directory is an absolute path of plain characters. */
+export function readStaged(out: string): Staged | null {
+  const m = new RegExp(`^${STAGED_MARK} (/[\\w./-]+) ([01]) ([01]) ([01]) ([01])$`, "m").exec(out);
+  if (!m) return null;
+  return { dir: m[1]!, relink: m[2] === "1", changed: m[3] === "1", running: m[4] === "1", first: m[5] === "1" };
 }
 
 /**
- * The service step. With a version it also links that version onto PATH; without one it keeps the linked version (the refresh). The files
- * are staged first. If the service is running and something differs, the probe must say the ADE is idle first (else BUSY_MARK, and nothing
- * changes). Then the files are written, the service is restarted only when something changed or it is not running, and the setup id is
- * recorded once the port answers.
+ * The service's first step, as the sandbox user. With a version it also checks the link to that version; without one it keeps the linked
+ * version (the refresh). The new files are staged in a directory of their own. If the service is running and something differs, the probe
+ * must say the ADE is idle first: else it prints BUSY_MARK and changes nothing. Otherwise it writes the user's own files (the launcher, the
+ * loop, the preload) and prints STAGED_MARK with what it found, for the root step (rootScript) and the start step (startScript).
  */
-export function serviceScript(def: ServiceAdeDef, svc: ServiceAde, version: Version | null, supervisor: Supervisor): string {
+export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Version | null, supervisor: Supervisor): string {
   const p = parts(def, svc);
   const id = setupId(def, svc);
   const probe = `${svc.probeDir}/${def.name}`;
@@ -221,7 +228,7 @@ export function serviceScript(def: ServiceAdeDef, svc: ServiceAde, version: Vers
     `probe=${probe}`,
     ...identityLines(def),
     'new=$(mktemp -d)',
-    "busy=0; ok=0",
+    "busy=0",
     `cat > "$new/${def.name}-probe" <<'__PROBE_EOF__'`,
     p.probe.replace(/\n$/, ""),
     "__PROBE_EOF__",
@@ -242,12 +249,13 @@ export function serviceScript(def: ServiceAdeDef, svc: ServiceAde, version: Vers
     `    *) busy=1 ;;`,
     "  esac",
     "fi",
-    'if [ "$busy" = 0 ]; then',
-    `sudo install -d -m 0755 ${svc.probeDir}`,
-    `sudo install -m 0755 "$new/${def.name}-probe" "$probe"`,
-    ...(version ? [`if [ "$relink" = 1 ]; then sudo ln -sfn "${svc.prefix}/$v/${def.binary}" ${svc.bin}; fi`] : []),
-    ...(supervisor === "systemd" ? [`first=0; [ -e /etc/systemd/system/${svc.unit}.service ] || first=1`] : []),
-    "(umask 077",
+    'if [ "$busy" = 1 ]; then',
+    '  rm -rf "$new"',
+    `  echo "${BUSY_MARK}"`,
+    "else",
+    "  first=0",
+    ...(supervisor === "systemd" ? [`  [ -e /etc/systemd/system/${svc.unit}.service ] || first=1`] : []),
+    "  (umask 077",
     '  mkdir -p "$dir"',
     `  cat > "$dir/start" <<'S'`,
     p.launcher,
@@ -255,20 +263,67 @@ export function serviceScript(def: ServiceAdeDef, svc: ServiceAde, version: Vers
     '  chmod 0700 "$dir/start"',
     ...(supervisor === "process" ? [`  cat > "$dir/run" <<'R'`, `#!/bin/sh`, `while :; do sh "$HOME/.local/share/${def.name}-agentbase/start"; sleep 3; done`, "R"] : []),
     ...(p.preload ? [`  cp "$new/${p.preload.file}" "$dir/${p.preload.file}.new"`, `  mv -f "$dir/${p.preload.file}.new" "$dir/${p.preload.file}"`] : []),
-    ")",
-    ...activate(def, svc, supervisor),
-    `  for _ in $(seq ${svc.startSeconds}); do`,
-    `    if [ -s "$base/${def.ready}" ] && curl -s -o /dev/null http://127.0.0.1:${svc.port}/; then`,
-    `      echo ${id} > "$dir/setup"; ok=1; break`,
-    "    fi",
-    "    sleep 1",
-    "  done",
+    "  )",
+    `  echo "${STAGED_MARK} $new $relink $changed $running $first"`,
     "fi",
-    'rm -rf "$new"',
-    // No exit call: a sandbox shell's own EXIT handler could change an exit status, so the last command decides the result.
-    `if [ "$busy" = 1 ]; then echo "${BUSY_MARK}"; elif [ "$ok" != 1 ]; then echo "${def.label} server did not start" >&2; tail -n 20 "$dir/log" >&2 2>/dev/null || true; false; fi`,
   ];
   return lines.join("\n");
+}
+
+/**
+ * The service's root step (AdeOps.runAsRoot): installs the staged probe, links the version onto PATH, and under systemd installs the unit
+ * and starts it, or restarts it when something changed or it is not running. It calls no sudo.
+ */
+export function rootScript(def: ServiceAdeDef, svc: ServiceAde, version: Version | null, supervisor: Supervisor, staged: Staged): string {
+  const dir = quote(staged.dir);
+  const lines = [
+    "set -eu",
+    `install -d -m 0755 ${svc.probeDir}`,
+    `install -m 0755 ${dir}/${def.name}-probe ${svc.probeDir}/${def.name}`,
+    ...(version && staged.relink ? [`ln -sfn "${svc.prefix}/${version}/${def.binary}" ${svc.bin}`] : []),
+  ];
+  if (supervisor === "systemd") {
+    lines.push(
+      `install -m 0644 ${dir}/${def.name}.service /etc/systemd/system/${svc.unit}.service`,
+      "systemctl daemon-reload",
+      `systemctl enable -q ${svc.unit}`,
+      staged.first
+        ? `systemctl start ${svc.unit}`
+        : staged.relink || staged.changed
+          ? `systemctl restart ${svc.unit}`
+          : `systemctl is-active -q ${svc.unit} || systemctl restart ${svc.unit}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+/**
+ * The service's last step, as the sandbox user: under the process supervisor it starts the loop when something changed or it is not
+ * running; then it waits for the port to answer and records the setup id. It fails, with the log's end, when the server does not start.
+ */
+export function startScript(def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor, staged: Staged): string {
+  const id = setupId(def, svc);
+  const restart = staged.relink || staged.changed || !staged.running;
+  return [
+    "set -eu",
+    ...identityLines(def),
+    "ok=0",
+    ...(supervisor === "process" && restart
+      ? [
+          'pid=$(cat "$dir/pid" 2>/dev/null || true)',
+          '[ -n "$pid" ] && kill -- -"$pid" 2>/dev/null || true',
+          `setsid sh "$dir/run" </dev/null >>"$dir/log" 2>&1 & echo $! > "$dir/pid"`,
+        ]
+      : []),
+    `for _ in $(seq ${svc.startSeconds}); do`,
+    `  if [ -s "$base/${def.ready}" ] && curl -s -o /dev/null http://127.0.0.1:${svc.port}/; then`,
+    `    echo ${id} > "$dir/setup"; ok=1; break`,
+    "  fi",
+    "  sleep 1",
+    "done",
+    // No exit call: a sandbox shell's own EXIT handler could change an exit status, so the last command decides the result.
+    `if [ "$ok" != 1 ]; then echo "${def.label} server did not start" >&2; tail -n 20 "$dir/log" >&2 2>/dev/null || true; false; fi`,
+  ].join("\n");
 }
 
 /** Prints the installed version, whether the service runs, and the setup id its server was started with. */
@@ -291,9 +346,21 @@ export function readServer(out: string): { version: Version | null; running: boo
 
 export class AdeBusyError extends Error {}
 
-async function runService(ops: AdeOps, id: string, def: ServiceAdeDef, script: string): Promise<void> {
-  const out = await ops.run(id, script);
+/**
+ * Runs the service steps: stage (as the user), then the system changes (as root), then start (as the user). A busy ADE stops it before
+ * anything changes. The staging directory is removed however the steps end.
+ */
+async function runService(ops: AdeOps, id: string, def: ServiceAdeDef, svc: ServiceAde, version: Version | null, supervisor: Supervisor): Promise<void> {
+  const out = await ops.run(id, stageScript(def, svc, version, supervisor));
   if (out.includes(BUSY_MARK)) throw new AdeBusyError(`${def.label} is busy on this machine. Try again when the agent is idle.`);
+  const staged = readStaged(out);
+  if (staged === null) throw new Error(`${def.label}'s service step printed no result`);
+  try {
+    await ops.runAsRoot(id, rootScript(def, svc, version, supervisor, staged));
+    await ops.run(id, startScript(def, svc, supervisor, staged));
+  } finally {
+    await ops.run(id, `rm -rf ${quote(staged.dir)}`).catch(() => undefined);
+  }
 }
 
 async function server(ops: AdeOps, id: string, def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor) {
@@ -328,7 +395,7 @@ export async function pairService(input: FlowInput): Promise<string> {
   if (current.version === null) throw new Error(`${def.label} is not installed on this machine: install it first`);
   // DPoP proofs are checked against the URL the server sees, which the setup's preload repairs (src/ades/t3/index.ts). Such a pairing needs the current setup.
   const stale = def.dpop?.(desktop, current.version) === true && current.setup !== setupId(def, svc);
-  if (stale || !current.running) await runService(ops, id, def, serviceScript(def, svc, null, supervisor));
+  if (stale || !current.running) await runService(ops, id, def, svc, null, supervisor);
   const { url } = await publish(id, svc.port);
   const code = def.parseCode(await ops.run(id, [...identityLines(def), def.pairing(svc)].join("\n")));
   if (code === null) throw new Error(`${def.label} did not print a pairing code`);
@@ -346,8 +413,8 @@ export async function installService(input: FlowInput): Promise<string> {
   const current = await server(ops, id, def, svc, supervisor);
   const newer = current.version !== null && compareVersions(current.version, desktop) > 0;
   if (!newer) {
-    await ops.run(id, installScript(def, svc, desktop));
-    await runService(ops, id, def, serviceScript(def, svc, desktop, supervisor));
+    await ops.runAsRoot(id, installScript(def, svc, desktop));
+    await runService(ops, id, def, svc, desktop, supervisor);
   }
   return pairService(input);
 }

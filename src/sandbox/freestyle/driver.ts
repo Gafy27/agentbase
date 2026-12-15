@@ -46,8 +46,8 @@ export function freestyleDriver(cfg: Config, apiKey: string, base: string): Driv
       // ttlSeconds deletes a builder whose worker died, so it is not left running for good.
       const { vm, vmId } = await freestyle.vms.create({ firewall: FIREWALL, ttlSeconds: cfg.timeouts.imageBuildMinutes * 60 });
       try {
-        // The recipe installs system packages, so its steps run as the configured build user; a turn runs as the VM's default user.
-        const options = { linuxUser: cfg.freestyle.buildUser, timeoutMs: cfg.timeouts.imageStepMinutes * 60_000 };
+        // The recipe installs system packages, so its steps run as the root user; a turn runs as the VM's default user.
+        const options = { linuxUser: cfg.freestyle.rootUser, timeoutMs: cfg.timeouts.imageStepMinutes * 60_000 };
         await runSteps((command) => run(vm, { command, ...options }), steps, log);
         if (await hasImage(name)) return;
         await vm.snapshot({ slug: name });
@@ -69,6 +69,8 @@ export function freestyleDriver(cfg: Config, apiKey: string, base: string): Driv
     },
     isGone: (err) => err instanceof FreestyleApiError && err.status === 404,
     exec: (id, command) => run(freestyle.vms.ref(id), { command, timeoutMs: cfg.timeouts.providerCallSeconds * 1000 }),
+    // Freestyle names the user a command runs as, so system steps need no sudo in the VM.
+    execAsRoot: (id, command) => run(freestyle.vms.ref(id), { command, linuxUser: cfg.freestyle.rootUser, timeoutMs: cfg.timeouts.providerCallSeconds * 1000 }),
     async suspend(id) {
       await freestyle.vms.ref(id).pause();
     },

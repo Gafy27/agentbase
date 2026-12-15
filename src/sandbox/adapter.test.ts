@@ -130,15 +130,26 @@ test("the provider's own not-found error becomes SandboxGoneError on every sandb
   class NotThere extends Error {}
   const missing = async () => { throw new NotThere("404"); };
   const gone = shellAdapter(
-    { ...local, isGone: (err) => err instanceof NotThere, exec: missing, resume: missing, suspend: missing, destroy: missing, publishPort: missing },
+    { ...local, isGone: (err) => err instanceof NotThere, exec: missing, execAsRoot: missing, resume: missing, suspend: missing, destroy: missing, publishPort: missing },
     recipe,
     Config.parse({}),
   );
   await assert.rejects(gone.run("x", "true"), SandboxGoneError);
+  await assert.rejects(gone.runAsRoot("x", "true"), SandboxGoneError);
   await assert.rejects(gone.resume("x"), SandboxGoneError);
   await assert.rejects(gone.suspend("x"), SandboxGoneError);
   await assert.rejects(gone.publishPort!("x", 80), SandboxGoneError);
   await gone.destroy("x");
   const other = shellAdapter({ ...local, isGone: () => false, destroy: async () => { throw new Error("denied"); } }, recipe, Config.parse({}));
   await assert.rejects(other.destroy("x"), /denied/);
+});
+
+test("a root command goes through the provider's own root exec when it has one, else through the sandbox user as root or by sudo", async () => {
+  const calls: string[] = [];
+  const withRoot = shellAdapter({ ...local, execAsRoot: async (_id, command) => (calls.push(command), "as root") }, recipe, Config.parse({}));
+  assert.equal(await withRoot.runAsRoot("x", "systemctl daemon-reload"), "as root");
+  assert.deepEqual(calls, ["systemctl daemon-reload"], "the command is sent as it is, with no sudo");
+  // Without one, the local shell stands in for the sandbox user. The test runs as root or not; either way the command runs as root or is refused by name.
+  const out = await sandbox.runAsRoot("x", "id -u").then((o) => o.trim(), (e: Error) => e.message);
+  assert.ok(out === "0" || /no passwordless sudo/.test(out), out);
 });

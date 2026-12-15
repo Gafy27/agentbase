@@ -30,6 +30,12 @@ export interface SandboxAdapter {
   kill(id: string, pid: string): Promise<void>;
   /** Runs a shell command to completion and returns its stdout. Used to place and read back a sandbox's agent login (src/agents/login.ts). */
   run(id: string, command: string): Promise<string>;
+  /**
+   * Runs a shell command as root to completion and returns its stdout. For the steps that change the system (an ADE's install under
+   * its prefix, its systemd unit). It goes through the provider's own root exec where it has one (Agent37, Freestyle), else through
+   * the sandbox user, who must be root or have passwordless sudo (adapter.ts `asRoot`). Throws when neither holds.
+   */
+  runAsRoot(id: string, command: string): Promise<string>;
   /** Pause (E2B, InstaBox, Freestyle) or stop (Daytona): files survive either way. */
   suspend(id: string): Promise<void>;
   /** Throws SandboxGoneError when the provider no longer has it. */

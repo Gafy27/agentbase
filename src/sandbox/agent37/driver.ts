@@ -64,7 +64,9 @@ export function agent37Driver(cfg: Config, apiKey: string, base: string): Driver
       });
     },
     isGone: (err) => err instanceof Agent37Error && err.status === 404,
+    // A command runs as the instance's default user, who has no sudo; system steps (an ADE's install) name root, as the build does.
     exec: (id, command) => run(id, command),
+    execAsRoot: (id, command) => run(id, command, "root"),
     async publishPort(id, port) {
       // Public, as the other providers publish a port: the port's own protocol (T3 Code's DPoP, for one) is what checks a caller.
       return PortAddress.parse({ url: await agent37.publishPort(id, port), port });
