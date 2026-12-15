@@ -86,12 +86,15 @@ ${sections.join("\n")}`;
 export function sandboxEnv(bindings: GitBinding[]): Record<string, string> {
   const hosts = bindings.flatMap((b) => b.provider.hosts(b.details));
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: "0" };
-  // Reset any image helper, then one helper + useHttpPath pair per host.
+  // Reset image/provider helpers (boxd's github.com helper included), then ours. An empty helper clears the list so far.
   let n = 0;
   env[`GIT_CONFIG_KEY_${n}`] = "credential.helper";
   env[`GIT_CONFIG_VALUE_${n}`] = "";
   n += 1;
   for (const host of hosts) {
+    env[`GIT_CONFIG_KEY_${n}`] = `credential.https://${host}.helper`;
+    env[`GIT_CONFIG_VALUE_${n}`] = "";
+    n += 1;
     env[`GIT_CONFIG_KEY_${n}`] = `credential.https://${host}.helper`;
     env[`GIT_CONFIG_VALUE_${n}`] = GIT_HELPER;
     n += 1;
@@ -103,7 +106,7 @@ export function sandboxEnv(bindings: GitBinding[]): Record<string, string> {
   return env;
 }
 
-/** Cache files (owner-only) plus the shared helper. */
+/** Cache files (owner-only), the shared helper, and CLI wrappers under the helper dir (no root needed). */
 export function sandboxFiles(bindings: GitBinding[]): { files: SandboxFile[]; path: string[] } {
   if (bindings.length === 0) return { files: [], path: [] };
   const files: SandboxFile[] = [
@@ -112,11 +115,19 @@ export function sandboxFiles(bindings: GitBinding[]): { files: SandboxFile[]; pa
   for (const b of bindings) {
     const entry: GitCacheEntry = b.provider.cacheEntry(b.token, b.details);
     files.push({ path: cachePath(entry.id), content: JSON.stringify(entry), mode: "600" });
+    if (b.provider.cli) {
+      files.push({
+        path: `${HELPER_DIR}/${b.provider.cli.name}`,
+        content: b.provider.cli.wrapperSource(GIT_HELPER),
+        mode: "755",
+      });
+    }
   }
-  return { files, path: [] };
+  // Helper dir first on PATH so `gh` is ours even when /etc could not be written (boxd without root).
+  return { files, path: [HELPER_DIR] };
 }
 
-/** System gitconfig and any CLI wrappers, placed as root. */
+/** System gitconfig and CLI wrappers under /usr/local/bin, placed as root when the sandbox allows it. */
 export function systemFiles(bindings: GitBinding[]): SandboxFile[] {
   if (bindings.length === 0) return [];
   const hosts = bindings.flatMap((b) => b.provider.hosts(b.details));

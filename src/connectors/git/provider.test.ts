@@ -68,6 +68,9 @@ test("sandbox injection: one helper, per-provider cache files, no token in env o
   assert.ok(!Object.values(assembled.env).some((v) => v.includes("ghp_aaa") || v.includes("glpat_bbb")));
   assert.ok(assembled.env.GIT_CONFIG_KEY_1?.includes("github.com"));
   assert.ok([...Object.values(assembled.env)].some((v) => String(v).includes("gitlab.com")));
+  // URL helpers are cleared before ours, so a provider image helper (boxd) does not stay first.
+  assert.equal(assembled.env.GIT_CONFIG_VALUE_1, "");
+  assert.equal(assembled.env.GIT_CONFIG_VALUE_2, GIT_HELPER);
 
   const helper = assembled.files.find((f) => f.path === GIT_HELPER)!;
   assert.equal(helper.mode, "755");
@@ -80,6 +83,9 @@ test("sandbox injection: one helper, per-provider cache files, no token in env o
   assert.deepEqual(JSON.parse(glCache.content), {
     id: "gitlab", hosts: ["gitlab.com"], username: "oauth2", token: "glpat_bbb",
   });
+  // gh sits in the helper dir (session PATH) and optionally under /usr/local/bin when root placement works.
+  assert.deepEqual(assembled.path, ["/tmp/agentbase/bin"]);
+  assert.ok(assembled.files.some((f) => f.path === "/tmp/agentbase/bin/gh"));
   assert.ok(!assembled.systemFiles.some((f) => f.content.includes("ghp_aaa") || f.content.includes("glpat_bbb")));
   assert.ok(assembled.systemFiles.some((f) => f.path === "/usr/local/bin/gh"));
 });

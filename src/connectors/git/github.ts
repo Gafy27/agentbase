@@ -6,6 +6,7 @@ import type { GitCliIntegration, GitHttpsCredential, GitProvider } from "./provi
 const HOSTS = ["github.com"] as const;
 
 const cli: GitCliIntegration = {
+  name: "gh",
   binary: "/usr/local/bin/gh",
   tokenEnv: "GH_TOKEN",
   wrapperSource(helperPath) {

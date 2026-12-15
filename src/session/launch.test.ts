@@ -79,6 +79,9 @@ test("GitHub and GitLab tokens share one helper and both hosts appear in the lau
   assert.ok(Object.values(plan.env).some((v) => String(v).includes("github.com")));
   assert.ok(Object.values(plan.env).some((v) => String(v).includes("gitlab.com")));
   assert.equal(plan.files.filter((f) => f.path.endsWith("git-credential-agentbase")).length, 1);
+  assert.ok(plan.path.includes("/tmp/agentbase/bin"));
+  assert.ok(plan.files.some((f) => f.path === "/tmp/agentbase/bin/gh"));
+  assert.match(envFile(plan), /PATH=.*\/tmp\/agentbase\/bin/);
 });
 
 test("with no Bitbucket key, the connector is skipped and named", async (t) => {

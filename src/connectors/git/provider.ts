@@ -11,7 +11,9 @@ export interface GitHttpsCredential {
 
 /** Optional CLI wrapper a provider installs in the sandbox (gh for GitHub). */
 export interface GitCliIntegration {
-  /** Absolute path of the wrapper on PATH (for example /usr/local/bin/gh). */
+  /** Binary name on PATH (for example `gh`). Written under the helper dir so a session needs no root. */
+  name: string;
+  /** Absolute path for a best-effort system copy (for example /usr/local/bin/gh), for plain shells. */
   binary: string;
   /** Env var the real CLI reads for its token. */
   tokenEnv: string;
