@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window may call the shell's own commands and the core APIs it needs. It cannot open other windows or files.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
