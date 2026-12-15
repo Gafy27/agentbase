@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { REPO_CONNECTORS } from "./constants.ts";
 import { ApiReply, Connector, DesktopSettings, Machine, PairingLink, PtyData, ServiceAdes, Subscriptions } from "./schemas.ts";
+
+test("repository connectors include GitHub, GitLab and Bitbucket", () => {
+  assert.deepEqual([...REPO_CONNECTORS], ["github", "gitlab", "bitbucket"]);
+});
 
 test("a machine must name a known provider and a state the server reports", () => {
   const base = { name: "dev", provider: "e2b", state: "running", kind: "sandbox", paired_ades: [] };

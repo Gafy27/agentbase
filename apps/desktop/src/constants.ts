@@ -16,7 +16,7 @@ export const AGENTS = [
 export type AgentEntry = (typeof AGENTS)[number];
 
 /** The repository connectors, by their connector names (src/connectors/*\/definition.ts). */
-export const REPO_CONNECTORS = ["github", "bitbucket"] as const;
+export const REPO_CONNECTORS = ["github", "gitlab", "bitbucket"] as const;
 
 export const CLI_COMMAND = "agentbase";
 export const NODE_COMMAND = "node";

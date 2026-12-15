@@ -1,4 +1,4 @@
-// Repositories: GitHub and Bitbucket. Connect opens the connector's form; the token is sent once and the API seals it.
+// Repositories: GitHub, GitLab and Bitbucket. Connect opens the connector's form; the token is sent once and the API seals it.
 
 import { useState, type FormEvent } from "react";
 import { z } from "zod";
@@ -64,15 +64,30 @@ export function RepositoriesView() {
   );
 }
 
+/** Fields the connect form shows: for a secret connector, any optional extras plus the token; for upstream, the connector's own fields. */
+function formFields(connector: Connector): { name: string; label: string; secret: boolean; required: boolean }[] {
+  const listed = connector.fields ?? [];
+  if (connector.connect === "secret") {
+    return [
+      ...listed.map((f) => ({ ...f, required: f.secret })),
+      { name: "key", label: "Access token", secret: true, required: true },
+    ];
+  }
+  if (listed.length === 0) return [{ name: "key", label: "Access token", secret: true, required: true }];
+  return listed.map((f) => ({ ...f, required: true }));
+}
+
 function ConnectForm({ connector, onSaved }: { connector: Connector; onSaved: () => void }) {
   const [error, setError] = useState<string | undefined>();
-  // A connector with no fields takes one token.
-  const fields = connector.fields ?? [{ name: "key", label: "Access token", secret: true }];
+  const fields = formFields(connector);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
     const data = new FormData(form);
-    const body = Object.fromEntries(fields.map((f) => [f.name, String(data.get(f.name) ?? "").trim()]));
+    // Empty optional fields are dropped so the API can apply its defaults (GitLab's base URL, for example).
+    const body = Object.fromEntries(
+      fields.map((f) => [f.name, String(data.get(f.name) ?? "").trim()]).filter(([, value]) => value !== ""),
+    );
     form.reset();
     try {
       await api.call("POST", "/connections", ConnectionSaved, { connector: connector.name, ...body });
@@ -84,7 +99,15 @@ function ConnectForm({ connector, onSaved }: { connector: Connector; onSaved: ()
   return (
     <form onSubmit={submit} className="form" autoComplete="off">
       {fields.map((f) => (
-        <input key={f.name} name={f.name} required type={f.secret ? "password" : "text"} placeholder={f.label} autoComplete={f.secret ? "new-password" : "off"} className="input" />
+        <input
+          key={f.name}
+          name={f.name}
+          required={f.required}
+          type={f.secret ? "password" : "text"}
+          placeholder={f.label}
+          autoComplete={f.secret ? "new-password" : "off"}
+          className="input"
+        />
       ))}
       <div className="actions"><Button type="submit" variant="solid">Connect</Button></div>
       {error && <Notice tone="error">{error}</Notice>}

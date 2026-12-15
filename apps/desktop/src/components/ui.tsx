@@ -4,6 +4,7 @@ import { useEffect, type ButtonHTMLAttributes, type ReactNode } from "react";
 import claudeCode from "../assets/logos/claude-code.svg";
 import codex from "../assets/logos/codex.svg";
 import github from "../assets/logos/github.svg";
+import gitlab from "../assets/logos/gitlab.svg";
 import bitbucket from "../assets/logos/bitbucket.svg";
 import grok from "../assets/logos/grok.svg";
 import e2b from "../assets/logos/e2b.png";
@@ -17,6 +18,7 @@ const LOGOS: Record<string, string> = {
   codex,
   grok,
   github,
+  gitlab,
   bitbucket,
   e2b,
   daytona,
