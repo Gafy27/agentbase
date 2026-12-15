@@ -117,6 +117,11 @@ export interface AgentProvider {
   readonly binary: string;
   /** The agent's config directory name, under `$HOME/.agentbase/native` in a sandbox. */
   readonly dir: string;
+  /**
+   * The agent's own home when nothing names another: the variable it reads its home from, and the default directory under $HOME. A service
+   * ADE (T3) runs the agent with this home, and agentbase keeps the login there in step with the stored one (src/ades/logins.ts).
+   */
+  readonly home: { readonly env: string; readonly dir: string };
   /** The models this agent runs. The first is the default. */
   readonly models: readonly AgentModel[];
   /** The headless runs this agent makes (P21.3): a turn is one headless run with its prompt in a file. Null: interactive sessions only. */

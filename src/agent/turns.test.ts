@@ -2,6 +2,7 @@
 // hold one open, time its polls out, or make the sandbox gone. Everything else (the store, the pump, the stream) is the real code.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { open, seal } from "../credentials/vault.ts";
 import { Config } from "../config.ts";
@@ -10,7 +11,7 @@ import { memoryBuildLock } from "../sandbox/provision.ts";
 import { SandboxRecordSchema } from "../sandbox/record.ts";
 import { ProviderTimeoutError } from "../sandbox/adapter.ts";
 import { SandboxGoneError } from "../ports.ts";
-import { addTurn, ConflictError, connectSubscription, setTurnStarted, turnById, createDeviceMachine, createMachine, getMachine, NotFoundError, setMachineRunning, subscriptionSealed } from "../storage/store.ts";
+import { addTurn, ConflictError, connectSubscription, setTurnStarted, turnById, createDeviceMachine, createMachine, getMachine, markPaired, NotFoundError, setMachineRunning, subscriptionSealed } from "../storage/store.ts";
 import { tempDb } from "../test-db.ts";
 import { machineView } from "../storage/entities.ts";
 import { createAgent, ModelRefusedError } from "./turns.ts";
@@ -34,7 +35,7 @@ const RESULT = line({ type: "result", subtype: "success", is_error: false, stop_
 function scriptedRunner() {
   const queued: { output: string; live: boolean }[] = [];
   /** What the read-back of the login (a `cat` of its file) prints, and whether the sandbox fails that read. */
-  const reads = { back: "", fails: false };
+  const reads = { back: "", fails: false, ade: "" };
   const proc = { output: "", alive: false };
   /** The turn's approval mailbox: what the hook appended. A poll of a `.req.jsonl` path reads this, not the log. */
   let mailbox = "";
@@ -44,6 +45,10 @@ function scriptedRunner() {
     killed: [] as string[],
     timeouts: 0,
     gone: false,
+    /** What the sandbox's read of the ADE agents' logins prints (src/ades/logins.ts). */
+    set adeRead(value: string) {
+      reads.ade = value;
+    },
     get readBack(): string {
       return reads.back;
     },
@@ -72,6 +77,7 @@ function scriptedRunner() {
       },
       run: async (_sandbox: string, command: string) => {
         fake.placed.push(command);
+        if (command.startsWith("printf 'agentbase-ade-login ")) return reads.ade;
         if (command.startsWith("cat ")) {
           if (reads.fails) throw new Error("the sandbox did not answer");
           return reads.back;
@@ -472,4 +478,21 @@ test("a turn a restart left running goes on at boot: resume starts its pump, and
   await until(() => turnById(db, user, turn).state === "done");
   assert.equal(fake.started.length, 1, "the process is followed, not started again");
   assert.deepEqual((await collect(agent.events(user, session, 0, () => false))).map((e) => (e.kind === "status" ? e.status : e.kind)), ["started", "text", "turn_end"]);
+});
+
+test("on a machine paired with an ADE, a login the ADE's agent refreshed is stored before the turn's copy, and the turn's refresh goes back to the ADE", async (t) => {
+  const { agent, fake, user, session, db } = setup(t);
+  markPaired(db, user, "dev", "t3");
+  const placedHash = createHash("sha256").update(CREDS, "utf8").digest("hex");
+  const byAde = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-by-t3", refreshToken: "sk-ant-ort01-t3", expiresAt: Date.now() + 3_600_000 } });
+  const b64 = (s: string) => Buffer.from(s).toString("base64");
+  // T3's claude refreshed the login agentbase placed in its home
+  fake.adeRead = `agentbase-ade-login claude-code -${b64(byAde)} -${b64(placedHash)}\n`;
+
+  fake.next(INIT + text("Hi") + RESULT);
+  agent.startTurn(user, session, "one");
+  await collect(agent.events(user, session, 0, () => false));
+  const sessionPlacement = fake.placed.find((c) => c.includes(".agentbase/sessions/") && c.includes(".credentials.json"))!;
+  assert.ok(sessionPlacement.includes(Buffer.from(byAde).toString("base64")), "the turn runs on the login T3 refreshed");
+  assert.ok(fake.placed.filter((c) => c.startsWith("printf 'agentbase-ade-login ")).length >= 2, "the logins are synced before and after the turn");
 });

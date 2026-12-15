@@ -25,7 +25,7 @@ import {
   ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, getMachine, init, listAgentSessions, markPaired,
   listConnections, listMachines, listSubscriptions, listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, sessionById, turnById, type Db,
 } from "../storage/store.ts";
-import { machineView } from "../storage/entities.ts";
+import { machineView, pairedAdesOf } from "../storage/entities.ts";
 import { endAgentSession, pauseMachine, resumeMachine, startAgentSession, syncMachineStates, type SessionDeps } from "../session/interactive.ts";
 import { createAgent, ModelRefusedError, type Agent } from "../agent/turns.ts";
 import { ApprovalBody, PermissionMode } from "../agent/approvals.ts";
@@ -37,6 +37,7 @@ import { memoryBuildLock } from "../sandbox/provision.ts";
 import { DeviceHub, DeviceResult, hashToken, newDeviceToken } from "./device.ts";
 import { SERVICE_ADES, ServiceAdeName, serviceAdeNamed } from "../ades/registry.ts";
 import { installService, pairService } from "../ades/core.ts";
+import { keepAdeLogins, syncAdeLogins } from "../ades/logins.ts";
 import { adapterOf, runningSandbox } from "../session/interactive.ts";
 
 // --- Request shapes ---
@@ -156,6 +157,9 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     agent.login.parse(credentials); // refused before anything is stored when it is not that agent's login
     const expiresAt = new Date(Date.now() + SUBSCRIPTION_MS);
     connectSubscription(c.db, c.user, provider, seal(c.session.secret, credentials), expiresAt);
+    // The new login reaches the ADEs on the user's running machines now, not at their next pairing (src/ades/logins.ts). In the background,
+    // and only on sandboxes already running: connecting a login starts no machine.
+    void keepRunningAdeLogins(c);
     return [201, { provider, expires_at: expiresAt.toISOString() }];
   },
 
@@ -263,6 +267,20 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   },
 };
 
+/** Syncs the ADE agents' logins on each of the user's running machines that has a paired ADE. Never throws (keepAdeLogins logs). */
+async function keepRunningAdeLogins(c: Ctx): Promise<void> {
+  try {
+    const machines = listMachines(c.db, c.user).filter((m) => m.state === "running" && m.provider_sandbox_id !== null && pairedAdesOf(m.paired_ades).length > 0);
+    await Promise.all(machines.map((m) => {
+      const id = m.provider_sandbox_id!;
+      const adapter = adapterOf(c.db, c.session, c.user, m);
+      return keepAdeLogins(c.db, c.session.secret, c.user, m, (command) => adapter.run(id, command));
+    }));
+  } catch (err) {
+    console.error(`ADE agent logins not synced after a new login: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 /** Installs (or only pairs) a service ADE on the machine named in the path, and records the pairing. The link goes back to the caller only. */
 async function adeLink(c: Ctx, install: boolean): Promise<string> {
   const { ade } = await body(c, AdeBody);
@@ -275,6 +293,10 @@ async function adeLink(c: Ctx, install: boolean): Promise<string> {
   // The pairing label is the machine's name, so T3 shows each machine's environment under its own name (not one shared default).
   const svc = { ...def.settings(c.config), pairLabel: machine.name };
   const input = { ops: adapter, provider: machine.provider, supervisor: sandboxNamed(machine.provider).supervisor, id, def, svc, desktop };
+  // The agents the ADE starts are signed in with the user's stored logins, before the ADE (re)starts and checks them (src/ades/logins.ts).
+  // A failure here does not stop the pairing: the ADE still runs, and the next session, turn or pairing syncs again.
+  await syncAdeLogins(c.db, c.session.secret, c.user, (command) => adapter.run(id, command))
+    .catch((err) => console.error(`machine ${machine.name}: ADE agent logins not synced: ${err instanceof Error ? err.message : String(err)}`));
   const link = install ? await installService(input) : await pairService(input);
   markPaired(c.db, c.user, machine.name, def.name);
   return link;

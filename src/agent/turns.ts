@@ -10,6 +10,7 @@ import { ProviderName } from "../sandbox/record.ts";
 import { type Runner, sandboxRunner } from "./runner.ts";
 import { placeFile } from "../agents/files.ts";
 import { keepRefreshedLogin, loginFor, placeLogin, type Login } from "../agents/login.ts";
+import { keepAdeLogins } from "../ades/logins.ts";
 import { agentNamed } from "../agents/registry.ts";
 import type { AgentProvider, HeadlessRun } from "../agents/agent.ts";
 import { CONFIG_DIR_WORD, sessionDir, sessionHome, sessionRoot, sessionWorkdir } from "../agents/paths.ts";
@@ -329,7 +330,7 @@ export function createAgent(d: AgentDeps) {
       }
       throw err;
     } finally {
-      if (sandbox !== undefined) await keepTurnLogin(user, session, runner, sandbox, placedLogin);
+      if (sandbox !== undefined) await keepTurnLogin(user, session, machine, runner, sandbox, placedLogin);
     }
   }
 
@@ -338,7 +339,7 @@ export function createAgent(d: AgentDeps) {
    * keeps up with the sandbox, and a machine that is replaced later is handed the current token. A turn resumed after a restart has no placed
    * login, so the stored one is compared. It never fails the turn: a failed read-back keeps the stored login and is logged.
    */
-  async function keepTurnLogin(user: string, session: AgentSessionRow, runner: Runner, sandbox: string, placed: Login | undefined): Promise<void> {
+  async function keepTurnLogin(user: string, session: AgentSessionRow, machine: MachineRow, runner: Runner, sandbox: string, placed: Login | undefined): Promise<void> {
     try {
       const agent = agentNamed(session.agent);
       const login = placed ?? loginFor(db, deps.secret, user, agent);
@@ -346,16 +347,21 @@ export function createAgent(d: AgentDeps) {
     } catch (err) {
       console.error(`agent turn ${session.id}: login read-back: ${messageOf(err)}`);
     }
+    // A login the turn refreshed reaches the ADE's agents on the machine too (src/ades/logins.ts).
+    await keepAdeLogins(db, deps.secret, user, machine, (command) => runner.run(sandbox, command));
   }
 
   /** Everything before the process starts: the sandbox, the workspace, the login, the plan's files, and the prompt file. */
   async function place(user: string, turn: TurnRow, session: AgentSessionRow, machine: MachineRow, runner: Runner) {
     const agent = agentNamed(session.agent);
-    const login = loginFor(db, deps.secret, user, agent);
-    if (!login) throw noLogin(agent);
+    if (!loginFor(db, deps.secret, user, agent)) throw noLogin(agent);
     const headless = headlessOf(agent.name);
     if (session.model === null) throw new ConflictError("this session has no model");
     const sandbox = await runner.ensure();
+    // A login an ADE's agent refreshed on the machine is stored before this turn's copy is made, so the turn gets the live one (src/ades/logins.ts).
+    await keepAdeLogins(db, deps.secret, user, machine, (command) => runner.run(sandbox, command));
+    const login = loginFor(db, deps.secret, user, agent);
+    if (!login) throw noLogin(agent);
     const dir = sessionDir(agent.dir, session.id);
     const plan = await planLaunch(db, { tools: deps.tools, secret: deps.secret }, { user, machine: machine.id, session: session.id, agent: agent.name, model: session.model, config_dir: dir });
     const promptName = `prompt-${turn.id}.txt`;

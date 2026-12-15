@@ -5,7 +5,7 @@ import { Config } from "../config.ts";
 import { seal } from "../credentials/vault.ts";
 import { memoryBuildLock } from "../sandbox/provision.ts";
 import type { SandboxRecord } from "../sandbox/record.ts";
-import { connectSubscription, ConflictError, createMachine, getMachine, NotFoundError, putConnection } from "../storage/store.ts";
+import { connectSubscription, ConflictError, createMachine, getMachine, markPaired, NotFoundError, putConnection } from "../storage/store.ts";
 import { tempDb } from "../test-db.ts";
 import { startAgentSession, type SessionDeps } from "./interactive.ts";
 import { fakeSandbox } from "./fake-sandbox.ts";
@@ -131,4 +131,16 @@ test("a codex session with no OpenAI login is refused before it creates anything
 test("a model the agent does not run is refused (agent models are the agent's own)", async (t) => {
   const { db, user, deps } = setup(t);
   await assert.rejects(startAgentSession(db, deps, user, "dev", { model: "gpt-6.1-terra" }), /is not a model claude-code runs/);
+});
+
+test("on a machine paired with an ADE, the ADE agents' logins are synced before the session's login is placed", async (t) => {
+  const { db, user, deps, fake } = setup(t);
+  await startAgentSession(db, deps, user, "dev");
+  assert.ok(!fake.commands.some((c) => c.includes("agentbase-ade-login")), "a machine with no ADE is not touched");
+  markPaired(db, user, "dev", "t3");
+  fake.commands.length = 0;
+  await startAgentSession(db, deps, user, "dev");
+  assert.match(fake.commands[0]!, /agentbase-ade-login/, "the read comes first");
+  assert.match(fake.commands[1]!, /"\$HOME\/\.claude"/, "the stored Claude login goes to Claude's own home");
+  assert.match(fake.commands[2]!, /\.agentbase\/sessions\//, "then the session's own placement");
 });

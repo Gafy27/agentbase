@@ -279,3 +279,19 @@ test("a launcher from before the PATH record still starts with the fixed floor",
   const s = stageScript(def, svc, null, "process");
   assert.ok(s.includes('PATH="$HOME/.local/bin${recorded:+:$recorded}:/usr/local/bin:/usr/bin:/bin"'));
 });
+
+test("the service's agents use their default homes, where agentbase keeps their logins, whatever the image's environment names", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = mkdtempSync(join(tmpdir(), "ade-homes-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const printer: ServiceAdeDef = { ...def, launch: () => 'echo "homes:${CLAUDE_CONFIG_DIR-unset}:${CODEX_HOME-unset}:${GROK_HOME-unset}"' };
+  const local = { ...svc, workdir: "$HOME/workspace", probeDir: join(home, "probe.d"), bin: join(home, "bin", "demo") };
+  const out = execFileSync("/bin/sh", ["-c", stageScript(printer, local, null, "process")], { env: { HOME: home, PATH: process.env.PATH }, encoding: "utf8" });
+  rmSync(out.match(new RegExp(`^${STAGED_MARK} (\\S+)`, "m"))![1]!, { recursive: true, force: true });
+  const env = { HOME: home, PATH: "/usr/bin:/bin", CLAUDE_CONFIG_DIR: "/elsewhere/claude", CODEX_HOME: "/elsewhere/codex", GROK_HOME: "/elsewhere/grok" };
+  const seen = execFileSync("/bin/sh", [join(home, ".local/share/demo-agentbase/start")], { env, encoding: "utf8" }).trim();
+  assert.equal(seen, "homes:unset:unset:unset");
+});

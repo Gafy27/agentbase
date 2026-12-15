@@ -10,6 +10,7 @@ import type { Config, ServiceAde } from "../config.ts";
 import type { PortAddress } from "../sandbox/port.ts";
 import type { Supervisor } from "../sandbox/sandbox.ts";
 import { quote } from "../sandbox/shell.ts";
+import { AGENT_LIST } from "../agents/registry.ts";
 
 /** A version an install script may name: semver's shape, with only characters that are safe in a shell word. */
 export const Version = z.string().regex(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/, "must be a version such as 0.1.12 or 0.1.11-nightly.20261118.4903");
@@ -167,6 +168,10 @@ function parts(def: ServiceAdeDef, svc: ServiceAde) {
     `recorded=$(cat "${dir}/${PATH_FILE}" 2>/dev/null || true)`,
     'PATH="$HOME/.local/bin${recorded:+:$recorded}:/usr/local/bin:/usr/bin:/bin"',
     "export PATH",
+    // The agents the service starts use their own default homes, where agentbase keeps their logins in step with the stored ones
+    // (src/ades/logins.ts), whatever the image's environment names. A home or a key set in the ADE's own settings still wins: the ADE sets
+    // those on the agent it starts, over this environment.
+    `unset ${AGENT_LIST.map((a) => a.home.env).join(" ")}`,
     // The preload is loaded by the launcher, so both supervisors (the systemd unit runs this launcher too) get it.
     ...(preload ? [`export ${PUBLIC_URL_ENV}="${dir}/${PUBLIC_URL_FILE}"`, `export NODE_OPTIONS="${preload.option(`${dir}/${preload.file}`)}"`] : []),
     ...identityLines(def),

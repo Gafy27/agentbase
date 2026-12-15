@@ -36,6 +36,7 @@ export const codex: AgentProvider = {
   name: "codex",
   binary: "codex",
   dir: DIR,
+  home: { env: "CODEX_HOME", dir: ".codex" },
   // The models the local Codex lists as selectable, in its own order (its models cache).
   models: [
     { id: "gpt-6.1-terra", name: "GPT-6.1 Terra" },

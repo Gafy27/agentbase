@@ -20,7 +20,9 @@ your OS.
 - **Apps to pair** (on a machine's page): each service app in `src/ades/registry.ts`, today T3 Code. **Install** installs the version of the
   desktop app on this computer, never a downgrade (a newer app on the machine is only paired), then pairs. **Pair again** makes a new link
   without installing or restarting. The link is shown once in a dialog with a copy button; the app does not store or log it. Deleting a
-  machine paired with an app says where that app still lists it.
+  machine paired with an app says where that app still lists it. The agents the app runs on the machine (T3's Claude and Codex) are signed
+  in with the logins under **Agents**, kept in step at each install, pairing, session, turn and new sign-in (`src/ades/logins.ts`). A key
+  or a home set in the app's own provider settings wins over them.
 - **Agents**: Claude Code, Codex and Grok. Signed in, or Sign in, which runs `agentbase login <agent>` in a terminal.
 - **Repos**: GitHub and Bitbucket. Connect (a token, hidden), with the account shown; Disconnect.
 - **Providers**: the sandbox providers. Connect opens a key form (hidden); Remove.

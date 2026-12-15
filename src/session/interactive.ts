@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { keepRefreshedLogin, loginFor, placeLogin } from "../agents/login.ts";
+import { keepAdeLogins } from "../ades/logins.ts";
 import { CONFIG_DIR_WORD, sessionDir, sessionHome, sessionRoot, sessionWorkdir } from "../agents/paths.ts";
 import { seedCommand } from "../agents/seed.ts";
 import { agentNamed } from "../agents/registry.ts";
@@ -179,6 +180,9 @@ export async function startAgentSession(db: Db, deps: SessionDeps, user: string,
 
   const sandbox = adapterOf(db, deps, user, machine);
   const sandboxId = await runningSandbox(db, deps, sandbox, user, machine);
+  // A login an ADE's agent refreshed on the machine is stored before this session's copy is made (src/ades/logins.ts).
+  await keepAdeLogins(db, deps.secret, user, machine, (command) => sandbox.run(sandboxId, command));
+  const live = loginFor(db, deps.secret, user, agent) ?? login;
 
   let session: string;
   let repo: string | null;
@@ -196,7 +200,7 @@ export async function startAgentSession(db: Db, deps: SessionDeps, user: string,
   // The files come before the setup, which seeds the GitHub token with the helpers it runs; the setup comes before the agent starts.
   // The seed goes into the config dir, once: a start later keeps the files the session already has.
   // The connector values go into the session's env file, written here rather than typed into the terminal (ENV_FILE).
-  const placement = [workspaceCommand(session, repo), placeFile(sessionRoot(session), ENV_FILE, envFile(plan)), seedCommand(agent.templates, dir), placeLogin(agent, login, dir), placeFiles(plan.files)]
+  const placement = [workspaceCommand(session, repo), placeFile(sessionRoot(session), ENV_FILE, envFile(plan)), seedCommand(agent.templates, dir), placeLogin(agent, live, dir), placeFiles(plan.files)]
     .filter(Boolean)
     .join(" && ");
   let target = sandboxId;
@@ -256,5 +260,8 @@ async function readBackLogin(db: Db, deps: SessionDeps, user: string, name: stri
   if (!login || !sealed || machine.provider_sandbox_id === null) return false;
   const sandbox = deps.sandbox(provider, open(deps.secret, sealed));
   const id = machine.provider_sandbox_id;
-  return keepRefreshedLogin(db, deps.secret, login, user, agent, sessionDir(agent.dir, session), (command) => sandbox.run(id, command)).catch(() => false);
+  const kept = await keepRefreshedLogin(db, deps.secret, login, user, agent, sessionDir(agent.dir, session), (command) => sandbox.run(id, command)).catch(() => false);
+  // A login the session refreshed reaches the ADE's agents on the machine too (src/ades/logins.ts).
+  await keepAdeLogins(db, deps.secret, user, machine, (command) => sandbox.run(id, command));
+  return kept;
 }

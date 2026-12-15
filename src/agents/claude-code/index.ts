@@ -69,6 +69,7 @@ export const claudeCode: AgentProvider = {
   name: "claude-code",
   binary: "claude",
   dir: "claude",
+  home: { env: "CLAUDE_CONFIG_DIR", dir: ".claude" },
   models: [
     { id: "claude-opus-5-5", name: "Claude Opus 5.5" },
     { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
