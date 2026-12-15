@@ -30,6 +30,14 @@ export interface AdeOps {
   awaitReachable?(url: string): Promise<void>;
 }
 
+/**
+ * The file in the data directory that holds the address the port is published at, written by the pairing flow before it makes a link.
+ * A preload reads it (named by PUBLIC_URL_ENV) to know which requests came through the published port. It is replaced by a rename.
+ */
+export const PUBLIC_URL_FILE = "public-url";
+/** The variable the launcher sets, for a preload, to the path of PUBLIC_URL_FILE. */
+export const PUBLIC_URL_ENV = "AGENTBASE_PUBLIC_URL_FILE";
+
 /** One service ADE's own facts. Its folder exports one of these; the numbers it runs with come from config. */
 export interface ServiceAdeDef {
   /** The config key (`ades.<name>`). Lowercase letters, digits and dashes. It names the unit, the probe and the data directory. */
@@ -145,7 +153,7 @@ function parts(def: ServiceAdeDef, svc: ServiceAde) {
     "set -eu",
     'export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"',
     // The preload is loaded by the launcher, so both supervisors (the systemd unit runs this launcher too) get it.
-    ...(preload ? [`export NODE_OPTIONS="${preload.option(`${dir}/${preload.file}`)}"`] : []),
+    ...(preload ? [`export ${PUBLIC_URL_ENV}="${dir}/${PUBLIC_URL_FILE}"`, `export NODE_OPTIONS="${preload.option(`${dir}/${preload.file}`)}"`] : []),
     ...identityLines(def),
     `workdir=${svc.workdir}`,
     'mkdir -p "$workdir" && cd "$workdir"',
@@ -330,6 +338,23 @@ export function startScript(def: ServiceAdeDef, svc: ServiceAde, supervisor: Sup
   ].join("\n");
 }
 
+/**
+ * Records the published address in the data directory (PUBLIC_URL_FILE), by a rename so a reader never sees half of it. Only an http or
+ * https URL is written. A preload reads it per change, so the running server needs no restart when the address changes.
+ */
+export function publicUrlScript(def: ServiceAdeDef, url: string): string {
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new Error(`${def.label}'s published address is not an http address: ${url}`);
+  const file = `"$dir/${PUBLIC_URL_FILE}"`;
+  return [
+    "set -eu",
+    ...identityLines(def),
+    '(umask 077; mkdir -p "$dir")',
+    `printf '%s\\n' ${quote(parsed.href)} > ${file}.new`,
+    `mv -f ${file}.new ${file}`,
+  ].join("\n");
+}
+
 /** Prints the installed version, whether the service runs, and the setup id its server was started with. */
 export function versionScript(def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor): string {
   const d = `$HOME/.local/share/${def.name}-agentbase`;
@@ -401,6 +426,7 @@ export async function pairService(input: FlowInput): Promise<string> {
   const stale = def.dpop?.(desktop, current.version) === true && current.setup !== setupId(def, svc);
   if (stale || !current.running) await runService(ops, id, def, svc, null, supervisor);
   const { url } = await publish(id, svc.port);
+  await ops.run(id, publicUrlScript(def, url));
   // A fresh install or a fresh port: the server and the proxy can take a moment, and the desktop app fails if the link comes too early.
   if (def.publicReady !== undefined) await ops.awaitReachable?.(`${url.replace(/\/+$/, "")}${def.publicReady}`);
   const code = def.parseCode(await ops.run(id, [...identityLines(def), def.pairing(svc)].join("\n")));

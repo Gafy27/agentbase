@@ -211,3 +211,14 @@ test("the launcher exports the preload's NODE_OPTIONS, for both supervisors, and
   }
   assert.ok(!stageScript(def, svc, V("0.1.12"), "process").includes("NODE_OPTIONS"), "no preload, no export");
 });
+
+test("pairing records the published address before it makes the code, and the launcher names that file for the preload", async () => {
+  const { ops, ran } = fake({ installed: "demo v0.1.12", setup: setupId(def, svc), running: true });
+  await pairService({ ops, provider: "agent37", supervisor: "process", id: "s", def, svc, desktop: V("0.1.12") });
+  const write = ran.findIndex((c) => c.includes(`'https://${svc.port}-x.example.test/' > "$dir/public-url".new`));
+  const pair = ran.findIndex((c) => c.includes("demo pair"));
+  assert.ok(write >= 0 && write < pair, "the address is written first");
+  const withPreload: ServiceAdeDef = { ...def, preload: { file: "p.cjs", script: "", option: (p) => `--require=${p}` } };
+  assert.ok(stageScript(withPreload, svc, V("0.1.12"), "process").includes('export AGENTBASE_PUBLIC_URL_FILE="$HOME/.local/share/demo-agentbase/public-url"'));
+  assert.ok(!stageScript(def, svc, V("0.1.12"), "process").includes("AGENTBASE_PUBLIC_URL_FILE"), "no preload, no file to name");
+});

@@ -1,23 +1,25 @@
 // Loaded into `t3 serve` through NODE_OPTIONS, exported by the service launcher (src/ades/core.ts), so
 // both the systemd unit and the process loop load it.
 //
-// Two things T3 reads from a request decide the URL its DPoP check compares with the proof:
-// - Host. The instabox port proxy sends a request to T3's published port 3774 with
-//   `Host: 127.0.0.1:3774` and the public address in `X-Forwarded-Host`
-//   (`3774-<sandbox id>.<domain>`). For such a request this puts the public host in Host.
-// - The scheme, from X-Forwarded-Proto. The provider's public address is HTTPS, but the
-//   sandbox is reached over plain HTTP behind the proxy (E2B). For a request whose host is
-//   the public address this sets X-Forwarded-Proto to https.
-// Without both, a client that signs the public https address gets "request_mismatch".
+// T3 checks a DPoP proof against the URL it believes a request was sent to: the Host header and the
+// scheme from X-Forwarded-Proto. A request through the provider's published port does not say that URL
+// the same way on every provider:
+// - InstaBox's proxy sends `Host: 127.0.0.1:<port>` with the public host in X-Forwarded-Host.
+// - E2B's sends the public host in Host, over plain HTTP, with no X-Forwarded-Proto.
+// - Agent37's public port has a host of its own (a random slug), however its edge forwards it.
+// So the published URL itself is the reference: the pairing flow writes it, as the provider returned it,
+// to the file the launcher names in AGENTBASE_PUBLIC_URL_FILE, before it makes a pairing link. A request
+// whose forwarded host (X-Forwarded-Host, else the RFC 7239 Forwarded host, else Host) is that URL's host
+// gets that host in Host and that URL's scheme in X-Forwarded-Proto. Any other request is left as it is.
+// Without this, a client that signs the public https address gets "request_mismatch", which the desktop
+// app reports as an invalid environment credential.
 "use strict";
 
 const fs = require("node:fs");
 const http = require("node:http");
 
-const PORT = 3774;
-const LOCAL = `127.0.0.1:${PORT}`;
-const PUBLIC = new RegExp(`^${PORT}-([a-z0-9]+)(\\.[a-z0-9-]+)+$`);
-const IDENTITY = "/etc/instabox/identity";
+const FILE = process.env.AGENTBASE_PUBLIC_URL_FILE;
+delete process.env.AGENTBASE_PUBLIC_URL_FILE; // T3's children need it no more than they need this file
 
 // T3's own children (terminals, agents, the user's dev servers) must not load this file.
 function dropOwnOption() {
@@ -36,39 +38,51 @@ function dropOwnOption() {
   else delete process.env.NODE_OPTIONS;
 }
 
-// The label of this sandbox's public hosts (its id without "m_"); null when the
-// sandbox has no identity stamp.
-function ownLabel() {
+// The published address: { host, proto }, or null before the pairing flow wrote one (or when it is not a
+// URL). The file is read again only when it changes: the flow replaces it by a rename, so a new address
+// is a new inode, and a new port or a new sandbox takes effect without a restart.
+let seen = null;
+let published = null;
+function publicAddress() {
+  if (FILE === undefined) return null;
+  let stat;
   try {
-    const id = fs.readFileSync(IDENTITY, "utf8").trim().toLowerCase();
-    if (id === "") return null;
-    return id.startsWith("m_") ? id.slice(2) : id;
+    stat = fs.statSync(FILE);
   } catch {
+    seen = null;
+    published = null;
     return null;
   }
-}
-
-let label = ownLabel();
-
-// True when a host is this sandbox's public address (`3774-<id>.<domain>`).
-function ownPublic(host) {
-  const m = PUBLIC.exec(host);
-  if (m === null) return false;
-  if (label !== null && m[1] !== label) {
-    // A clone gets a new identity: read it again before refusing.
-    label = ownLabel();
-    if (label !== null && m[1] !== label) return false;
+  const key = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+  if (key === seen) return published;
+  seen = key;
+  try {
+    const url = new URL(fs.readFileSync(FILE, "utf8").trim());
+    published = url.protocol === "https:" || url.protocol === "http:" ? { host: url.host.toLowerCase(), proto: url.protocol.slice(0, -1) } : null;
+  } catch {
+    published = null;
   }
-  return true;
+  return published;
 }
 
-// The public host of a request that came through the proxy to this port, else null.
-function publicHost(headers) {
-  if (headers.host !== LOCAL) return null;
-  const forwarded = headers["x-forwarded-host"];
-  if (typeof forwarded !== "string") return null;
-  const host = forwarded.toLowerCase();
-  return ownPublic(host) ? host : null;
+// The first value of a header that a proxy may have sent more than once or as a list.
+function first(value) {
+  if (Array.isArray(value)) value = value[0];
+  if (typeof value !== "string") return null;
+  const head = value.split(",")[0].trim();
+  return head === "" ? null : head;
+}
+
+// The host the client sent the request to, as the proxy in front reports it.
+function requestedHost(headers) {
+  const forwardedHost = first(headers["x-forwarded-host"]);
+  if (forwardedHost !== null) return forwardedHost.toLowerCase();
+  const forwarded = first(headers.forwarded);
+  if (forwarded !== null) {
+    const m = /(?:^|;)\s*host="?([^";]+)"?/i.exec(forwarded);
+    if (m !== null) return m[1].toLowerCase();
+  }
+  return typeof headers.host === "string" ? headers.host.toLowerCase() : null;
 }
 
 // Sets a header in both the parsed headers and the raw list (the raw list is what
@@ -86,14 +100,27 @@ function setHeader(req, name, value) {
   if (!found) raw.push(name, value);
 }
 
+// A request from outside the sandbox (not loopback) for another host is said once per host in the
+// service log, so a proxy that reports the host some other way shows up there, not only as a failed pairing.
+const LOOPBACK = /^(127\.|::1$|::ffff:127\.)/;
+const reported = new Set();
+function report(req, host, address) {
+  const peer = req.socket && req.socket.remoteAddress;
+  if (typeof peer !== "string" || LOOPBACK.test(peer) || reported.has(host) || reported.size >= 8) return;
+  reported.add(host);
+  console.error(`agentbase: a request from ${peer} names the host ${host}, not the published ${address.host}; it is left as it is`);
+}
+
 function fix(req) {
-  const host = publicHost(req.headers);
-  if (host !== null) setHeader(req, "host", host);
-  // The public address is always HTTPS, even though the sandbox is reached over plain HTTP
-  // behind the provider's proxy. T3 takes the scheme from X-Forwarded-Proto (DPoP checks
-  // the URL with it), so a request for the public host says https.
-  const effective = host ?? (typeof req.headers.host === "string" ? req.headers.host.toLowerCase() : null);
-  if (effective !== null && ownPublic(effective)) setHeader(req, "x-forwarded-proto", "https");
+  const address = publicAddress();
+  if (address === null) return;
+  const host = requestedHost(req.headers);
+  if (host !== address.host) {
+    report(req, String(host), address);
+    return;
+  }
+  setHeader(req, "host", address.host);
+  setHeader(req, "x-forwarded-proto", address.proto);
 }
 
 dropOwnOption();
