@@ -1,0 +1,92 @@
+{
+  "host": "127.0.0.1",
+  "port": 3000,
+  "gatewayPort": 3001,
+  "connectors": {
+    "AGENTBASE_FIRECRAWL_UPSTREAM": "https://api.firecrawl.dev",
+    "AGENTBASE_BITBUCKET_API": "https://api.bitbucket.org/2.0",
+    "AGENTBASE_FIRECRAWL_URL": "http://firecrawl.localhost:3001",
+    "AGENTBASE_MCP_URL": "http://mcp.localhost:3001"
+  },
+  "sandbox": {
+    "pollChunkBytes": 262144
+  },
+  "instabox": {
+    "template": "universal"
+  },
+  "freestyle": {
+    "rootUser": "root"
+  },
+  "agent37": {
+    "api": "https://api.agent37.com/v1",
+    "exec": "https://sandbox.agent37.app/v1",
+    "template": "agent37-base",
+    "type": "default",
+    "region": "us",
+    "retries": 3
+  },
+  "boxd": {
+    "api": "https://boxd.sh:9443"
+  },
+  "boat": {
+    "api": "https://boat.dev/api/v1"
+  },
+  "vercel": {
+    "image": "vercel/sandbox/universal",
+    "architecture": "amd64",
+    "sessionMinutes": 45
+  },
+  "ades": {
+    "t3": {
+      "prefix": "/opt/t3",
+      "bin": "/usr/local/bin/t3",
+      "unit": "t3-instabox",
+      "port": 3774,
+      "workdir": "$HOME/workspace",
+      "probeDir": "/usr/local/lib/instabox/activity.d",
+      "releases": "https://github.com/pingdotgg/t3code/releases/download",
+      "pairLabel": "agentbase",
+      "versionSeconds": 5,
+      "startSeconds": 60
+    }
+  },
+  "ssrf": {
+    "names": [
+      "localhost",
+      "metadata",
+      "metadata.google.internal"
+    ],
+    "suffixes": [
+      ".localhost",
+      ".internal"
+    ]
+  },
+  "timeouts": {
+    "safetyNetMinutes": 60,
+    "imageBuildMinutes": 30,
+    "imageStepMinutes": 10,
+    "imagePollSeconds": 15,
+    "providerCallSeconds": 120,
+    "sandboxPollMs": 1000,
+    "proxyRequestMs": 600000,
+    "sshCertificateSeconds": 3600,
+    "devicePollSeconds": 25,
+    "deviceCommandSeconds": 600,
+    "turnPollMs": 250,
+    "turnPollMaxMs": 5000,
+    "turnPollGrowth": 2,
+    "turnProviderRetries": 3,
+    "eventStreamMs": 250,
+    "approvalSeconds": 600,
+    "approvalGraceSeconds": 10,
+    "streamReconnectMs": 250,
+    "streamReconnectMaxMs": 5000,
+    "streamReconnectGrowth": 2,
+    "streamReconnectAttempts": 30
+  },
+  "limits": {
+    "inFlight": 8,
+    "retryAfterSeconds": 1
+  },
+  "defaultAgent": "claude-code"
+}

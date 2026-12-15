@@ -41,6 +41,13 @@ test("AGENTBASE_HOME moves the data directory, and the database with it", () => 
   }
 });
 
+test("config.example.json lists every default the schema fills in", () => {
+  const example = JSON.parse(readFileSync(new URL("../config.example.json", import.meta.url), "utf8"));
+  const { dataDir: _d, dbFile: _f, token: _t, sealKey: _s, ...defaults } = Config.parse({});
+  assert.deepEqual(Config.parse(example), Config.parse({}), "the example parses to the defaults");
+  assert.deepEqual(example, JSON.parse(JSON.stringify(defaults)), "regenerate config.example.json when a default changes (docs/configuration.md)");
+});
+
 test("a bad port is rejected", () => {
   assert.throws(() => Config.parse({ port: 0 }));
   assert.throws(() => Config.parse({ port: 70000 }));
