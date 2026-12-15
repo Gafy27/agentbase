@@ -15,13 +15,13 @@ your OS.
 
 ## Screens
 
-- **Sandboxes**: the list, with each one's provider logo and status (Ready or Paused). Open one for its status, Open in the ADE picked in
-  the header, or Delete. New sandbox: a name and a provider.
+- **Machines**: the list, with each one's provider logo and status (Ready or Paused). Open one for its status, its ADEs, or Delete. New
+  machine: a name, a provider, and a size the provider allows.
 - **Agents**: Claude Code, Codex and Grok. Signed in, or Sign in, which runs `agentbase login <agent>` in a terminal.
 - **Repos**: GitHub and Bitbucket. Connect (a token, hidden), with the account shown; Disconnect.
 - **Providers**: the sandbox providers. Connect opens a key form (hidden); Remove.
-- **ADE picker** (header): Herdr or Ampcode, from `apps/ade/ades.ts`. Opening one needs `~/.agentbase/desktop.json` with
-  `{ "agentbaseRepo": "/absolute/path/to/agentbase" }`.
+- **ADEs** (on a machine's page): each ADE in `apps/ade/ades.ts` (Herdr, Ampcode). Open installs it on the machine if needed and starts it in
+  a terminal. Opening one needs `~/.agentbase/desktop.json` with `{ "agentbaseRepo": "/absolute/path/to/agentbase" }`.
 
 ## How it is built
 
@@ -37,5 +37,6 @@ your OS.
 
 - Start, pause and resume a sandbox: the API has no routes for them.
 - Chat, and the agent sessions it used: removed from the app.
+- T3 Code pairing: needs a port on the machine that this computer can reach. agentbase has no such path yet.
 - The T3 Code ACP card: removed from the app; `agentbase acp` still works from the CLI.
 - Packaged installers: `tauri build` produces them, not yet checked.

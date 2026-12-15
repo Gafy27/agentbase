@@ -24,7 +24,6 @@ body { background: var(--bg); color: var(--text); overflow: hidden; }
 .app { display: flex; flex-direction: column; height: 100vh; }
 .top { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px 6px; }
 .brand { font-weight: 600; }
-.ade { background: var(--field); color: var(--text); border: 1px solid #2c2c33; border-radius: 6px; padding: 4px 6px; font: inherit; }
 
 .tabs { display: flex; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); }
 .tab { background: none; border: 0; color: var(--muted); padding: 8px 8px; cursor: pointer; font: inherit; border-bottom: 2px solid transparent; }
@@ -83,3 +82,5 @@ button.item { cursor: pointer; }
 .pair .input { min-width: 0; }
 
 button.item:hover { background: #1a1a20; }
+
+.subhead { font-size: 12px; font-weight: 500; color: var(--muted); margin: 0 0 6px; }

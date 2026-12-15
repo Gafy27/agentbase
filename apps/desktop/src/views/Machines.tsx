@@ -1,4 +1,5 @@
-// Sandboxes: the list, one sandbox's status, creating one, and deleting one. Open in the chosen ADE from its page.
+// Machines: the list, one machine's status, creating one, and deleting one. Each ADE opens on a machine from its page: installed and
+// started over the same terminal command `apps/ade` runs.
 
 import { useState, type FormEvent } from "react";
 import { z } from "zod";
@@ -17,24 +18,23 @@ interface Props {
   selected: string | null;
   onSelect: (name: string | null) => void;
   onChanged: () => void;
-  ade: string;
 }
 
-export function SandboxesView({ machines, selected, onSelect, onChanged, ade }: Props) {
+export function MachinesView({ machines, selected, onSelect, onChanged }: Props) {
   const [creating, setCreating] = useState(false);
   const current = machines.data?.find((m) => m.name === selected);
-  if (current) return <SandboxPage machine={current} ade={ade} onBack={() => onSelect(null)} onDeleted={() => { onSelect(null); onChanged(); }} />;
+  if (current) return <MachinePage machine={current} onBack={() => onSelect(null)} onDeleted={() => { onSelect(null); onChanged(); }} />;
 
   return (
     <>
       <div className="toolbar">
-        <span className="muted">Sandboxes {machines.data?.length ?? 0}</span>
-        <Button variant="solid" onClick={() => setCreating(true)}>New sandbox</Button>
+        <span className="muted">Machines {machines.data?.length ?? 0}</span>
+        <Button variant="solid" onClick={() => setCreating(true)}>New machine</Button>
       </div>
       {machines.error && <Notice tone="error">{machines.error}</Notice>}
       {creating && (
-        <Dialog title="New sandbox" onClose={() => setCreating(false)}>
-          <CreateSandbox onCreated={() => { setCreating(false); onChanged(); }} />
+        <Dialog title="New machine" onClose={() => setCreating(false)}>
+          <CreateMachine onCreated={() => { setCreating(false); onChanged(); }} />
         </Dialog>
       )}
       <ul className="list">
@@ -48,12 +48,12 @@ export function SandboxesView({ machines, selected, onSelect, onChanged, ade }: 
           </li>
         ))}
       </ul>
-      {machines.data?.length === 0 && !creating && <p className="empty">No sandboxes yet.</p>}
+      {machines.data?.length === 0 && !creating && <p className="empty">No machines yet.</p>}
     </>
   );
 }
 
-function CreateSandbox({ onCreated }: { onCreated: () => void }) {
+function CreateMachine({ onCreated }: { onCreated: () => void }) {
   const [error, setError] = useState<string | undefined>();
   const [provider, setProvider] = useState<string>(SANDBOX_PROVIDERS[0]);
   const sizes = useLoad(() => api.call("GET", "/sandbox-providers", SandboxSizes), []);
@@ -113,11 +113,10 @@ function SizeFields({ rule }: { rule: Sizes[number]["sizes"] | undefined }) {
   return null;
 }
 
-function SandboxPage({ machine, ade, onBack, onDeleted }: { machine: MachineT; ade: string; onBack: () => void; onDeleted: () => void }) {
+function MachinePage({ machine, onBack, onDeleted }: { machine: MachineT; onBack: () => void; onDeleted: () => void }) {
   const settings = useLoad(() => desktopSettings(), []);
-  const [open, setOpen] = useState(false);
+  const [opened, setOpened] = useState<{ ade: (typeof ADES)[number]; run: number } | null>(null);
   const [error, setError] = useState<string | undefined>();
-  const record = ADES.find((a) => a.name === ade);
   const repo = settings.data?.agentbaseRepo;
 
   async function remove() {
@@ -131,7 +130,7 @@ function SandboxPage({ machine, ade, onBack, onDeleted }: { machine: MachineT; a
 
   return (
     <>
-      <button type="button" className="back" onClick={onBack}>← Sandboxes</button>
+      <button type="button" className="back" onClick={onBack}>← Machines</button>
       <header className="page-head">
         <Logo name={machine.provider} size={22} />
         <h2>{machine.name}</h2>
@@ -143,23 +142,27 @@ function SandboxPage({ machine, ade, onBack, onDeleted }: { machine: MachineT; a
         <dt>Size</dt>
         <dd>{machine.cpu != null && machine.memory_gib != null ? `${machine.cpu} vCPU · ${machine.memory_gib} GB` : "Default"}</dd>
       </dl>
-      {record && (
-        <div className="actions">
-          <Button disabled={!repo} onClick={() => setOpen(true)}>Open in {record.label}</Button>
-        </div>
-      )}
-      {record && !repo && <Notice>Opening an ADE needs desktop.json with the agentbase folder.</Notice>}
-      {open && record && repo && (
+      <h3 className="subhead">ADEs</h3>
+      <ul className="list">
+        {ADES.map((ade) => (
+          <li key={ade.name} className="item static">
+            <span className="name">{ade.label}</span>
+            <Button disabled={!repo} onClick={() => setOpened({ ade, run: (opened?.run ?? 0) + 1 })}>Open</Button>
+          </li>
+        ))}
+      </ul>
+      {!repo && <Notice>Opening an ADE needs ~/.agentbase/desktop.json with the agentbase folder.</Notice>}
+      {opened && repo && (
         <Terminal
-          key={`${machine.name}-${record.name}`}
+          key={`${opened.ade.name}-${opened.run}`}
           program={NODE_COMMAND}
-          args={[`${repo}/${ADE_MODULE}`, "open", machine.name, "--ade", record.name]}
+          args={[`${repo}/${ADE_MODULE}`, "open", machine.name, "--ade", opened.ade.name]}
           cwd={repo}
           onExit={() => undefined}
         />
       )}
       <div className="actions">
-        <Button variant="danger" onClick={remove}>Delete sandbox</Button>
+        <Button variant="danger" onClick={remove}>Delete machine</Button>
       </div>
       {error && <Notice tone="error">{error}</Notice>}
     </>

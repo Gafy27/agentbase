@@ -1,19 +1,18 @@
-// The menu-bar window: a header with the ADE picker, top tabs, and the tab's content. The app keeps the sandboxes and the API state,
-// refreshes them on a timer, and shows them in the tray. Picking a sandbox in the tray opens it.
+// The menu-bar window: top tabs, and the tab's content. The app keeps the machines and the API state,
+// refreshes them on a timer, and shows them in the tray. Picking a machine in the tray opens it.
 
 import { useCallback, useEffect, useState } from "react";
-import { ADES } from "../../ade/ades.ts";
 import { api } from "./api/index.ts";
 import { POLL_MS } from "./constants.ts";
 import { listenSelectMachine, setTrayStatus } from "./tauri.ts";
 import { Machines, type Machine } from "./schemas.ts";
-import { SandboxesView } from "./views/Sandboxes.tsx";
+import { MachinesView } from "./views/Machines.tsx";
 import { AgentsView } from "./views/Agents.tsx";
 import { RepositoriesView } from "./views/Repositories.tsx";
 import { ProvidersView } from "./views/Providers.tsx";
 
 const TABS = [
-  { id: "sandboxes", label: "Sandboxes" },
+  { id: "machines", label: "Machines" },
   { id: "agents", label: "Agents" },
   { id: "repositories", label: "Repos" },
   { id: "providers", label: "Providers" },
@@ -23,9 +22,8 @@ type Tab = (typeof TABS)[number]["id"];
 type ApiState = "checking" | "connected" | "unreachable";
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>("sandboxes");
+  const [tab, setTab] = useState<Tab>("machines");
   const [selected, setSelected] = useState<string | null>(null);
-  const [ade, setAde] = useState("");
   const [apiState, setApiState] = useState<ApiState>("checking");
   const [machines, setMachines] = useState<{ data: Machine[] | undefined; error: string | undefined }>({ data: undefined, error: undefined });
 
@@ -55,7 +53,7 @@ export default function App() {
     let unlisten: (() => void) | undefined;
     let live = true;
     void listenSelectMachine((name) => {
-      setTab("sandboxes");
+      setTab("machines");
       setSelected(name);
     }).then((f) => (live ? (unlisten = f) : f()));
     return () => {
@@ -68,10 +66,6 @@ export default function App() {
     <div className="app">
       <header className="top">
         <span className="brand">agentbase</span>
-        <select className="ade" aria-label="ADE" value={ade} onChange={(e) => setAde(e.currentTarget.value)}>
-          <option value="">No ADE</option>
-          {ADES.map((a) => <option key={a.name} value={a.name}>{a.label}</option>)}
-        </select>
       </header>
       <nav className="tabs" aria-label="Sections">
         {TABS.map((t) => (
@@ -81,8 +75,8 @@ export default function App() {
         ))}
       </nav>
       <main className="content">
-        {tab === "sandboxes" && (
-          <SandboxesView machines={machines} selected={selected} onSelect={setSelected} onChanged={() => void refresh()} ade={ade} />
+        {tab === "machines" && (
+          <MachinesView machines={machines} selected={selected} onSelect={setSelected} onChanged={() => void refresh()} />
         )}
         {tab === "agents" && <AgentsView />}
         {tab === "repositories" && <RepositoriesView />}
