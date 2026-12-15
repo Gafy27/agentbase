@@ -77,7 +77,7 @@ export function sessionSandbox(db: Db, deps: SessionDeps, user: string, name: st
  * own image), then the sandbox is created and recorded as the machine's running sandbox.
  */
 async function newSandbox(db: Db, deps: SessionDeps, sandbox: SandboxAdapter, user: string, machine: MachineRow): Promise<string> {
-  await sandbox.ensureImage?.({ image: machine.image }, deps.buildLock, () => undefined);
+  await sandbox.ensureImage?.({ image: machine.image, cpu: machine.cpu, memory_gib: machine.memory_gib }, deps.buildLock, () => undefined);
   const id = await sandbox.create({ cpu: machine.cpu, memory_gib: machine.memory_gib, image: machine.image }, machine.id);
   setMachineRunning(db, user, machine.name, id);
   return id;

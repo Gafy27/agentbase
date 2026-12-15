@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { DEFAULT_TIMEOUT_MINUTES, Slug, type SandboxRecord } from "../sandbox/record.ts";
 import {
-  AgentSessionRow, Caller, ConnectionAccess, ConnectorName, EventRow, MachineRow, ProviderConnection, SandboxKey, SubscriptionSealed, ToolConnection,
+  AgentSessionRow, Caller, ConnectionAccess, ConnectorName, EventRow, MachineRow, pairedAdesOf, ProviderConnection, SandboxKey, SubscriptionSealed, ToolConnection,
   SubscriptionView, ToolConnectionView, TurnRow, UserRow,
 } from "./entities.ts";
 import { type NewEvent, EventKind, StoredEvent, TurnState } from "../agent/events.ts";
@@ -81,6 +81,7 @@ const LEGACY_AGENT = "claude-code";
 const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
   ["placeholders", "session", "TEXT"],
   ["machines", "device_token_hash", "TEXT"],
+  ["machines", "paired_ades", "TEXT"],
   ["agent_sessions", "model", "TEXT"],
   ["agent_sessions", "ended_at", "TEXT"],
   ["agent_sessions", "policy", `TEXT NOT NULL DEFAULT '${PermissionMode.enum.ask}'`],
@@ -118,11 +119,18 @@ export function init(db: Db): string {
 // --- Machines: named sandbox records (P5.1). A machine is kept after it is destroyed, so its name is free again. ---
 
 const MACHINE_COLUMNS = `id, user_id, name, provider, provider_sandbox_id, connection, base_image_tag, image, cpu, memory_gib,
-  timeout_minutes, state, idle_at, claimed_until, harness_session_id, created_at`;
+  timeout_minutes, state, idle_at, claimed_until, harness_session_id, created_at, paired_ades`;
 const LIVE = "state IS NOT 'destroyed'";
 
 export const listMachines = (db: Db, user: string) =>
   many(db, MachineRow, `SELECT ${MACHINE_COLUMNS} FROM machines WHERE user_id = ? AND ${LIVE} ORDER BY name`, [user]);
+
+/** Records that the machine's sandbox was paired with a service ADE (src/ades/core.ts). A delete says where the ADE still lists it. */
+export function markPaired(db: Db, user: string, name: string, ade: string): void {
+  const row = getMachine(db, user, name);
+  const ades = [...new Set([...pairedAdesOf(row.paired_ades), ade])];
+  db.query("UPDATE machines SET paired_ades = ? WHERE user_id = ? AND name = ? AND state IS NOT 'destroyed'", [JSON.stringify(ades), user, name]);
+}
 
 export const getMachine = (db: Db, user: string, name: string) =>
   one(db, MachineRow, `SELECT ${MACHINE_COLUMNS} FROM machines WHERE user_id = ? AND name = ? AND ${LIVE}`, [user, name]);

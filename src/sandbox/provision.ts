@@ -22,14 +22,21 @@ export interface Recipe {
   steps: string[];
 }
 
+/** A sandbox size: vCPUs and memory in GiB. A provider whose image fixes its size (E2B's template) builds one image per size. */
+export interface ImageSize {
+  cpu: number;
+  memory_gib: number;
+}
+
 /** What a driver supplies when its provider has no Dockerfile build. A provider without one has neither member. */
 export interface ImageBuilder {
   hasImage(name: string): Promise<boolean>;
   /**
    * Runs `steps` in a fresh builder, checks the tools (runSteps), saves the snapshot `name`, and deletes the builder, saved or
-   * not. If a snapshot of that name already exists when it would save, it saves nothing.
+   * not. If a snapshot of that name already exists when it would save, it saves nothing. `size` is given only for an image of
+   * one size; a provider that does not fix sizes per image ignores it.
    */
-  buildImage(name: string, steps: string[], log: (line: string) => void): Promise<void>;
+  buildImage(name: string, steps: string[], log: (line: string) => void, size?: ImageSize): Promise<void>;
 }
 
 /** Runs the steps through `run`, then checks that the recipe left its tools on the path. Drivers call it in their builder. */
@@ -88,11 +95,19 @@ export class ImageBuildError extends Error {
   }
 }
 
+/** The image ensureImage makes: its name, and the size it is built at when the provider fixes sizes per image. */
+export interface Target {
+  name: string;
+  size?: ImageSize;
+}
+
 /**
- * Returns once `recipe.image` exists. If another worker is building it, waits for that; otherwise builds it here. Two builds
- * that end up saving the same name leave one snapshot: the one that finds the name taken deletes its own builder (buildImage).
+ * Returns once the target image exists (by default the recipe's base image). If another worker is building it, waits for that;
+ * otherwise builds it here. Two builds that end up saving the same name leave one snapshot: the one that finds the name taken
+ * deletes its own builder (buildImage). Each name has its own claim, so a sized image and the base never wait on each other.
  */
-export async function ensureImage(provider: ImageBuilder, { image, steps }: Recipe, o: ProvisionOptions): Promise<void> {
+export async function ensureImage(provider: ImageBuilder, { image: base, steps }: Recipe, o: ProvisionOptions, target: Target = { name: base }): Promise<void> {
+  const { name: image, size } = target;
   const has = () => provider.hasImage(image).catch((err: unknown) => { throw new ImageBuildError(image, err); });
   if (await has()) return;
   let waiting = false;
@@ -110,7 +125,7 @@ export async function ensureImage(provider: ImageBuilder, { image, steps }: Reci
       throw new Error(`still building after ${o.timeoutMs / 60_000} minutes`);
     });
     try {
-      await Promise.race([provider.buildImage(image, steps, o.log), dead]);
+      await Promise.race([provider.buildImage(image, steps, o.log, size), dead]);
     } catch (err) {
       if (!(await has())) throw new ImageBuildError(image, err); // else another worker saved the name first, and that one stands
     } finally {

@@ -20,9 +20,14 @@ export interface Limits {
   timeout: { min: number; max: number | null };
 }
 
+/** How a sandbox keeps a service running (src/ades/core.ts): a systemd unit, or a background process a loop restarts. */
+export type Supervisor = "systemd" | "process";
+
 export interface SandboxProvider {
   /** The name the record, the API and the CLI use: `e2b`, `daytona`, `instabox`, `freestyle`. */
   readonly name: string;
+  /** What runs a service in the sandbox. A provider's image without systemd is `process`. */
+  readonly supervisor: Supervisor;
   readonly limits: Limits;
   /** The driver for one call, built from the key the worker opened for it (P8.1 D5). The base is the recipe's image name (src/sandbox/provision.ts). */
   driver(cfg: Config, apiKey: string, base: string): Driver;

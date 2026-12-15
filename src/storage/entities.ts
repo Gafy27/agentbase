@@ -74,6 +74,8 @@ export const MachineRow = z.object({
   claimed_until: Timestamp.nullable(),
   harness_session_id: z.string().nullable(),
   created_at: Timestamp,
+  /** JSON: the service ADEs this machine's sandbox is paired with (src/ades/core.ts). Read with pairedAdesOf. */
+  paired_ades: z.string().nullable(),
 });
 export type MachineRow = z.infer<typeof MachineRow>;
 
@@ -125,8 +127,12 @@ export const MachineStatus = z.enum(["ready", "suspended"]);
 export const MachineKind = z.enum(["sandbox", "device"]);
 
 /** A machine as the API shows it: the row, with its `state` and `kind` derived from it. */
+/** The service ADEs a machine is paired with, from the JSON the row holds. */
+export const pairedAdesOf = (raw: string | null): string[] => z.array(z.string()).parse(JSON.parse(raw ?? "[]"));
+
 export const machineView = (row: MachineRow) => ({
   ...row,
+  paired_ades: pairedAdesOf(row.paired_ades),
   state: row.state === MachineState.enum.running ? MachineStatus.enum.ready : MachineStatus.enum.suspended,
   kind: row.provider === ProviderName.enum.device ? MachineKind.enum.device : MachineKind.enum.sandbox,
 });

@@ -6,8 +6,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { Config } from "../config.ts";
-import { imageName, ProviderTimeoutError, shellAdapter, TAG, type Driver } from "./adapter.ts";
-import { parseRecipe } from "./provision.ts";
+import { imageName, ProviderTimeoutError, shellAdapter, sizedImage, TAG, type Driver } from "./adapter.ts";
+import { memoryBuildLock, parseRecipe } from "./provision.ts";
 
 const run = promisify(execFile);
 const MACHINE = "9b1d6c2e-3f4a-4b5c-8d6e-7f8091a2b3c4";
@@ -75,4 +75,34 @@ test("a provider with no build step has no ensureImage", () => {
 test("a provider call that does not answer in time fails, so a worker is never held by it", async () => {
   const hung = shellAdapter({ ...local, resume: () => new Promise<void>(() => {}) }, recipe, Config.parse({ timeouts: { providerCallSeconds: 1 } }));
   await assert.rejects(hung.resume("x"), ProviderTimeoutError);
+});
+
+test("a sized image is named after the base and the size, only for a spec with no image of its own", () => {
+  const sized = { cpu: 2, memory_gib: 4, image: null };
+  assert.deepEqual(sizedImage(sized, recipe.image), { name: `${recipe.image}-2x4`, size: { cpu: 2, memory_gib: 4 } });
+  assert.equal(sizedImage({ ...sized, image: "mine" }, recipe.image), null);
+  assert.equal(sizedImage({ cpu: null, memory_gib: null, image: null }, recipe.image), null);
+});
+
+test("a sized provider builds its base, then the spec's sized image; a provider without sizes builds only the base", async () => {
+  const builds: string[] = [];
+  const builder = (sizedImages: boolean): Driver => ({
+    create: async () => "x",
+    suspend: async () => {},
+    resume: async () => {},
+    destroy: async () => {},
+    list: async () => [],
+    exec: async () => "",
+    sizedImages,
+    hasImage: async () => false,
+    buildImage: async (name, _steps, _log, size) => {
+      builds.push(size ? `${name} ${size.cpu}x${size.memory_gib}` : `${name} base`);
+    },
+  });
+  const spec = { cpu: 2, memory_gib: 4, image: null };
+  await shellAdapter(builder(true), recipe, Config.parse({})).ensureImage!(spec, memoryBuildLock(), () => {});
+  assert.deepEqual(builds, [`${recipe.image} base`, `${recipe.image}-2x4 2x4`]);
+  builds.length = 0;
+  await shellAdapter(builder(false), recipe, Config.parse({})).ensureImage!(spec, memoryBuildLock(), () => {});
+  assert.deepEqual(builds, [`${recipe.image} base`]);
 });

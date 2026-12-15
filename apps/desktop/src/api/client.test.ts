@@ -37,7 +37,7 @@ const fetchTransport = (base: string) => async (method: Method, path: string, bo
 
 test("a machines reply is parsed into typed machines", async () => {
   const { server, url } = await fakeServer((_m, _u, _b, res) => {
-    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify([{ name: "dev", provider: "e2b", cpu: 2, memory_gib: 4, state: "suspended", kind: "sandbox", id: "x" }]));
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify([{ name: "dev", provider: "e2b", cpu: 2, memory_gib: 4, state: "suspended", kind: "sandbox", paired_ades: [], id: "x" }]));
   });
   try {
     const api = createApi(fetchTransport(url));

@@ -191,3 +191,33 @@ test("an instruction the build cannot run, an ARG with no default, and a RUN usi
   assert.throws(() => parseRecipe("FROM x\nARG NEEDED\n"), /needs a default value/);
   assert.throws(() => parseRecipe("FROM x\nRUN echo ${MISSING}\n"), /no ARG sets it/);
 });
+
+test("a sized target is built under its own name at its size, once; the base is not built", async () => {
+  const { provider, calls } = fakeProvider();
+  const sizes: unknown[] = [];
+  const sizedProvider: ImageBuilder = {
+    hasImage: provider.hasImage,
+    buildImage: async (name, steps, log, size) => {
+      sizes.push([name, size]);
+      await provider.buildImage(name, steps, log);
+    },
+  };
+  const target = { name: `${recipe.image}-2x4`, size: { cpu: 2, memory_gib: 4 } };
+  const l = fakeLock();
+  await ensureImage(sizedProvider, recipe, options(l.lock).o, target);
+  assert.deepEqual(sizes, [[target.name, target.size]]);
+  assert.deepEqual(calls.filter((c) => c.startsWith("build")), [`build ${target.name}`]);
+  assert.deepEqual(l.calls, [`claim ${target.name} 1000`, `release ${target.name}`], "the sized name has its own claim");
+});
+
+test("a sized build another worker holds is waited for under the sized name, then used", async () => {
+  const { provider, calls, images } = fakeProvider();
+  const target = { name: `${recipe.image}-2x4`, size: { cpu: 2, memory_gib: 4 } };
+  const l = fakeLock(true);
+  const { o, states } = options(l.lock);
+  setTimeout(() => images.add(target.name), 10);
+  await ensureImage(provider, recipe, o, target);
+  assert.deepEqual(states, ["waiting"]);
+  assert.equal(calls.some((c) => c.startsWith("build")), false);
+  assert.ok(l.calls.length > 0 && l.calls.every((c) => c.startsWith(`claim ${target.name} `)));
+});

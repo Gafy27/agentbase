@@ -9,6 +9,7 @@ import { InstaboxError, Sandbox } from "@insforge/instabox-sdk";
 import { SandboxGoneError } from "../../ports.ts";
 import type { Config } from "../../config.ts";
 import { imageName, TAG, type Driver } from "../adapter.ts";
+import { PortAddress } from "../port.ts";
 import { runSteps } from "../provision.ts";
 
 /** P8.1 D5: every call takes the key the worker opened for it; nothing is read from the environment. */
@@ -50,6 +51,11 @@ export function instaboxDriver(cfg: Config, apiKey: string, base: string): Drive
       return (await attach(id, false).catch((err) => {
         throw err instanceof InstaboxError && err.status === 404 ? new SandboxGoneError(`sandbox ${id} is gone`) : err;
       })).sshCredentials(publicKey, { ttlSeconds });
+    },
+    async publishPort(id, port) {
+      // Public, as InstaBox publishes it for any port: the port's own protocol (T3 Code's DPoP, for one) is what checks a caller.
+      const published = await (await attach(id, false)).ports.publish(port, { access: "public" });
+      return PortAddress.parse({ url: published.url, port });
     },
     async suspend(id) {
       await (await attach(id, false)).pause();

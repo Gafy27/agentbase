@@ -12,8 +12,19 @@ export const Machine = z.object({
   memory_gib: z.number().nullish(),
   state: z.enum(["ready", "suspended"]),
   kind: z.enum(["sandbox", "device"]),
+  /** The service ADEs this machine's sandbox is paired with (their names, as GET /ades gives them). */
+  paired_ades: z.array(z.string()),
 });
 export type Machine = z.infer<typeof Machine>;
+
+/** GET /ades: a service ADE the server runs, the version of its desktop app on this computer (null when none), and where it lists machines. */
+export const ServiceAde = z.object({ name: z.string().min(1), label: z.string().min(1), removeFrom: z.string().min(1), desktop: z.string().nullable() });
+export type ServiceAde = z.infer<typeof ServiceAde>;
+export const ServiceAdes = z.array(ServiceAde);
+
+/** POST install-ade and pair-ade: the pairing link, which the app shows once. It is never stored or logged. */
+export const PairingLink = z.object({ link: z.string().min(1) });
+export type PairingLink = z.infer<typeof PairingLink>;
 export const Machines = z.array(Machine);
 
 /** GET /providers: a sandbox provider's key is listed by its name, never its value. */

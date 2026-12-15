@@ -17,11 +17,25 @@ your OS.
 
 - **Machines**: the list, with each one's provider logo and status (Ready or Paused). Open one for its status, its ADEs, or Delete. New
   machine: a name, a provider, and a size the provider allows.
+- **Apps to pair** (on a machine's page): each service app in `src/ades/registry.ts`, today T3 Code. **Install** installs the version of the
+  desktop app on this computer, never a downgrade (a newer app on the machine is only paired), then pairs. **Pair again** makes a new link
+  without installing or restarting. The link is shown once in a dialog with a copy button; the app does not store or log it. Deleting a
+  machine paired with an app says where that app still lists it.
 - **Agents**: Claude Code, Codex and Grok. Signed in, or Sign in, which runs `agentbase login <agent>` in a terminal.
 - **Repos**: GitHub and Bitbucket. Connect (a token, hidden), with the account shown; Disconnect.
 - **Providers**: the sandbox providers. Connect opens a key form (hidden); Remove.
 - **ADEs** (on a machine's page): each ADE in `apps/ade/ades.ts` (Herdr, Ampcode). Open installs it on the machine if needed and starts it in
   a terminal. Opening one needs `~/.agentbase/desktop.json` with `{ "agentbaseRepo": "/absolute/path/to/agentbase" }`.
+
+## Service apps (src/ades)
+
+A service app runs on the machine as a unit on a fixed port and pairs with this app. The shared machinery is `src/ades/core.ts`: install a
+pinned version under `prefix`, link it onto PATH, run the unit (it restarts only when the app's probe says it is idle), publish the port,
+and make the pairing link. An app's own facts are in its folder (`src/ades/<name>/index.ts`). Its numbers (prefix, binary link, unit, port,
+work directory, probe directory, releases, pairing label, timeouts) are in `config.json` under `ades`, with defaults in `src/config.ts`.
+
+Adding an app: a folder with its artifact, probe, launch and pairing commands and link format, its config block, and one line in
+`src/ades/registry.ts`.
 
 ## How it is built
 
@@ -37,6 +51,10 @@ your OS.
 
 - Start, pause and resume a sandbox: the API has no routes for them.
 - Chat, and the agent sessions it used: removed from the app.
-- T3 Code pairing: needs a port on the machine that this computer can reach. agentbase has no such path yet.
+- T3 Code on Daytona and Freestyle: they cannot publish a port here. Daytona publishes a port without a token only for a public sandbox,
+  which agentbase does not make; Freestyle publishes one only under a domain the account verifies in its own DNS. The apps refuse these
+  providers by name. E2B and InstaBox publish a port.
+- T3 Code's local proxy (keeps a sandbox with T3 Code open asleep): not built. With T3 Code open, InstaBox counts the open connection as
+  use, so the sandbox does not sleep until it closes.
 - The T3 Code ACP card: removed from the app; `agentbase acp` still works from the CLI.
 - Packaged installers: `tauri build` produces them, not yet checked.

@@ -5,10 +5,11 @@ import { randomUUID } from "node:crypto";
 import { tempDb, type TempDb } from "../test-db.ts";
 import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
+import { machineView, pairedAdesOf } from "./entities.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  connectSubscription, createMachine, getMachine, init, listConnections, listMachines, listToolConnections, many, migrate, mintPlaceholder, open,
+  connectSubscription, createMachine, getMachine, init, listConnections, listMachines, listToolConnections, many, markPaired, migrate, mintPlaceholder, open,
   NotFoundError, placeholderCaller, putConnection, saveToolConnection, setHarnessSession, subscriptionSealed,
 } from "./store.ts";
 
@@ -118,4 +119,15 @@ test("a database from before agent sessions keeps its rows: the table is renamed
   assert.equal(db.query("SELECT name FROM sqlite_master WHERE name = 'claude_sessions'").length, 0, "the old table is gone");
   migrate(db);
   assert.equal((db.query("SELECT count(*) AS n FROM agent_sessions")[0] as { n: number }).n, 1, "a second start changes nothing");
+});
+
+test("a machine remembers the service apps it is paired with, once each", (t) => {
+  const db = tempDb();
+  t.after(db.close);
+  createMachine(db, db.user, "dev", SANDBOX);
+  assert.deepEqual(machineView(getMachine(db, db.user, "dev")).paired_ades, []);
+  markPaired(db, db.user, "dev", "t3");
+  markPaired(db, db.user, "dev", "t3");
+  assert.deepEqual(machineView(getMachine(db, db.user, "dev")).paired_ades, ["t3"]);
+  assert.deepEqual(pairedAdesOf(null), []);
 });

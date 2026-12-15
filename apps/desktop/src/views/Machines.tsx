@@ -9,7 +9,7 @@ import { seg } from "../api/client.ts";
 import { ADE_MODULE, NODE_COMMAND, SANDBOX_PROVIDERS } from "../constants.ts";
 import { desktopSettings } from "../tauri.ts";
 import { useLoad } from "../hooks.ts";
-import { Machine, SandboxSizes, type Machine as MachineT, type SandboxSizes as Sizes } from "../schemas.ts";
+import { Machine, PairingLink, ServiceAdes, SandboxSizes, type Machine as MachineT, type SandboxSizes as Sizes, type ServiceAde } from "../schemas.ts";
 import { Button, Dialog, Logo, Notice, Status } from "../components/ui.tsx";
 import { Terminal } from "../components/Terminal.tsx";
 
@@ -22,8 +22,20 @@ interface Props {
 
 export function MachinesView({ machines, selected, onSelect, onChanged }: Props) {
   const [creating, setCreating] = useState(false);
+  const [notes, setNotes] = useState<string[]>([]);
+  const ades = useLoad(() => api.call("GET", "/ades", ServiceAdes), []);
   const current = machines.data?.find((m) => m.name === selected);
-  if (current) return <MachinePage machine={current} onBack={() => onSelect(null)} onDeleted={() => { onSelect(null); onChanged(); }} />;
+  if (current) {
+    return (
+      <MachinePage
+        machine={current}
+        ades={ades.data}
+        onBack={() => onSelect(null)}
+        onChanged={onChanged}
+        onDeleted={(listed) => { setNotes(listed); onSelect(null); onChanged(); }}
+      />
+    );
+  }
 
   return (
     <>
@@ -31,6 +43,8 @@ export function MachinesView({ machines, selected, onSelect, onChanged }: Props)
         <span className="muted">Machines {machines.data?.length ?? 0}</span>
         <Button variant="solid" onClick={() => setCreating(true)}>New machine</Button>
       </div>
+      {notes.map((note) => <Notice key={note}>{note}</Notice>)}
+      {notes.length > 0 && <div className="actions"><Button onClick={() => setNotes([])}>Dismiss</Button></div>}
       {machines.error && <Notice tone="error">{machines.error}</Notice>}
       {creating && (
         <Dialog title="New machine" onClose={() => setCreating(false)}>
@@ -113,18 +127,56 @@ function SizeFields({ rule }: { rule: Sizes[number]["sizes"] | undefined }) {
   return null;
 }
 
-function MachinePage({ machine, onBack, onDeleted }: { machine: MachineT; onBack: () => void; onDeleted: () => void }) {
+/** The notes a delete leaves: each service app that still lists the machine, and where to remove it there. */
+export function stillListed(machine: MachineT, ades: ServiceAde[] | undefined): string[] {
+  return machine.paired_ades.flatMap((name) => {
+    const ade = ades?.find((a) => a.name === name);
+    return ade ? [`${ade.label} still lists ${machine.name}. In ${ade.label}, open ${ade.removeFrom} and remove it.`] : [];
+  });
+}
+
+function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine: MachineT; ades: ServiceAde[] | undefined; onBack: () => void; onChanged: () => void; onDeleted: (listed: string[]) => void }) {
   const settings = useLoad(() => desktopSettings(), []);
   const [opened, setOpened] = useState<{ ade: (typeof ADES)[number]; run: number } | null>(null);
   const [error, setError] = useState<string | undefined>();
+  const [busy, setBusy] = useState<string | null>(null);
+  // The pairing link is shown once, in this state only: it is not stored, logged or sent anywhere but this dialog.
+  const [pairing, setPairing] = useState<{ label: string; link: string } | null>(null);
+  const [copied, setCopied] = useState(false);
   const repo = settings.data?.agentbaseRepo;
 
   async function remove() {
+    const listed = stillListed(machine, ades);
     try {
       await api.call("DELETE", `/machines/${seg(machine.name)}`, z.null());
-      onDeleted();
+      onDeleted(listed);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function pair(kind: "install-ade" | "pair-ade", ade: ServiceAde) {
+    setBusy(`${kind}:${ade.name}`);
+    setError(undefined);
+    setCopied(false);
+    try {
+      const reply = await api.call("POST", `/machines/${seg(machine.name)}/${kind}`, PairingLink, { ade: ade.name });
+      setPairing({ label: ade.label, link: reply.link });
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function copy() {
+    if (!pairing) return;
+    try {
+      await navigator.clipboard.writeText(pairing.link);
+      setCopied(true);
+    } catch {
+      setError("The link could not be copied. Select it and copy it by hand.");
     }
   }
 
@@ -142,6 +194,23 @@ function MachinePage({ machine, onBack, onDeleted }: { machine: MachineT; onBack
         <dt>Size</dt>
         <dd>{machine.cpu != null && machine.memory_gib != null ? `${machine.cpu} vCPU · ${machine.memory_gib} GB` : "Default"}</dd>
       </dl>
+      <h3 className="subhead">Apps to pair</h3>
+      <ul className="list">
+        {ades?.map((ade) => (
+          <li key={ade.name} className="item static">
+            <span className="name">{ade.label}</span>
+            <span className="muted">{ade.desktop ? `Desktop app ${ade.desktop}` : "Desktop app not installed"}</span>
+            <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("install-ade", ade)}>Install</Button>
+            <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("pair-ade", ade)}>Pair again</Button>
+          </li>
+        ))}
+      </ul>
+      {pairing && (
+        <Dialog title={`Pair ${pairing.label}`} onClose={() => setPairing(null)}>
+          <p className="muted">Open this link on this computer. It works once, then expires.</p>
+          <div className="actions"><Button variant="solid" onClick={copy}>{copied ? "Copied" : "Copy link"}</Button></div>
+        </Dialog>
+      )}
       <h3 className="subhead">ADEs</h3>
       <ul className="list">
         {ADES.map((ade) => (

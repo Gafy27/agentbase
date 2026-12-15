@@ -8,8 +8,9 @@ import type { SandboxRecord } from "./record.ts";
 import type { OpenPty } from "./pty.ts";
 import { attachKindOf, type SshCredentials } from "./attach.ts";
 import type { SandboxAdapter } from "../ports.ts";
-import { ensureImage, type ImageBuilder, type Recipe } from "./provision.ts";
+import { ensureImage, type ImageBuilder, type ImageSize, type Recipe, type Target } from "./provision.ts";
 import { quote } from "./shell.ts";
+import type { PortAddress } from "./port.ts";
 
 /** L1: the provider tag that carries the machine row id. */
 export const TAG = "agentbase_machine";
@@ -23,13 +24,27 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
   exec(id: string, command: string): Promise<string>;
   /** A terminal in the sandbox (the `pty` attach category). Optional: a provider without one is not in that category. */
   openPty?: OpenPty;
+  /** A port of the sandbox published at an address a computer reaches (src/sandbox/port.ts). Optional: a provider that cannot publish one leaves it out. */
+  publishPort?: (id: string, port: number) => Promise<PortAddress>;
   /** ssh credentials for a public key (the `ssh` attach category). Optional, as openPty is. */
   sshCredentials?: (id: string, publicKey: string, ttlSeconds: number) => Promise<SshCredentials>;
+  /** True for a provider whose image fixes the size its sandboxes get (E2B): each size needs its own image (sizedImage). */
+  sizedImages?: boolean;
 } &(ImageBuilder | { [K in keyof ImageBuilder]?: never }); // a provider whose image is built from image/Dockerfile has both members; one without has neither
 
 
 /** The snapshot or template a sandbox starts from: the spec's own image, else the base image named by the recipe (P6.1 D3). */
 export const imageName = (spec: Pick<SandboxRecord, "image">, base: string) => spec.image ?? base;
+
+/**
+ * The sized image a spec starts from, for a provider with `sizedImages`: a spec with no image of its own and a size gets the base
+ * image's name with the size on it, and the size to build it at. Null otherwise. create and the image build both name it here.
+ */
+export function sizedImage(spec: Pick<SandboxRecord, "image" | "cpu" | "memory_gib">, base: string): (Target & { size: ImageSize }) | null {
+  if (spec.image !== null || spec.cpu == null || spec.memory_gib == null) return null;
+  const size = { cpu: spec.cpu, memory_gib: spec.memory_gib };
+  return { name: `${base}-${size.cpu}x${size.memory_gib}`, size };
+}
 
 const Key = z.string().regex(/^[\w-]+$/); // it becomes part of a path in a shell command
 const Pid = z.coerce.number().int().positive();
@@ -62,17 +77,22 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
     destroy: within(limit, "destroy", raw.destroy),
     list: within(limit, "list", raw.list),
     exec: within(limit, "a command", raw.exec),
+    ...(raw.publishPort && { publishPort: within(limit, "a port publish", raw.publishPort) }),
     ...(raw.hasImage && { hasImage: within(limit, "an image lookup", raw.hasImage) }),
   } as Driver;
   const { exec } = driver;
   return {
     imageTag: recipe.image,
-    // A spec with its own image is the caller's to provide: only the service's base image is built.
+    // A spec with its own image is the caller's to provide: only the service's base image is built, and for a sized provider the
+    // sized image of the spec's size after it. Each build has the image build's deadline (timeouts.imageBuildMinutes).
     ensureImage: driver.buildImage && (async (spec, lock, progress) => {
       if (spec.image !== null) return;
-      await ensureImage(driver, recipe, {
+      const options = {
         lock, progress, log: console.log, timeoutMs: cfg.timeouts.imageBuildMinutes * 60_000, pollMs: cfg.timeouts.imagePollSeconds * 1000,
-      });
+      };
+      await ensureImage(driver, recipe, options);
+      const sized = raw.sizedImages ? sizedImage(spec, recipe.image) : null;
+      if (sized) await ensureImage(driver, recipe, options, sized);
     }),
     create: driver.create,
     suspend: driver.suspend,
@@ -105,5 +125,6 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
     attach: attachKindOf(raw),
     ...(raw.openPty && { openPty: raw.openPty }),
     ...(raw.sshCredentials && { sshCredentials: raw.sshCredentials }),
+    ...(raw.publishPort && { publishPort: driver.publishPort }),
   };
 }

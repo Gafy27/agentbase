@@ -41,6 +41,24 @@ const Connectors = z.object({
   AGENTBASE_BITBUCKET_API: z.url().default("https://api.bitbucket.org/2.0"),
 });
 
+/** One service ADE's settings: where it lives on the sandbox, its unit and port, the releases it is downloaded from, and its pairing label. */
+export const ServiceAde = z.object({
+  prefix: z.string().min(1).default("/opt/t3"),
+  bin: z.string().min(1).default("/usr/local/bin/t3"),
+  unit: z.string().min(1).default("t3-instabox"),
+  port: Positive.max(65535).default(3774),
+  /** The project directory the server runs in. Made by the launcher. A shell word: `$HOME` is expanded on the sandbox. */
+  workdir: z.string().min(1).default("$HOME/workspace"),
+  probeDir: z.string().min(1).default("/usr/local/lib/instabox/activity.d"),
+  releases: z.url().default("https://github.com/pingdotgg/t3code/releases/download"),
+  pairLabel: z.string().min(1).default("agentbase"),
+  /** How long a `--version` may take before it counts as not answering. */
+  versionSeconds: Positive.default(5),
+  /** How long the setup waits for the server to answer after its unit starts. */
+  startSeconds: Positive.default(60),
+});
+export type ServiceAde = z.infer<typeof ServiceAde>;
+
 export const Config = z
   .object({
     dataDir: z.string().min(1).default(join(homedir(), ".agentbase")),
@@ -56,6 +74,11 @@ export const Config = z
     connectors: Connectors.prefault({}),
     /** The InstaBox template a base snapshot is built on. It must provide Node 22 and apt. */
     instabox: z.object({ template: z.string().min(1).default("universal") }).prefault({}),
+    /**
+     * Service ADEs (src/ades/core.ts): an app installed under `prefix` at a pinned version, linked onto PATH, run as a systemd unit on
+     * `port`, and paired from the desktop app. One block per ADE; the ADE's own code and files are in its folder (src/ades/<name>/).
+     */
+    ades: z.object({ t3: ServiceAde.prefault({}) }).prefault({}),
     ssrf: z
       .object({
         names: z.array(z.string().min(1)).default(["localhost", "metadata", "metadata.google.internal"]),

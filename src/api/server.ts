@@ -11,7 +11,7 @@ import { AgentChoice, agentForLogin } from "../agents/registry.ts";
 import { ModelProvider } from "../credentials/credentials.ts";
 import { scrub } from "../credentials/credentials.ts";
 import { seal } from "../credentials/vault.ts";
-import { checkKey, SANDBOX_LIST, sandboxAdapters } from "../sandbox/index.ts";
+import { checkKey, SANDBOX_LIST, sandboxAdapters, sandboxNamed } from "../sandbox/index.ts";
 import type { Adapters } from "../ports.ts";
 import { SandboxGoneError } from "../ports.ts";
 import { ProviderTimeoutError } from "../sandbox/adapter.ts";
@@ -22,7 +22,7 @@ import { guard, systemResolver, type Resolver } from "../gateway/ssrf.ts";
 import { registry } from "../gateway/registry.ts";
 import { ConnectorName } from "../storage/entities.ts";
 import {
-  ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, getMachine, init, listAgentSessions,
+  ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, getMachine, init, listAgentSessions, markPaired,
   listConnections, listMachines, listSubscriptions, listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, sessionById, turnById, type Db,
 } from "../storage/store.ts";
 import { machineView } from "../storage/entities.ts";
@@ -35,6 +35,9 @@ import { serveTerminal, sshAttach } from "../session/terminal.ts";
 import { RepoUrl } from "../session/workspace.ts";
 import { memoryBuildLock } from "../sandbox/provision.ts";
 import { DeviceHub, DeviceResult, hashToken, newDeviceToken } from "./device.ts";
+import { SERVICE_ADES, ServiceAdeName, serviceAdeNamed } from "../ades/registry.ts";
+import { installService, pairService } from "../ades/core.ts";
+import { adapterOf, runningSandbox } from "../session/interactive.ts";
 
 // --- Request shapes ---
 
@@ -60,6 +63,7 @@ const TurnSessionBody = z.looseObject({
   .refine((b) => (b.bundle === undefined) === (b.base_sha === undefined), "a bundle comes with its base_sha, and a base_sha with a bundle");
 const AgentTurnBody = z.strictObject({ text: z.string().min(1) });
 const AgentModelBody = z.strictObject({ model: z.string().min(1) });
+const AdeBody = z.strictObject({ ade: ServiceAdeName });
 /** Where a stream starts, and the one turn it follows when it names one (a prompt follows its own turn). */
 const EventsQuery = z.object({ after: z.coerce.number().int().nonnegative().default(0), turn: z.uuid().optional() });
 const EVENT_STREAM = "text/event-stream";
@@ -75,7 +79,7 @@ class AddressRefusedError extends Error {}
 class KeyRefusedError extends Error {}
 
 interface Ctx {
-  db: Db; user: string; probe: Probe; env: Env; resolve: Resolver; session: SessionDeps;
+  db: Db; user: string; probe: Probe; env: Env; resolve: Resolver; session: SessionDeps; config: Config;
   req: IncomingMessage; res: ServerResponse; url: URL; id: string;
   /** The start command of each session this process started (src/session/terminal.ts). */
   commands: Map<string, string>; sshSeconds: number;
@@ -220,6 +224,13 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [204, undefined];
   },
 
+  // Service ADEs (src/ades/core.ts): each one's name, its label, and the version of its desktop app on this computer (null when none).
+  "GET /ades": async (c) => [200, await Promise.all(SERVICE_ADES.map(async (a) => ({ name: a.name, label: a.label, removeFrom: a.removeFrom, desktop: await a.desktopVersion(c.config) })))],
+  // Installs a service ADE on a machine at the desktop app's version, pairs it, and returns the pairing link once. Nothing stores the link.
+  "POST /machines/:id/install-ade": async (c) => [200, { link: await adeLink(c, true) }],
+  // Creates a new pairing link for an ADE already on the machine. It never installs or restarts the ADE while it is busy.
+  "POST /machines/:id/pair-ade": async (c) => [200, { link: await adeLink(c, false) }],
+
   "GET /connections": async (c) => [200, listToolConnections(c.db, c.user)],
   "GET /connectors": async () => [200, registry.filter((d) => d.connect !== "none").map((d) => ({ name: d.name, connect: d.connect, fields: d.fields }))],
   "POST /connections": async (c) => {
@@ -236,6 +247,23 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [204, undefined];
   },
 };
+
+/** Installs (or only pairs) a service ADE on the machine named in the path, and records the pairing. The link goes back to the caller only. */
+async function adeLink(c: Ctx, install: boolean): Promise<string> {
+  const { ade } = await body(c, AdeBody);
+  const def = serviceAdeNamed(ade);
+  const machine = getMachine(c.db, c.user, c.id);
+  const desktop = await def.desktopVersion(c.config);
+  if (desktop === null) throw new ConflictError(`${def.label} is not installed on this computer: install its desktop app first`);
+  const adapter = adapterOf(c.db, c.session, c.user, machine);
+  const id = await runningSandbox(c.db, c.session, adapter, c.user, machine);
+  // The pairing label is the machine's name, so T3 shows each machine's environment under its own name (not one shared default).
+  const svc = { ...def.settings(c.config), pairLabel: machine.name };
+  const input = { ops: adapter, provider: machine.provider, supervisor: sandboxNamed(machine.provider).supervisor, id, def, svc, desktop };
+  const link = install ? await installService(input) : await pairService(input);
+  markPaired(c.db, c.user, machine.name, def.name);
+  return link;
+}
 
 /** A device is a machine whose computer runs the daemon. Its token is returned here once; only its hash is stored. */
 function deviceMachine(c: Ctx, name: string): Reply {
@@ -330,7 +358,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, resolve
       if (!matched) return void send(res, 404, { error: "not found" });
 
       const reply = await matched.handler({
-        db, user, probe, env: config.connectors, resolve, session, req, res, url, id: matched.id,
+        db, user, probe, env: config.connectors, resolve, session, config, req, res, url, id: matched.id,
         commands, sshSeconds: config.timeouts.sshCertificateSeconds,
         device: device?.id ?? null, hub, pollMs: config.timeouts.devicePollSeconds * 1000, agent,
       });

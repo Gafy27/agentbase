@@ -1,0 +1,353 @@
+// Service ADEs: an app that runs on a sandbox as a systemd unit on a fixed port, and is paired with the desktop app by a link. The machinery
+// is the same for every such ADE: install a pinned version under a prefix, link its binary onto PATH, run it as a unit that restarts only
+// while its probe says it is idle, publish its port, and make a pairing link. An ADE's own facts (its artifact, probe, launch and pairing
+// commands, and link format) are in its folder (src/ades/<name>/index.ts); its numbers are in config (src/config.ts, `ades`). The scripts
+// are pure functions of those, so the tests read their text, and the flows take a small set of sandbox calls, so a fake tests them.
+
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import type { Config, ServiceAde } from "../config.ts";
+import type { PortAddress } from "../sandbox/port.ts";
+import type { Supervisor } from "../sandbox/sandbox.ts";
+
+/** A version an install script may name: semver's shape, with only characters that are safe in a shell word. */
+export const Version = z.string().regex(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/, "must be a version such as 0.1.12 or 0.1.11-nightly.20261118.4903");
+export type Version = z.infer<typeof Version>;
+
+/** What a service script prints, on its own line, when the ADE is busy and the change waits. The exit status stays 0, so every provider reports it alike. */
+export const BUSY_MARK = "agentbase: busy, change deferred";
+
+/** The sandbox calls the flows use. A driver with a port and an exec satisfies it. */
+export interface AdeOps {
+  resume(id: string): Promise<void>;
+  run(id: string, command: string): Promise<string>;
+  /** Absent for a provider that cannot publish a port: the flows say so by name and stop (src/sandbox/port.ts). */
+  publishPort?(id: string, port: number): Promise<PortAddress>;
+}
+
+/** One service ADE's own facts. Its folder exports one of these; the numbers it runs with come from config. */
+export interface ServiceAdeDef {
+  /** The config key (`ades.<name>`). Lowercase letters, digits and dashes. It names the unit, the probe and the data directory. */
+  readonly name: string;
+  /** This ADE's block of the config (src/config.ts `ades`). */
+  settings(cfg: Config): ServiceAde;
+  /** The name a window shows. */
+  readonly label: string;
+  /** Where the ADE keeps the list of machines it pairs with, in its own words, for the note a delete shows: "Settings → Environments". */
+  readonly removeFrom: string;
+  /** The release artifact's file name for a version. Its SHA-256 sums are in `SHA256SUMS` beside it, in the same release. */
+  artifact(version: Version): string;
+  /** The binary inside a version's directory: `<prefix>/<version>/<binary>`. */
+  readonly binary: string;
+  /** The idle probe, run by the instabox guest agent from the probe directory. It prints `{"busy": bool, ...}`. */
+  readonly probe: string;
+  /** A file the unit loads beside the launcher, and the environment lines that load it. Absent when the ADE needs none. */
+  readonly preload?: { file: string; script: string; option(path: string): string };
+  /** The file under the data directory that exists once the server answers (the server writes it at each start). */
+  readonly ready: string;
+  /** The command the launcher runs. It may use `$base` (the data directory for this machine) and `$HOME`. */
+  launch(svc: ServiceAde): string;
+  /** The shell command that creates a pairing and prints its code on a line the `parseCode` reads. */
+  pairing(svc: ServiceAde): string;
+  parseCode(stdout: string): string | null;
+  /** The link that pairs the desktop app with the published URL and a code. The link is a secret: it is returned once and never stored. */
+  link(publicUrl: string, code: string): string;
+  /** True when pairing uses DPoP, which needs the sandbox's current setup (its preload). Absent: pairing never needs the setup. */
+  readonly dpop?: (desktop: Version, server: Version | null) => boolean;
+  /** The desktop app's version on this computer, or null when it is not installed. */
+  desktopVersion(cfg: Config): Promise<Version | null>;
+}
+
+/** The semver comparison: negative, zero or positive as `a` is older, equal or newer than `b`. A release is newer than its pre-releases. */
+export function compareVersions(a: Version, b: Version): number {
+  const split = (v: string): [string, string] => {
+    const i = v.search(/[-+]/);
+    return i < 0 ? [v, ""] : [v.slice(0, i), v.slice(i + 1)];
+  };
+  const [coreA, preA] = split(a);
+  const [coreB, preB] = split(b);
+  const na = coreA.split(".").map(Number);
+  const nb = coreB.split(".").map(Number);
+  for (let i = 0; i < Math.max(na.length, nb.length); i++) {
+    const x = na[i] ?? 0;
+    const y = nb[i] ?? 0;
+    if (x !== y) return Math.sign(x - y);
+  }
+  if (preA === preB) return 0;
+  if (preA === "") return 1;
+  if (preB === "") return -1;
+  const ia = preA.split(".");
+  const ib = preB.split(".");
+  for (let i = 0; i < Math.min(ia.length, ib.length); i++) {
+    const x = ia[i]!;
+    const y = ib[i]!;
+    if (x === y) continue;
+    const dx = /^\d+$/.test(x);
+    const dy = /^\d+$/.test(y);
+    if (dx && dy) return Math.sign(Number(x) - Number(y));
+    if (dx !== dy) return dx ? -1 : 1; // a number sorts before text
+    return x < y ? -1 : 1;
+  }
+  return Math.sign(ia.length - ib.length);
+}
+
+/** The version a `--version` output names, or null. Takes `t3 v0.1.10` and `0.1.11-nightly.20261119.4918` alike. */
+export function parseVersion(out: string): Version | null {
+  for (const token of out.split(/\s+/)) {
+    const parsed = Version.safeParse(token.startsWith("v") ? token.slice(1) : token);
+    if (parsed.success) return parsed.data;
+  }
+  return null;
+}
+
+/**
+ * Sets `base`: the data directory for this machine. Its name is the machine's id (`/etc/machine-id`), or, when the image has none, a random
+ * id kept beside the service, so the directory is the same on every start.
+ */
+function identityLines(def: ServiceAdeDef): string[] {
+  const dir = `$HOME/.local/share/${def.name}-agentbase`;
+  return [
+    `dir="${dir}"`,
+    "identity=$(cat /etc/machine-id 2>/dev/null || true)",
+    `case "$identity" in ''|*[!a-f0-9]*) mkdir -p "$dir"; [ -s "$dir/identity" ] || od -An -N16 -tx1 /dev/urandom | tr -d ' \\n' > "$dir/identity"; identity=$(cat "$dir/identity") ;; esac`,
+    `base="$HOME/.${def.name}-agentbase/$identity"`,
+  ];
+}
+
+/** The files a service is made of. They are written as text into the sandbox, and their hash names the setup (`setupId`). */
+function parts(def: ServiceAdeDef, svc: ServiceAde) {
+  const dir = `$HOME/.local/share/${def.name}-agentbase`;
+  const preload = def.preload;
+  const unit = [
+    "[Unit]",
+    `Description=${def.label} on the sandbox`,
+    "After=network-online.target",
+    "StartLimitIntervalSec=300",
+    "StartLimitBurst=10",
+    "[Service]",
+    "User=$(id -u)",
+    "Environment=HOME=$HOME LANG=en_US.UTF-8 XDG_RUNTIME_DIR=/run/user/$(id -u)",
+    `ExecStart=${dir}/start`,
+    "Restart=on-failure",
+    "RestartSec=3",
+    "[Install]",
+    "WantedBy=multi-user.target",
+  ].join("\n");
+  const launcher = [
+    "#!/bin/sh",
+    "set -eu",
+    'export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"',
+    // The preload is loaded by the launcher, so both supervisors (the systemd unit runs this launcher too) get it.
+    ...(preload ? [`export NODE_OPTIONS="${preload.option(`${dir}/${preload.file}`)}"`] : []),
+    ...identityLines(def),
+    `workdir=${svc.workdir}`,
+    'mkdir -p "$workdir" && cd "$workdir"',
+    `exec ${def.launch(svc)}`,
+  ].join("\n");
+  return { dir, unit, launcher, probe: def.probe, preload };
+}
+
+/** Names the service part of the setup: any change to its files, port, unit or paths gives a new id. The version is not part of it. */
+export function setupId(def: ServiceAdeDef, svc: ServiceAde): string {
+  const p = parts(def, svc);
+  return createHash("sha256").update(JSON.stringify([p.unit, p.launcher, p.probe, p.preload?.script ?? "", svc.port, svc.prefix, svc.probeDir])).digest("hex").slice(0, 16);
+}
+
+/** The install step: downloads the version's artifact, checks it against the release's SHA256SUMS, and unpacks it under the prefix. Idempotent. */
+export function installScript(def: ServiceAdeDef, svc: ServiceAde, version: Version): string {
+  const file = def.artifact(version);
+  const base = `${svc.releases}/v${version}`;
+  return [
+    "set -eu",
+    `v=${version}`,
+    `if [ ! -x "${svc.prefix}/$v/${def.binary}" ]; then`,
+    "  tmp=$(mktemp -d)",
+    "  trap 'rm -rf \"$tmp\"' EXIT",
+    `  curl -fsSL -o "$tmp/${file}" "${base}/${file}"`,
+    `  curl -fsSL -o "$tmp/SHA256SUMS" "${base}/SHA256SUMS"`,
+    `  awk -v f="${file}" '$2 == f || $2 == "*" f' "$tmp/SHA256SUMS" > "$tmp/want"`,
+    `  [ -s "$tmp/want" ] || { echo "no checksum for ${file} in SHA256SUMS" >&2; exit 1; }`,
+    '  (cd "$tmp" && sha256sum -c --quiet want)',
+    `  sudo install -d -m 0755 "${svc.prefix}/$v"`,
+    `  sudo tar -xzf "$tmp/${file}" -C "${svc.prefix}/$v" --strip-components=1 --no-same-owner`,
+    "fi",
+  ].join("\n");
+}
+
+/** How a sandbox keeps the service running (src/sandbox/sandbox.ts): `systemd` has a unit that restarts it and starts it at boot; `process` is a loop, started by the flows when it is not running. */
+
+/** The shell test that is true while the service runs. */
+const running = (def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor): string =>
+  supervisor === "systemd"
+    ? `systemctl is-active -q ${svc.unit}`
+    : `pid=$(cat "$dir/pid" 2>/dev/null || true); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null`;
+
+/** The lines that start the service under the supervisor: the unit is installed and started, or the loop is started in its own session. */
+function activate(def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor): string[] {
+  if (supervisor === "systemd") {
+    return [
+      `sudo install -m 0644 "$new/${def.name}.service" /etc/systemd/system/${svc.unit}.service`,
+      "sudo systemctl daemon-reload",
+      `sudo systemctl enable -q ${svc.unit}`,
+      'if [ "$first" = 1 ]; then',
+      `  sudo systemctl start ${svc.unit}`,
+      `elif [ "$relink" = 1 ] || [ "$changed" = 1 ] || ! systemctl is-active -q ${svc.unit}; then`,
+      `  sudo systemctl restart ${svc.unit}`,
+      "fi",
+    ];
+  }
+  return [
+    `if [ "$relink" = 1 ] || [ "$changed" = 1 ] || [ "$running" = 0 ]; then`,
+    '  pid=$(cat "$dir/pid" 2>/dev/null || true)',
+    '  [ -n "$pid" ] && kill -- -"$pid" 2>/dev/null || true',
+    `  setsid sh "$dir/run" </dev/null >>"$dir/log" 2>&1 & echo $! > "$dir/pid"`,
+    "fi",
+  ];
+}
+
+/**
+ * The service step. With a version it also links that version onto PATH; without one it keeps the linked version (the refresh). The files
+ * are staged first. If the service is running and something differs, the probe must say the ADE is idle first (else BUSY_MARK, and nothing
+ * changes). Then the files are written, the service is restarted only when something changed or it is not running, and the setup id is
+ * recorded once the port answers.
+ */
+export function serviceScript(def: ServiceAdeDef, svc: ServiceAde, version: Version | null, supervisor: Supervisor): string {
+  const p = parts(def, svc);
+  const id = setupId(def, svc);
+  const probe = `${svc.probeDir}/${def.name}`;
+  const lines = [
+    "set -eu",
+    ...(version ? [`v=${version}`] : []),
+    `probe=${probe}`,
+    ...identityLines(def),
+    'new=$(mktemp -d)',
+    "busy=0; ok=0",
+    `cat > "$new/${def.name}-probe" <<'__PROBE_EOF__'`,
+    p.probe.replace(/\n$/, ""),
+    "__PROBE_EOF__",
+    ...(p.preload ? [`cat > "$new/${p.preload.file}" <<'__PRELOAD_EOF__'`, p.preload.script.replace(/\n$/, ""), "__PRELOAD_EOF__"] : []),
+    ...(supervisor === "systemd" ? [`cat > "$new/${def.name}.service" <<U`, p.unit, "U"] : []),
+    "relink=0",
+    ...(version ? [`if [ "$(readlink ${svc.bin})" != "${svc.prefix}/$v/${def.binary}" ]; then relink=1; fi`] : []),
+    "changed=0",
+    `cmp -s "$new/${def.name}-probe" "$probe" || changed=1`,
+    ...(p.preload ? [`cmp -s "$new/${p.preload.file}" "$dir/${p.preload.file}" || changed=1`] : []),
+    ...(supervisor === "systemd" ? [`cmp -s "$new/${def.name}.service" /etc/systemd/system/${svc.unit}.service || changed=1`] : []),
+    `[ "$(cat "$dir/setup" 2>/dev/null)" = "${id}" ] || changed=1`,
+    `running=0; if ${running(def, svc, supervisor)}; then running=1; fi`,
+    'if [ "$running" = 1 ] && { [ "$relink" = 1 ] || [ "$changed" = 1 ]; }; then',
+    `  answer=$(python3 "$new/${def.name}-probe" 2>/dev/null || true)`,
+    "  case \"$answer\" in",
+    "    *'\"busy\": false'*|*'\"busy\":false'*) ;;",
+    `    *) busy=1 ;;`,
+    "  esac",
+    "fi",
+    'if [ "$busy" = 0 ]; then',
+    `sudo install -d -m 0755 ${svc.probeDir}`,
+    `sudo install -m 0755 "$new/${def.name}-probe" "$probe"`,
+    ...(version ? [`if [ "$relink" = 1 ]; then sudo ln -sfn "${svc.prefix}/$v/${def.binary}" ${svc.bin}; fi`] : []),
+    ...(supervisor === "systemd" ? [`first=0; [ -e /etc/systemd/system/${svc.unit}.service ] || first=1`] : []),
+    "(umask 077",
+    '  mkdir -p "$dir"',
+    `  cat > "$dir/start" <<'S'`,
+    p.launcher,
+    "S",
+    '  chmod 0700 "$dir/start"',
+    ...(supervisor === "process" ? [`  cat > "$dir/run" <<'R'`, `#!/bin/sh`, `while :; do sh "$HOME/.local/share/${def.name}-agentbase/start"; sleep 3; done`, "R"] : []),
+    ...(p.preload ? [`  cp "$new/${p.preload.file}" "$dir/${p.preload.file}.new"`, `  mv -f "$dir/${p.preload.file}.new" "$dir/${p.preload.file}"`] : []),
+    ")",
+    ...activate(def, svc, supervisor),
+    `  for _ in $(seq ${svc.startSeconds}); do`,
+    `    if [ -s "$base/${def.ready}" ] && curl -s -o /dev/null http://127.0.0.1:${svc.port}/; then`,
+    `      echo ${id} > "$dir/setup"; ok=1; break`,
+    "    fi",
+    "    sleep 1",
+    "  done",
+    "fi",
+    'rm -rf "$new"',
+    // No exit call: a sandbox shell's own EXIT handler could change an exit status, so the last command decides the result.
+    `if [ "$busy" = 1 ]; then echo "${BUSY_MARK}"; elif [ "$ok" != 1 ]; then echo "${def.label} server did not start" >&2; tail -n 20 "$dir/log" >&2 2>/dev/null || true; false; fi`,
+  ];
+  return lines.join("\n");
+}
+
+/** Prints the installed version, whether the service runs, and the setup id its server was started with. */
+export function versionScript(def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor): string {
+  const d = `$HOME/.local/share/${def.name}-agentbase`;
+  return [
+    `${svc.bin} --version 2>/dev/null || true`,
+    `dir="${d}"`,
+    `if ${running(def, svc, supervisor)}; then echo running; fi`,
+    `[ -f "$dir/setup" ] && echo "setup $(cat "$dir/setup")" || true`,
+  ].join("; ");
+}
+
+/** What the sandbox runs: its version (null when none is installed), whether the service runs, and the setup id its server was started with. */
+export function readServer(out: string): { version: Version | null; running: boolean; setup: string | null } {
+  const lines = out.split("\n").map((l) => l.trim());
+  const setup = lines.find((l) => l.startsWith("setup "))?.slice("setup ".length) ?? null;
+  return { version: parseVersion(out), running: lines.includes("running"), setup };
+}
+
+export class AdeBusyError extends Error {}
+
+async function runService(ops: AdeOps, id: string, def: ServiceAdeDef, script: string): Promise<void> {
+  const out = await ops.run(id, script);
+  if (out.includes(BUSY_MARK)) throw new AdeBusyError(`${def.label} is busy on this machine. Try again when the agent is idle.`);
+}
+
+async function server(ops: AdeOps, id: string, def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor) {
+  return readServer(await ops.run(id, versionScript(def, svc, supervisor)));
+}
+
+/** The provider's port publish. Refuses a provider that cannot publish one, by its name, before a flow changes anything on the machine. */
+function portPublisher({ ops, provider, def }: { ops: AdeOps; provider: string; def: ServiceAdeDef }): NonNullable<AdeOps["publishPort"]> {
+  if (!ops.publishPort) throw new Error(`${provider} cannot publish a port, so ${def.label} cannot be paired there`);
+  return ops.publishPort;
+}
+
+export interface FlowInput {
+  ops: AdeOps;
+  provider: string;
+  supervisor: Supervisor;
+  id: string;
+  def: ServiceAdeDef;
+  svc: ServiceAde;
+  desktop: Version;
+}
+
+/**
+ * Pairs the desktop app with the machine's published port. The link is returned, never stored. It starts the service when it is not running,
+ * and changes the service only for a DPoP pairing whose setup is stale (then only when idle). Refuses a provider that cannot publish a port.
+ */
+export async function pairService(input: FlowInput): Promise<string> {
+  const { ops, id, def, svc, desktop, supervisor } = input;
+  const publish = portPublisher(input);
+  await ops.resume(id);
+  const current = await server(ops, id, def, svc, supervisor);
+  if (current.version === null) throw new Error(`${def.label} is not installed on this machine: install it first`);
+  // DPoP proofs are checked against the URL the server sees, which the setup's preload repairs (src/ades/t3/index.ts). Such a pairing needs the current setup.
+  const stale = def.dpop?.(desktop, current.version) === true && current.setup !== setupId(def, svc);
+  if (stale || !current.running) await runService(ops, id, def, serviceScript(def, svc, null, supervisor));
+  const { url } = await publish(id, svc.port);
+  const code = def.parseCode(await ops.run(id, [...identityLines(def), def.pairing(svc)].join("\n")));
+  if (code === null) throw new Error(`${def.label} did not print a pairing code`);
+  return def.link(url, code);
+}
+
+/**
+ * Installs the desktop app's version of the ADE on the machine, then pairs. A server newer than the desktop app is not downgraded: only the
+ * pairing runs. Idempotent: an install of the version that is already there changes nothing.
+ */
+export async function installService(input: FlowInput): Promise<string> {
+  const { ops, id, def, svc, desktop, supervisor } = input;
+  portPublisher(input); // refused before anything is installed, not after
+  await ops.resume(id);
+  const current = await server(ops, id, def, svc, supervisor);
+  const newer = current.version !== null && compareVersions(current.version, desktop) > 0;
+  if (!newer) {
+    await ops.run(id, installScript(def, svc, desktop));
+    await runService(ops, id, def, serviceScript(def, svc, desktop, supervisor));
+  }
+  return pairService(input);
+}

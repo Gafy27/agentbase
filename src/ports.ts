@@ -5,6 +5,7 @@ import type { KeyedProvider, SandboxRecord } from "./sandbox/record.ts";
 import type { BuildLock, BuildState } from "./sandbox/provision.ts";
 import type { OpenPty } from "./sandbox/pty.ts";
 import type { AttachKind, SshCredentials } from "./sandbox/attach.ts";
+import type { PortAddress } from "./sandbox/port.ts";
 
 /** The provider no longer has the sandbox. The session cannot continue (D5). */
 export class SandboxGoneError extends Error {}
@@ -17,7 +18,7 @@ export interface SandboxAdapter {
    * Builds the base image on this connection's account when `spec` uses it and it is missing, or waits for another worker's
    * build (P6.1). Absent for a provider with no build step. Throws ImageBuildError.
    */
-  readonly ensureImage?: (spec: Pick<SandboxRecord, "image">, lock: BuildLock, progress: (state: BuildState) => Promise<void> | void) => Promise<void>;
+  readonly ensureImage?: (spec: Pick<SandboxRecord, "image" | "cpu" | "memory_gib">, lock: BuildLock, progress: (state: BuildState) => Promise<void> | void) => Promise<void>;
   /** Creates a sandbox carrying `tag` (the machine row id) as a provider tag (P3.1 L1). Returns the provider's id. */
   create(spec: Pick<SandboxRecord, "cpu" | "memory_gib" | "image">, tag: string): Promise<string>;
   /** Every sandbox the service created at this provider, with its tag. */
@@ -38,6 +39,8 @@ export interface SandboxAdapter {
   readonly attach?: AttachKind;
   /** A terminal in the sandbox with a tty (src/sandbox/pty.ts). The `pty` category. */
   openPty?: OpenPty;
+  /** A port of the sandbox published at an address (src/sandbox/port.ts). Absent for a provider that cannot publish one: the callers refuse by name. */
+  publishPort?: (id: string, port: number) => Promise<PortAddress>;
   /** ssh credentials for the CLI's own public key, valid for `ttlSeconds`. The `ssh` category (InstaBox). */
   sshCredentials?: (id: string, publicKey: string, ttlSeconds: number) => Promise<SshCredentials>;
 }

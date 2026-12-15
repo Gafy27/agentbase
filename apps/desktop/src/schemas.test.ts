@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ApiReply, Connector, DesktopSettings, Machine, PtyData, Subscriptions } from "./schemas.ts";
+import { ApiReply, Connector, DesktopSettings, Machine, PairingLink, PtyData, ServiceAdes, Subscriptions } from "./schemas.ts";
 
 test("a machine must name a known provider and a state the server reports", () => {
-  const base = { name: "dev", provider: "e2b", state: "ready", kind: "sandbox" };
+  const base = { name: "dev", provider: "e2b", state: "ready", kind: "sandbox", paired_ades: [] };
   assert.equal(Machine.parse(base).name, "dev");
   assert.throws(() => Machine.parse({ ...base, provider: "aws" }));
   assert.throws(() => Machine.parse({ ...base, state: "running" }));
@@ -31,4 +31,16 @@ test("a connector without connect kind is refused", () => {
 test("a login is listed by provider and expiry; a value in the reply is ignored, never kept", () => {
   const [login] = Subscriptions.parse([{ provider: "anthropic", expires_at: "2027-01-01T00:00:00.000Z", sealed: "secret" }]);
   assert.deepEqual(login, { provider: "anthropic", expires_at: "2027-01-01T00:00:00.000Z" });
+});
+
+test("a pairing link is a non-empty string the app shows once", () => {
+  assert.equal(PairingLink.parse({ link: "t3code://pair?x=1" }).link, "t3code://pair?x=1");
+  assert.throws(() => PairingLink.parse({ link: "" }));
+  assert.throws(() => PairingLink.parse({}));
+});
+
+test("the service apps list names each app, its label, where it lists machines, and its desktop version or none", () => {
+  const apps = ServiceAdes.parse([{ name: "t3", label: "T3 Code", removeFrom: "Settings → Environments", desktop: "0.1.12" }, { name: "t3", label: "T3 Code", removeFrom: "x", desktop: null }]);
+  assert.equal(apps[1]!.desktop, null);
+  assert.throws(() => ServiceAdes.parse([{ name: "t3", label: "T3 Code", removeFrom: "x" }]));
 });
