@@ -12,7 +12,7 @@ const cli: GitCliIntegration = {
   wrapperSource(helperPath) {
     const dir = helperPath.slice(0, helperPath.lastIndexOf("/"));
     return `#!/bin/sh
-# gh: each run gets the session's GitHub token for its own environment only (docs/tokens-on-demand.md).
+# gh: each run gets the session's GitHub token for its own environment only (docs/connectors.md).
 dir=${dir}
 real=
 IFS=:

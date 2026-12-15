@@ -10,7 +10,7 @@ export { SandboxProviderName };
 export const KeyedProvider = SandboxProviderName;
 export type KeyedProvider = z.infer<typeof KeyedProvider>;
 
-/** A device is a computer the owner runs the daemon on (docs/device-sandboxes.md). It is a machine, not a sandbox provider: no driver, sizes or key. */
+/** A device is a computer the owner runs the daemon on (docs/devices.md). It is a machine, not a sandbox provider: no driver, sizes or key. */
 export const PROVIDERS = [...SANDBOX_LIST.map((p) => p.name), "device"] as const;
 export const ProviderName = z.enum(PROVIDERS as unknown as [string, ...string[]]);
 export type Provider = z.infer<typeof ProviderName>;

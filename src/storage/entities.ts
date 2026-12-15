@@ -123,7 +123,7 @@ export const ToolConnection = ConnectionRow.pick({ id: true, account: true, seal
 
 /** What `/machines` shows as a machine's state. `running` while its sandbox runs; otherwise `paused`, and the next turn or resume starts it. */
 export const MachineStatus = z.enum(["running", "paused"]);
-/** A `sandbox` runs on a provider; a `device` is the user's computer (docs/device-sandboxes.md). */
+/** A `sandbox` runs on a provider; a `device` is the user's computer (docs/devices.md). */
 export const MachineKind = z.enum(["sandbox", "device"]);
 
 /** A machine as the API shows it: the row, with its `state` and `kind` derived from it. */

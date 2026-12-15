@@ -1,4 +1,4 @@
-// GitHub as a connector definition (docs/tokens-on-demand.md). A personal access token is the connection: the person pastes it once, it is
+// GitHub as a connector definition (docs/connectors.md). A personal access token is the connection: the person pastes it once, it is
 // sealed like any other key, and the sandbox gets it as its cache file. Git and gh talk to GitHub directly; nothing goes through the gateway.
 
 import { defineConnector } from "../../gateway/definition.ts";

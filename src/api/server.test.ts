@@ -122,7 +122,7 @@ test("a session needs an InstaBox machine that is running; ending a session with
   assert.equal((await call("POST", "/agent-session/end", { name: "dev", session: "9b1e5a36-6f1d-4c1e-8a4f-2d7c1b0e5f10" })).status, 204);
 });
 
-test("a device machine's token is shown once, and only its hash is stored (docs/device-sandboxes.md, step 2)", async (t) => {
+test("a device machine's token is shown once, and only its hash is stored (docs/devices.md, step 2)", async (t) => {
   const { call, db } = await setupWith(t);
   const made = await call("POST", "/machines", { name: "fitlet", provider: "device" });
   assert.equal(made.status, 201);
@@ -140,7 +140,7 @@ test("a device machine's token is shown once, and only its hash is stored (docs/
   assert.equal(stored[0]!.device_token_hash, hashToken(token));
 });
 
-test("a device polls with its own token; a command runs on it and its result comes back (docs/device-sandboxes.md, step 3)", async (t) => {
+test("a device polls with its own token; a command runs on it and its result comes back (docs/devices.md, step 3)", async (t) => {
   const { call, hub } = await setupWith(t, { devicePollSeconds: 1 });
   const fitlet = (await call("POST", "/machines", { name: "fitlet", provider: "device" })).body;
   const other = (await call("POST", "/machines", { name: "other", provider: "device" })).body;
@@ -159,7 +159,7 @@ test("a device polls with its own token; a command runs on it and its result com
   assert.deepEqual(await answer, { exit: 0, stdout: "hi\n" });
 });
 
-test("removing a device machine revokes its token (docs/device-sandboxes.md, step 2)", async (t) => {
+test("removing a device machine revokes its token (docs/devices.md, step 2)", async (t) => {
   const { call } = await setupWith(t, { devicePollSeconds: 1 });
   const fitlet = (await call("POST", "/machines", { name: "fitlet", provider: "device" })).body;
   assert.equal((await call("DELETE", "/machines/fitlet")).status, 204);

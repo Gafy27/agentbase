@@ -247,7 +247,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [204, undefined];
   },
 
-  // The device side (docs/device-sandboxes.md). The device's own token is checked before these run (the handler below).
+  // The device side (docs/devices.md). The device's own token is checked before these run (the handler below).
   "POST /device/poll": async (c) => {
     if (c.device === null) return [401, undefined];
     const job = await c.hub.poll(c.device, c.pollMs);

@@ -1,4 +1,4 @@
-// docs/device-sandboxes.md, step 3: the daemon polls the service, runs each command with sh, and posts the output back.
+// docs/devices.md, step 3: the daemon polls the service, runs each command with sh, and posts the output back.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

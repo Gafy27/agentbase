@@ -154,7 +154,7 @@ export function createMachine(db: Db, user: string, name: string, record: Sandbo
 }
 
 /**
- * A device machine (docs/device-sandboxes.md): the computer the owner runs the daemon on. Only the token's hash is stored. A name that is
+ * A device machine (docs/devices.md): the computer the owner runs the daemon on. Only the token's hash is stored. A name that is
  * already live is a conflict, so a second token is never issued for it; remove the machine to get a new one.
  */
 export function createDeviceMachine(db: Db, user: string, name: string, tokenHash: string): MachineRow {

@@ -79,7 +79,7 @@ const DeviceMade = MachineView.extend({ token: z.string().min(1) });
 /**
  * `machines create <name> --provider <provider> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`, where the
  * provider is any name in the sandbox registry (src/sandbox/index.ts),
- * or `machines create <name> --provider device` (docs/device-sandboxes.md): a computer the owner runs the daemon on, whose token is shown once.
+ * or `machines create <name> --provider device` (docs/devices.md): a computer the owner runs the daemon on, whose token is shown once.
  */
 async function machinesCreate(args: string[]): Promise<void> {
   const spec = MachineFlags.parse({
@@ -290,7 +290,7 @@ async function sessions([name]: string[]): Promise<void> {
 }
 
 /**
- * `daemon --token <token>` (docs/device-sandboxes.md, step 3): runs on the computer that is a device. The token comes from --token or
+ * `daemon --token <token>` (docs/devices.md, step 3): runs on the computer that is a device. The token comes from --token or
  * AGENTBASE_DEVICE_TOKEN. It is never printed.
  */
 async function daemon(args: string[]): Promise<void> {
@@ -306,6 +306,9 @@ async function daemon(args: string[]): Promise<void> {
   await serveDevice(base, token, stop.signal);
 }
 
+/** `serve`: the server, loaded only for this command so the others start fast. */
+const serve: Command = async () => (await import("../api/serve.ts")).serve();
+
 /** A command: what it runs, the arguments it takes, and the one line `--help` shows for it. */
 interface CommandEntry { run: Command; args: string; help: string }
 
@@ -314,6 +317,7 @@ const providerNames = () => [...SandboxProviderName.options, "device"].join("|")
 /** Every command, in the order `--help` lists them. One command per agent, named as its binary is: `claude <machine>`, `login claude`. */
 const commands = new Map<string, CommandEntry>([
   ["init", { run: init, args: "", help: "create the data dir, config.json (token, sealing key) and the database; runs once" }],
+  ["serve", { run: serve, args: "", help: "run the API and the connector gateway in this terminal (Ctrl-C stops them)" }],
   ["provider add", { run: providerAdd, args: "<provider> [name]", help: "save a sandbox provider key (typed hidden)" }],
   ["provider list", { run: providerList, args: "", help: "list saved sandbox provider keys" }],
   ["provider remove", { run: providerRemove, args: "<provider> [name]", help: "remove a sandbox provider key" }],

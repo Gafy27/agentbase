@@ -1,4 +1,4 @@
-// The direct GitHub path (docs/tokens-on-demand.md): a personal token is the connection, the launch writes it into the sandbox's token file,
+// The direct GitHub path (docs/connectors.md): a personal token is the connection, the launch writes it into the sandbox's token file,
 // and git and gh read that file. The stand-in is local: it checks the token on each request, as GitHub would, but it is not GitHub. Each
 // claim it supports is proved here; the claims that need the real service are listed in the doc rather than asserted here.
 
@@ -184,7 +184,7 @@ function placeToken(w: World, token: string, subdir = "default"): string {
 
 // --- the definition and what the launch writes ---
 
-test("GitHub is a personal token connection, like Bitbucket: a direct credential with no gateway route, address or sign-in (docs/tokens-on-demand.md)", () => {
+test("GitHub is a personal token connection, like Bitbucket: a direct credential with no gateway route, address or sign-in (docs/connectors.md)", () => {
   assert.equal(githubDefinition.connect, "secret");
   assert.equal(githubDefinition.credential, "direct");
   assert.equal(githubDefinition.host, undefined, "a direct connector has no gateway address");
@@ -286,7 +286,7 @@ test("gh gets the token for its own run only: the wrapper sets GH_TOKEN for the 
   assert.notEqual(none.code, 0, "gh does not run without a token");
 });
 
-test("the system files put git's helper and gh's wrapper where every shell finds them, with no token in them (docs/tokens-on-demand.md)", () => {
+test("the system files put git's helper and gh's wrapper where every shell finds them, with no token in them (docs/connectors.md)", () => {
   const system = githubHooks().systemFiles!({ address: "", placeholder: "", connection: {} as never, scope: null, session: "", key: WRITE_TOKEN });
   const config = system.find((f) => f.path === GIT_SYSTEM_CONFIG)!;
   const wrapper = system.find((f) => f.path === GH_WRAPPER)!;

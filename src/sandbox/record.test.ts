@@ -35,7 +35,7 @@ test("names and images have their shapes, and an unknown provider is refused", (
   assert.match(issues({ provider: "e2b", unknown: 1 }).join(), /Unrecognized key/);
 });
 
-test("device is a machine provider, not a sandbox provider: it has no sizes, driver or key (docs/device-sandboxes.md)", () => {
+test("device is a machine provider, not a sandbox provider: it has no sizes, driver or key (docs/devices.md)", () => {
   assert.ok(PROVIDERS.includes("device"));
   assert.equal(ProviderName.safeParse("device").success, true);
   assert.equal(SandboxRecordSchema.safeParse({ provider: "device" }).success, false);

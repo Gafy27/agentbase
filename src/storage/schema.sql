@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 -- A named sandbox record. Its state is null until its instance exists. harness_session_id is the conversation --continue resumes.
--- A device machine (provider 'device') keeps only the SHA-256 of its daemon's token in device_token_hash (docs/device-sandboxes.md).
+-- A device machine (provider 'device') keeps only the SHA-256 of its daemon's token in device_token_hash (docs/devices.md).
 CREATE TABLE IF NOT EXISTS machines (
   id                  TEXT PRIMARY KEY,
   user_id             TEXT NOT NULL REFERENCES users,

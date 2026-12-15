@@ -1,4 +1,4 @@
-// GitHub's hooks (docs/tokens-on-demand.md): options and coverage. Sandbox files come from the git provider registry at launch;
+// GitHub's hooks (docs/connectors.md): options and coverage. Sandbox files come from the git provider registry at launch;
 // these hooks still expose single-provider assembly so connector tests can call them directly.
 
 import { z } from "zod";

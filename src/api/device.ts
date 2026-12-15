@@ -1,4 +1,4 @@
-// The device side of the API (docs/device-sandboxes.md). A device's daemon long-polls for a command, runs it, and posts the result back.
+// The device side of the API (docs/devices.md). A device's daemon long-polls for a command, runs it, and posts the result back.
 // The token is shown once when the machine is created; only its SHA-256 is stored (src/storage/store.ts).
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";

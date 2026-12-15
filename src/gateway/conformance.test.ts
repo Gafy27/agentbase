@@ -27,7 +27,7 @@ test("no two routes of one connector share a method, path and query", () => {
   }
 });
 
-test("GitHub is a direct connector with no gateway route and no internal path: the host mints its grant, and the sandbox never calls the gateway (docs/tokens-on-demand.md)", () => {
+test("GitHub is a direct connector with no gateway route and no internal path: the host mints its grant, and the sandbox never calls the gateway (docs/connectors.md)", () => {
   const github = registry.find((d) => d.name === "github") as Definition;
   assert.equal(github.credential, "direct");
   assert.equal(github.host, undefined, "a direct connector has no gateway address");
