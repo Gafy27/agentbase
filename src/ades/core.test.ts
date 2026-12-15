@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Config, type ServiceAde } from "../config.ts";
-import { AdeBusyError, BUSY_MARK, compareVersions, installService, installScript, pairService, parseVersion, readServer, readStaged, rootScript, setupId, stageScript, STAGED_MARK, startScript, Version, type AdeOps, type ServiceAdeDef, type Staged } from "./core.ts";
+import { AdeBusyError, BUSY_MARK, PROBE_FAILED_MARK, compareVersions, installService, installScript, pairService, parseVersion, readServer, readStaged, rootScript, setupId, stageScript, STAGED_MARK, startScript, Version, type AdeOps, type ServiceAdeDef, type Staged } from "./core.ts";
 import { asRoot } from "../sandbox/adapter.ts";
 
 const V = (v: string) => Version.parse(v);
@@ -16,7 +16,8 @@ const def: ServiceAdeDef = {
   artifact: (v) => `demo-${v}.tar.gz`,
   binary: "demo",
   ready: "userdata/server-runtime.json",
-  probe: 'print(\'{"busy": false}\')\n',
+  probe: 'console.log(JSON.stringify({ busy: false, reason: "idle" }))\n',
+  probeRuntime: "node",
   launch: (s) => `demo serve --port ${s.port} "$base"`,
   pairing: () => "demo pair",
   parseCode: (out) => out.split("\n").find((l) => l.startsWith("Token:"))?.slice(6).trim() ?? null,
@@ -169,8 +170,11 @@ test("pairing without an installed ADE says to install it first", async () => {
 
 test("a busy ADE stops the install with a message that asks to try again, before any system change", async () => {
   const { ops, root } = fake({ installed: "demo v0.1.10" });
-  const busy: AdeOps = { ...ops, run: async (id, c) => (c.includes("answer=$(") ? `${BUSY_MARK}\n` : ops.run(id, c)) };
-  await assert.rejects(installService({ ops: busy, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12") }), (e: unknown) => e instanceof AdeBusyError && /Try again when the agent is idle/.test((e as Error).message));
+  const busy: AdeOps = { ...ops, run: async (id, c) => (c.includes("answer=$(") ? `${BUSY_MARK}: {"busy":true,"reason":"1 run active (running)"}\n` : ops.run(id, c)) };
+  await assert.rejects(
+    installService({ ops: busy, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12") }),
+    (e: unknown) => e instanceof AdeBusyError && (e as Error).message === "Demo is busy on this machine (1 run active (running)). Try again when the agent is idle.",
+  );
   assert.ok(!root.some((c) => c.includes("systemctl")), "the unit is left alone");
 });
 
@@ -221,4 +225,21 @@ test("pairing records the published address before it makes the code, and the la
   const withPreload: ServiceAdeDef = { ...def, preload: { file: "p.cjs", script: "", option: (p) => `--require=${p}` } };
   assert.ok(stageScript(withPreload, svc, V("0.1.12"), "process").includes('export AGENTBASE_PUBLIC_URL_FILE="$HOME/.local/share/demo-agentbase/public-url"'));
   assert.ok(!stageScript(def, svc, V("0.1.12"), "process").includes("AGENTBASE_PUBLIC_URL_FILE"), "no preload, no file to name");
+});
+
+test("a probe that cannot tell is an error with its own words, never taken for busy or idle, and nothing changes", async () => {
+  const { ops, root } = fake({ installed: "demo v0.1.12", setup: "old", running: true });
+  const broken: AdeOps = { ...ops, run: async (id, c) => (c.includes("answer=$(") ? `${PROBE_FAILED_MARK}: t3 probe: no machine id \n` : ops.run(id, c)) };
+  await assert.rejects(
+    installService({ ops: broken, provider: "agent37", supervisor: "process", id: "s", def, svc, desktop: V("0.1.12") }),
+    (e: unknown) => !(e instanceof AdeBusyError) && /idle check could not run on this machine, so nothing was changed: t3 probe: no machine id$/.test((e as Error).message),
+  );
+  assert.equal(root.filter((c) => !c.includes("sha256sum")).length, 0, "no system change after the failed check");
+});
+
+test("the stage step runs the new probe with its runtime and the server's data directory, and keeps a failure apart from busy", () => {
+  const s = stageScript(def, svc, V("0.1.12"), "process");
+  assert.ok(s.includes('answer=$(AGENTBASE_BASE_DIR="$base" node "$new/demo-probe" 2>"$new/probe.err")'));
+  assert.ok(!s.includes("python3"));
+  assert.ok(s.indexOf(PROBE_FAILED_MARK) > 0 && s.indexOf(BUSY_MARK) > 0);
 });

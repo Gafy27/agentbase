@@ -16,8 +16,8 @@ const run = promisify(execFile);
 /** The first T3 whose desktop app pairs with DPoP and whose server asks for it (both advertise `accessTokenRenewal`). */
 export const DPOP_SINCE = "0.1.11-nightly.20261118.4903";
 
-/** The probe the instabox guest agent runs; it reads T3's database read-only and prints `{"busy": ...}`. */
-const PROBE = new URL("./probe.py", import.meta.url);
+/** The idle probe: agentbase runs it before it changes a running T3, and the instabox guest agent runs it too. It reads T3's database read-only and prints `{"busy": ...}`. */
+const PROBE = new URL("./probe.cjs", import.meta.url);
 /** The preload `t3 serve` loads: it puts the public host back in `Host` for a request the instabox proxy forwarded. */
 const PRELOAD = new URL("./forwarded-host.cjs", import.meta.url);
 
@@ -34,6 +34,7 @@ export const t3: ServiceAdeDef = {
   artifact: (version: Version) => `t3-${version}-linux-x64.tar.gz`,
   binary: "t3",
   probe: await readFile(PROBE, "utf8"),
+  probeRuntime: "node",
   preload: {
     file: PreloadFile,
     script: await readFile(PRELOAD, "utf8"),

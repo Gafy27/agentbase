@@ -17,6 +17,8 @@ export type Version = z.infer<typeof Version>;
 
 /** What a service script prints, on its own line, when the ADE is busy and the change waits. The exit status stays 0, so every provider reports it alike. */
 export const BUSY_MARK = "agentbase: busy, change deferred";
+/** What a service script prints, on its own line, when the idle probe could not tell (it failed, or printed no verdict), then the probe's own words. Nothing changes. */
+export const PROBE_FAILED_MARK = "agentbase: idle probe failed";
 
 /** The sandbox calls the flows use. A driver with a port and an exec satisfies it. */
 export interface AdeOps {
@@ -52,8 +54,14 @@ export interface ServiceAdeDef {
   artifact(version: Version): string;
   /** The binary inside a version's directory: `<prefix>/<version>/<binary>`. */
   readonly binary: string;
-  /** The idle probe, run by the instabox guest agent from the probe directory. It prints `{"busy": bool, ...}`. */
+  /**
+   * The idle probe: the service step runs it before it changes a running ADE, and the instabox guest agent runs it from the probe directory.
+   * It prints `{"busy": bool, "reason": ...}` and exits 0, or exits non-zero with its reason on stderr. The service step sets
+   * AGENTBASE_BASE_DIR to the server's data directory.
+   */
   readonly probe: string;
+  /** The program the service step runs the probe with (`node`), so the probe needs no executable mount: a sandbox's /tmp may be noexec. It must be on the image. */
+  readonly probeRuntime: string;
   /** A file the unit loads beside the launcher, and the environment lines that load it. Absent when the ADE needs none. */
   readonly preload?: { file: string; script: string; option(path: string): string };
   /** The file under the data directory that exists once the server answers (the server writes it at each start). */
@@ -226,8 +234,9 @@ export function readStaged(out: string): Staged | null {
 
 /**
  * The service's first step, as the sandbox user. With a version it also checks the link to that version; without one it keeps the linked
- * version (the refresh). The new files are staged in a directory of their own. If the service is running and something differs, the probe
- * must say the ADE is idle first: else it prints BUSY_MARK and changes nothing. Otherwise it writes the user's own files (the launcher, the
+ * version (the refresh). The new files are staged in a directory of their own. If the service is running and something differs, the new
+ * probe must say the ADE is idle first: else it prints BUSY_MARK with the probe's verdict, or PROBE_FAILED_MARK with the probe's own error
+ * when it could not tell, and changes nothing. Otherwise it writes the user's own files (the launcher, the
  * loop, the preload) and prints STAGED_MARK with what it found, for the root step (rootScript) and the start step (startScript).
  */
 export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Version | null, supervisor: Supervisor): string {
@@ -254,16 +263,24 @@ export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Versio
     ...(supervisor === "systemd" ? [`cmp -s "$new/${def.name}.service" /etc/systemd/system/${svc.unit}.service || changed=1`] : []),
     `[ "$(cat "$dir/setup" 2>/dev/null)" = "${id}" ] || changed=1`,
     `running=0; if ${running(def, svc, supervisor)}; then running=1; fi`,
+    "failed=0; answer=",
     'if [ "$running" = 1 ] && { [ "$relink" = 1 ] || [ "$changed" = 1 ]; }; then',
-    `  answer=$(python3 "$new/${def.name}-probe" 2>/dev/null || true)`,
-    "  case \"$answer\" in",
-    "    *'\"busy\": false'*|*'\"busy\":false'*) ;;",
-    `    *) busy=1 ;;`,
-    "  esac",
+    `  if answer=$(AGENTBASE_BASE_DIR="$base" ${def.probeRuntime} "$new/${def.name}-probe" 2>"$new/probe.err"); then`,
+    "    case \"$answer\" in",
+    "      *'\"busy\":false'*|*'\"busy\": false'*) ;;",
+    "      *'\"busy\":true'*|*'\"busy\": true'*) busy=1 ;;",
+    `      *) failed=1; echo "it printed no verdict: $answer" >> "$new/probe.err" ;;`,
+    "    esac",
+    "  else",
+    "    failed=1",
+    "  fi",
     "fi",
-    'if [ "$busy" = 1 ]; then',
+    'if [ "$failed" = 1 ]; then',
+    `  echo "${PROBE_FAILED_MARK}: $(tail -c 600 "$new/probe.err" | tr '\n' ' ')"`,
     '  rm -rf "$new"',
-    `  echo "${BUSY_MARK}"`,
+    'elif [ "$busy" = 1 ]; then',
+    `  echo "${BUSY_MARK}: $answer"`,
+    '  rm -rf "$new"',
     "else",
     "  first=0",
     ...(supervisor === "systemd" ? [`  [ -e /etc/systemd/system/${svc.unit}.service ] || first=1`] : []),
@@ -375,13 +392,36 @@ export function readServer(out: string): { version: Version | null; running: boo
 
 export class AdeBusyError extends Error {}
 
+/** The probe's verdict, as the service step passes it on. */
+const Verdict = z.object({ busy: z.boolean(), reason: z.string().optional() });
+
+const safeJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
+/** The rest of the line that starts with `mark: `, trimmed, or null when no line does. */
+function markedLine(out: string, mark: string): string | null {
+  const line = out.split("\n").find((l) => l.startsWith(mark));
+  return line === undefined ? null : line.slice(mark.length).replace(/^:\s*/, "").trim();
+}
+
 /**
  * Runs the service steps: stage (as the user), then the system changes (as root), then start (as the user). A busy ADE stops it before
  * anything changes. The staging directory is removed however the steps end.
  */
 async function runService(ops: AdeOps, id: string, def: ServiceAdeDef, svc: ServiceAde, version: Version | null, supervisor: Supervisor): Promise<void> {
   const out = await ops.run(id, stageScript(def, svc, version, supervisor));
-  if (out.includes(BUSY_MARK)) throw new AdeBusyError(`${def.label} is busy on this machine. Try again when the agent is idle.`);
+  const failed = markedLine(out, PROBE_FAILED_MARK);
+  if (failed !== null) throw new Error(`${def.label}'s idle check could not run on this machine, so nothing was changed: ${failed || "no reason given"}`);
+  const busy = markedLine(out, BUSY_MARK);
+  if (busy !== null) {
+    const reason = Verdict.safeParse(safeJson(busy)).data?.reason;
+    throw new AdeBusyError(`${def.label} is busy on this machine${reason ? ` (${reason})` : ""}. Try again when the agent is idle.`);
+  }
   const staged = readStaged(out);
   if (staged === null) throw new Error(`${def.label}'s service step printed no result`);
   try {
