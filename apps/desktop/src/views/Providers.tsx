@@ -38,7 +38,8 @@ export function ProvidersView() {
           const c = providers.data?.find((x) => x.provider === p);
           return (
             <li key={p} className="item static">
-              <Logo name={p} />
+              {/* Freestyle's mark is set on a white square so its dark strokes read against the black list. */}
+              <Logo name={p} tile={p === "freestyle"} />
               <span className="name">{p}</span>
               {c ? (
                 <>

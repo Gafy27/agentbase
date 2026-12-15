@@ -13,10 +13,11 @@ const LOGOS: Record<string, string> = Object.fromEntries(
   ]),
 );
 
-/** A logo in gray by default; `color` keeps its own colors (the agents', in the sign-in list). */
-export function Logo({ name, size = 18, color = false }: { name: string; size?: number; color?: boolean }) {
+/** A logo in gray by default; `color` keeps its own colors (the agents', in the sign-in list); `tile` sets it on a white square. */
+export function Logo({ name, size = 18, color = false, tile = false }: { name: string; size?: number; color?: boolean; tile?: boolean }) {
   const src = LOGOS[name];
-  return src ? <img src={src} alt="" width={size} height={size} className={color ? "logo logo-color" : "logo"} /> : null;
+  const className = ["logo", color && "logo-color", tile && "logo-tile"].filter(Boolean).join(" ");
+  return src ? <img src={src} alt="" width={size} height={size} className={className} /> : null;
 }
 
 export type Tone = "ready" | "running" | "paused" | "ok" | "idle" | "bad";

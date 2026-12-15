@@ -217,17 +217,6 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
         <dt>Size</dt>
         <dd>{machine.cpu != null && machine.memory_gib != null ? `${machine.cpu} vCPU · ${machine.memory_gib} GB` : "Default"}</dd>
       </dl>
-      <h3 className="subhead">Apps to pair</h3>
-      <ul className="list">
-        {ades?.map((ade) => (
-          <li key={ade.name} className="item static">
-            <span className="name">{ade.label}</span>
-            <span className="muted">{ade.desktop ? `Desktop app ${ade.desktop}` : "Desktop app not installed"}</span>
-            <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("install-ade", ade)}>Install</Button>
-            <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("pair-ade", ade)}>Pair again</Button>
-          </li>
-        ))}
-      </ul>
       {pairing && (
         <Dialog title={`Pair ${pairing.label}`} onClose={() => setPairing(null)}>
           <p className="muted">Open this link on this computer. It works once, then expires.</p>
@@ -240,6 +229,15 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
           <li key={ade.name} className="item static">
             <span className="name">{ade.label}</span>
             <Button disabled={!repo} onClick={() => setOpened({ ade, run: (opened?.run ?? 0) + 1 })}>Open</Button>
+          </li>
+        ))}
+        {/* Service ADEs (T3 Code) are installed and paired from the desktop app, so they take the same list. */}
+        {ades?.map((ade) => (
+          <li key={ade.name} className="item static">
+            <span className="name">{ade.label}</span>
+            <span className="muted">{ade.desktop ? `Desktop app ${ade.desktop}` : "Not installed"}</span>
+            <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("install-ade", ade)}>Install</Button>
+            <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("pair-ade", ade)}>Pair again</Button>
           </li>
         ))}
       </ul>

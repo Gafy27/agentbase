@@ -60,7 +60,7 @@ body { background: var(--bg); color: var(--text); overflow: hidden; -webkit-font
 .tab { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 10px 7px; background: var(--bg); border: 0; border-bottom: 2px solid transparent; color: var(--muted); font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; text-align: left; cursor: pointer; }
 .tab:hover { color: var(--sub); }
 .tab-no { color: var(--p); font-size: 10px; }
-.tab[aria-current="true"] { color: var(--text); border-bottom-color: var(--outline); }
+.tab[aria-current="true"] { color: var(--text); }
 
 /* The stage: the content over a dot texture and a grain that sits in one corner per tab. The "+" marks sit on its corners. */
 .stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -91,6 +91,7 @@ button.item:hover { background: var(--surface-2); }
 .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .logo { flex: none; display: block; filter: grayscale(1); opacity: 0.85; }
 .logo.logo-color { filter: none; opacity: 1; }
+.logo.logo-tile { width: 22px; height: 22px; padding: 3px; background: #f8fafc; }
 
 /* Empty state: the one place for the purple grain, with the bracket corners of the landing page's visual areas. */
 .empty-box { position: relative; overflow: hidden; margin: 0 0 14px; padding: 40px 16px; background: var(--bg); border: 1px solid var(--border); color: var(--muted); text-align: center; }
@@ -117,13 +118,12 @@ button.item:hover { background: var(--surface-2); }
 .status-bad { color: var(--bad); }
 .status-bad .dot { background: var(--bad); }
 
-/* Buttons: mono, 2px outline in purple; the solid one is the primary. */
-.btn { padding: 7px 12px; border: 2px solid var(--outline); background: transparent; color: var(--text); font-family: var(--mono); font-size: 12px; font-weight: 500; line-height: 1.2; white-space: nowrap; cursor: pointer; }
-.btn:hover:not(:disabled) { background: color-mix(in srgb, var(--outline) 18%, transparent); }
-.btn-solid { border-color: transparent; background: var(--accent); }
-.btn-solid:hover:not(:disabled) { background: var(--accent-hover); }
-.btn-danger { border-color: var(--bad-bg); color: var(--bad); }
-.btn-danger:hover:not(:disabled) { background: var(--bad-bg); }
+/* Buttons: black, a gray hairline, light mono text. No color; the solid one is only brighter. */
+.btn { padding: 7px 12px; border: 1px solid var(--border); background: var(--bg); color: var(--sub); font-family: var(--mono); font-size: 12px; font-weight: 400; line-height: 1.2; white-space: nowrap; cursor: pointer; }
+.btn:hover:not(:disabled) { background: var(--surface-2); border-color: #3a3a3a; color: var(--text); }
+.btn-solid { border-color: #5a5a5a; color: var(--text); }
+.btn-solid:hover:not(:disabled) { border-color: var(--text); }
+.btn-danger:hover:not(:disabled) { color: var(--text); }
 .btn:disabled { opacity: 0.45; cursor: default; }
 
 .form { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; padding: 12px; background: var(--bg); border: 1px solid var(--border); }
