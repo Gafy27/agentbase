@@ -1,6 +1,6 @@
 // Git credentials for service ADEs (T3). Agentbase Claude Code sessions get helpers from planLaunch; T3 starts its own agents and never
-// sources that session env, so the sealed GitHub/GitLab tokens must be placed on the machine itself: helper + cache under /tmp/agentbase,
-// a user gitconfig that points at the helper, and gh on $HOME/.local/bin (on T3's PATH). Same keep cadence as ADE model logins.
+// sources that session env, so sealed forge tokens (GitHub, GitLab, Bitbucket) must be placed on the machine itself: helper + cache under
+// /tmp/agentbase, a user gitconfig that points at the helper, and gh on $HOME/.local/bin (on T3's PATH). Same keep cadence as ADE model logins.
 
 import { open } from "../credentials/vault.ts";
 import { gitProvider, gitProviders } from "../connectors/git/registry.ts";

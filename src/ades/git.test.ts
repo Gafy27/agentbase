@@ -1,4 +1,4 @@
-// ADE git credentials: the sealed GitHub/GitLab tokens reach T3's agents (user gitconfig + ~/.local/bin/gh), not only agentbase Claude sessions.
+// ADE git credentials: sealed forge tokens (GitHub, GitLab, Bitbucket) reach T3's agents (user gitconfig + ~/.local/bin/gh), not only agentbase Claude sessions.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -25,6 +25,25 @@ test("gitBindingsFor opens each connected forge and skips connectors with no key
   assert.equal(bindings.length, 1);
   assert.equal(bindings[0]!.provider.id, "github");
   assert.equal(bindings[0]!.token, "ghp_ade");
+});
+
+test("ADE sync includes Bitbucket so T3 gets bitbucket.org credentials too", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "ade-bb-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const db = tempDb();
+  t.after(db.close);
+  saveToolConnection(db, db.user, { connector: "bitbucket", account: "", sealed: seal(KEY, "bb_ade_token") });
+  const bindings = gitBindingsFor(db, KEY, db.user);
+  assert.equal(bindings.length, 1);
+  assert.equal(bindings[0]!.provider.id, "bitbucket");
+  assert.deepEqual(bindings[0]!.provider.httpsCredential("x"), { username: "x-token-auth", password: "x" });
+
+  const run = async (command: string) =>
+    execFileSync("/bin/sh", ["-c", command], { env: { ...process.env, HOME: home }, encoding: "utf8" });
+  const { placed } = await syncAdeGit(db, KEY, db.user, run);
+  assert.deepEqual(placed, ["bitbucket"]);
+  assert.match(readFileSync(join(home, ".agentbase", "gitconfig"), "utf8"), /bitbucket\.org/);
+  t.after(() => rmSync("/tmp/agentbase", { recursive: true, force: true }));
 });
 
 test("adeGitUserScript writes the include target and copies gh onto ~/.local/bin", (t) => {
