@@ -131,6 +131,7 @@ const run = (cmd: string, args: string[], env: Record<string, string>, input = "
   child.stdout.on("data", (d: Buffer) => { out += d; });
   child.stderr.on("data", (d: Buffer) => { err += d; });
   child.on("close", (code) => resolve({ code, out, err }));
+  child.stdin.on("error", () => {}); // a command that exits before reading its input closes the pipe; that is not a failure
   child.stdin.end(input);
 });
 const git = (args: string[], env: Record<string, string>) => run("git", args, env);
