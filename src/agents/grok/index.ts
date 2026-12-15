@@ -17,6 +17,7 @@ const writeInstructions = (dir: string, spec: HarnessSpec) => `mkdir -p ${dir} &
 
 export const grok: AgentProvider = {
   name: "grok",
+  label: "Grok",
   binary: "grok",
   dir: DIR,
   home: { env: "GROK_HOME", dir: ".grok" },

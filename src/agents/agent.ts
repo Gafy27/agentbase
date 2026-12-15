@@ -90,6 +90,8 @@ export interface HeadlessRun {
 export interface AgentProvider {
   /** The name the spec, the API and the CLI use: `claude-code`, `codex`, `grok`. */
   readonly name: string;
+  /** The name people read, in clients such as the desktop app: `Claude Code`, `Codex`, `Grok`. */
+  readonly label: string;
   /** The command the agent runs as, which the sandbox image must have on its PATH (src/sandbox/provision.ts). */
   readonly binary: string;
   /** The agent's config directory name, under `$HOME/.agentbase/native` in a sandbox. */

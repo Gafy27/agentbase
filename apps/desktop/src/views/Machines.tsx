@@ -6,7 +6,7 @@ import { z } from "zod";
 import { ADES } from "../../../ade/ades.ts";
 import { api } from "../api/index.ts";
 import { seg } from "../api/client.ts";
-import { ADE_MODULE, NODE_COMMAND, SANDBOX_PROVIDERS } from "../constants.ts";
+import { ADE_MODULE, NODE_COMMAND } from "../constants.ts";
 import { desktopSettings } from "../tauri.ts";
 import { useLoad } from "../hooks.ts";
 import { Machine, PairingLink, ServiceAdes, SandboxSizes, type Machine as MachineT, type SandboxSizes as Sizes, type ServiceAde } from "../schemas.ts";
@@ -69,8 +69,10 @@ export function MachinesView({ machines, selected, onSelect, onChanged }: Props)
 
 function CreateMachine({ onCreated }: { onCreated: () => void }) {
   const [error, setError] = useState<string | undefined>();
-  const [provider, setProvider] = useState<string>(SANDBOX_PROVIDERS[0]);
   const sizes = useLoad(() => api.call("GET", "/sandbox-providers", SandboxSizes), []);
+  const names = (sizes.data ?? []).map((p) => p.name);
+  const [picked, setProvider] = useState<string>("");
+  const provider = picked || names[0] || "";
   const rule = sizes.data?.find((p) => p.name === provider)?.sizes;
 
   async function submit(e: FormEvent<HTMLFormElement>) {
@@ -96,7 +98,7 @@ function CreateMachine({ onCreated }: { onCreated: () => void }) {
     <form onSubmit={submit} className="form" autoComplete="off">
       <input name="name" required pattern="[a-z][a-z0-9-]{0,62}" placeholder="name" className="input" />
       <select name="provider" className="input" value={provider} onChange={(e) => setProvider(e.currentTarget.value)}>
-        {SANDBOX_PROVIDERS.map((p) => <option key={p} value={p}>{p}</option>)}
+        {names.map((p) => <option key={p} value={p}>{p}</option>)}
       </select>
       <SizeFields rule={rule} />
       <div className="actions"><Button type="submit" variant="solid">Create</Button></div>

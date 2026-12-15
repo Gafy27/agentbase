@@ -7,7 +7,7 @@ import { json } from "node:stream/consumers";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
 import type { Config } from "../config.ts";
-import { AgentChoice, agentForLogin } from "../agents/registry.ts";
+import { AGENT_LIST, AgentChoice, agentForLogin } from "../agents/registry.ts";
 import { ModelProvider } from "../credentials/credentials.ts";
 import { scrub } from "../credentials/credentials.ts";
 import { seal } from "../credentials/vault.ts";
@@ -162,6 +162,8 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
 
   "GET /subscriptions": async (c) => [200, listSubscriptions(c.db, c.user)],
   // The sizes each sandbox provider allows (src/sandbox/sandbox.ts), so a form offers only those.
+  /** The registered agents, so clients list them instead of keeping their own copy: name, label, CLI binary, login provider and models. */
+  "GET /agents": async () => [200, AGENT_LIST.map((a) => ({ name: a.name, label: a.label, binary: a.binary, provider: a.login.provider, apiKey: a.login.fromApiKey !== undefined, models: a.models }))],
   "GET /sandbox-providers": async () => [200, SANDBOX_LIST.map((p) => ({ name: p.name, sizes: p.limits.sizes, ...(p.keyFields && { keyFields: p.keyFields }) }))],
 
   // The login file of an agent, which the person copies into their sandboxes (src/agents/login.ts). The token is never sent back.
@@ -266,7 +268,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   "POST /machines/:id/pair-ade": async (c) => [200, { link: await adeLink(c, false) }],
 
   "GET /connections": async (c) => [200, listToolConnections(c.db, c.user)],
-  "GET /connectors": async () => [200, registry.filter((d) => d.connect !== "none").map((d) => ({ name: d.name, connect: d.connect, fields: d.fields }))],
+  "GET /connectors": async () => [200, registry.filter((d) => d.connect !== "none").map((d) => ({ name: d.name, connect: d.connect, fields: d.fields, git: isGitProvider(d.name) }))],
   "POST /connections": async (c) => {
     const { connector, ...fields } = await body(c, ConnectionAdd);
     const def = registry.find((d) => d.name === connector && (d.connect === "secret" || d.connect === "upstream"));

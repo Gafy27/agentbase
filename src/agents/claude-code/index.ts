@@ -47,6 +47,7 @@ const rules = (list: HarnessSpec["permissions"]["allow"]) => list.map((r) => `${
 
 export const claudeCode: AgentProvider = {
   name: "claude-code",
+  label: "Claude Code",
   binary: "claude",
   dir: "claude",
   home: { env: "CLAUDE_CONFIG_DIR", dir: ".claude" },

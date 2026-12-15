@@ -24,6 +24,7 @@ const HOME_DIR = nativeDir(DIR);
 
 export const codex: AgentProvider = {
   name: "codex",
+  label: "Codex",
   binary: "codex",
   dir: DIR,
   home: { env: "CODEX_HOME", dir: ".codex" },

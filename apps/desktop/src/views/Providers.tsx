@@ -6,7 +6,6 @@ import { useState, type FormEvent } from "react";
 import { z } from "zod";
 import { api } from "../api/index.ts";
 import { seg } from "../api/client.ts";
-import { SANDBOX_PROVIDERS } from "../constants.ts";
 import { useLoad } from "../hooks.ts";
 import { ProviderConnection, ProviderConnections, SandboxSizes, type KeyField } from "../schemas.ts";
 import { Button, Dialog, Logo, Notice, Status } from "../components/ui.tsx";
@@ -35,7 +34,7 @@ export function ProvidersView() {
       {sandboxes.error && <Notice tone="error">{sandboxes.error}</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
       <ul className="list">
-        {SANDBOX_PROVIDERS.map((p) => {
+        {(sandboxes.data ?? []).map(({ name: p }) => {
           const c = providers.data?.find((x) => x.provider === p);
           return (
             <li key={p} className="item static">

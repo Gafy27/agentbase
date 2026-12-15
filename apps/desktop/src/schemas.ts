@@ -2,12 +2,11 @@
 // are named; the API may send more, which is ignored.
 
 import { z } from "zod";
-import { MACHINE_PROVIDERS, SANDBOX_PROVIDERS } from "./constants.ts";
 
 /** GET /machines: a sandbox is running or paused (src/storage/entities.ts machineView). */
 export const Machine = z.object({
   name: z.string().min(1),
-  provider: z.enum(MACHINE_PROVIDERS),
+  provider: z.string().min(1),
   cpu: z.number().nullish(),
   memory_gib: z.number().nullish(),
   state: z.enum(["running", "paused"]),
@@ -28,7 +27,7 @@ export type PairingLink = z.infer<typeof PairingLink>;
 export const Machines = z.array(Machine);
 
 /** GET /providers: a sandbox provider's key is listed by its name, never its value. */
-export const ProviderConnection = z.object({ provider: z.enum(SANDBOX_PROVIDERS), name: z.string(), updated_at: z.string() });
+export const ProviderConnection = z.object({ provider: z.string().min(1), name: z.string(), updated_at: z.string() });
 export type ProviderConnection = z.infer<typeof ProviderConnection>;
 export const ProviderConnections = z.array(ProviderConnection);
 
@@ -37,6 +36,8 @@ export const Connector = z.object({
   name: z.string(),
   connect: z.enum(["secret", "upstream"]),
   fields: z.array(z.object({ name: z.string(), label: z.string(), secret: z.boolean().default(false) })).optional(),
+  /** Whether the connector is a git forge (src/connectors/git/registry.ts). The Repositories view lists these. */
+  git: z.boolean().default(false),
 });
 export type Connector = z.infer<typeof Connector>;
 export const Connectors = z.array(Connector);
@@ -54,6 +55,11 @@ export const Connections = z.array(Connection);
 
 /** POST /connections: the saved connection. */
 export const ConnectionSaved = z.object({ id: z.string(), connector: z.string() });
+
+/** GET /agents: an agent the server runs, the CLI binary its login command takes, and the provider its login is stored under. */
+export const AgentEntry = z.object({ name: z.string().min(1), label: z.string().min(1), binary: z.string().min(1), provider: z.string().min(1) });
+export type AgentEntry = z.infer<typeof AgentEntry>;
+export const Agents = z.array(AgentEntry);
 
 /** GET /subscriptions: an agent login still in date. Its value is never listed. */
 export const Subscriptions = z.array(z.object({ provider: z.string(), expires_at: z.string() }));
