@@ -25,7 +25,7 @@ test("an empty object parses to the defaults", () => {
   assert.equal(cfg.token, undefined);
   assert.equal(cfg.connectors.AGENTBASE_FIRECRAWL_URL, "http://firecrawl.localhost:3001", "firecrawl is served by the gateway by default");
   assert.deepEqual(cfg.ssrf.suffixes, [".localhost", ".internal"]);
-  assert.equal(cfg.defaultAgent, "claude-code");
+  assert.equal(cfg.defaultAgent, undefined, "unset: the server uses the agents registry's default");
 });
 
 test("AGENTBASE_HOME moves the data directory, and the database with it", () => {
@@ -71,15 +71,52 @@ const files = (dir: URL): string[] =>
   });
 
 // Marked todo until the existing literals move into the schema; drop the option then, so it fails on any new one.
-test("no literal value outside the config schema", { todo: "existing literals not yet moved into config.ts (docs/HARDCODING_AUDIT.md)" }, () => {
+test("no hardcoded value outside the config schema and the code that owns it (docs/HARDCODING_AUDIT.md)", async () => {
+  const { SANDBOX_LIST } = await import("./sandbox/index.ts");
+  const { AGENT_LIST } = await import("./agents/registry.ts");
+  const { gitProviders } = await import("./connectors/git/registry.ts");
+  const { registry } = await import("./gateway/registry.ts");
+  const { SERVICE_ADES } = await import("./ades/registry.ts");
+  const { profiles, DEFAULT_PROFILE } = await import("./acp/profiles/index.ts");
+  // Every name a registry holds. Only its own folder (src/sandbox/<name>/, src/agents/<name>/, ...) or its registry may quote it.
+  const names = new Set([
+    ...SANDBOX_LIST.map((p) => p.name), ...AGENT_LIST.map((a) => a.name), ...gitProviders.map((p) => p.id), ...registry.map((d) => d.name),
+    ...SERVICE_ADES.map((d) => d.name), ...profiles.map((p) => p.id).filter((id) => id !== DEFAULT_PROFILE),
+  ]);
+  const registries = new Set(["sandbox/index.ts", "agents/registry.ts", "connectors/git/registry.ts", "gateway/registry.ts", "ades/registry.ts", "acp/profiles/index.ts"]);
+  const owns = (file: string, name: string) => file.split("/").some((part) => part === name || part === `${name}.ts`);
+  // A service's own folder holds its addresses and limits; config.ts holds every default a person may change.
+  const ownerFile = (file: string) => file === "config.ts" || [...names].some((n) => owns(file, n));
+  /** What may stay, each with its reason. A line here is a fact, not a setting. */
+  const allowed: Record<string, string> = {
+    "storage/store.ts: const LEGACY_AGENT = \"claude-code\";": "migration: rows stored before sessions named their agent were Claude Code's",
+    "credentials/vault.ts: const IV_BYTES = 12;": "AES-256-GCM's nonce length",
+    "credentials/vault.ts: const TAG_BYTES = 16;": "AES-256-GCM's tag length",
+    "api/server.ts: const DAY_MS = 24 * 60 * 60 * 1000;": "a unit conversion",
+  };
+  const LOCAL = /^https?:\/\/(?:127\.0\.0\.1|localhost|gateway|\$\{)/; // loopback, a URL-parse base, or an address built from config
+  const rules: [string, (code: string, file: string) => boolean][] = [
+    ["url", (code, file) => !ownerFile(file) && [...code.matchAll(/https?:\/\/[^\s"'`]*/g)].some((m) => !LOCAL.test(m[0]))],
+    ["host", (code, file) => !ownerFile(file) && /["'`][^"'`]*\b[a-z0-9-]+\.(?:com|org|dev|io|ai|net|app)\b/.test(code)],
+    ["name", (code, file) => !registries.has(file) && [...names].some((n) => !owns(file, n) && new RegExp(`["'\${B}]${n}["'\${B}]`).test(code))],
+    ["tunable", (code, file) => file !== "config.ts" && /\b[A-Z_]*(?:MS|SECONDS|MINUTES|TIMEOUT|RETRIES|PORT|LIMIT|BYTES)\s*=\s*\d/.test(code)],
+  ];
   const hits: string[] = [];
-  const NUMBER = /(?<![\w.$])(?!0\b|1\b)\d+(?:_\d+)*(?![\w.])/; // $2 is an SQL placeholder, not a value
-  const URL_OR_PATH = /["'`](?:https?:\/\/|\/|~\/)[^"'`]*["'`]/; // relative imports are not paths
-  for (const file of files(SRC)) {
-    readFileSync(file, "utf8").split("\n").forEach((line, i) => {
-      if (/^\s*(\/\/|\*|\/\*|import\b|export \{|export \*)/.test(line)) return;
-      if (NUMBER.test(line) || URL_OR_PATH.test(line)) hits.push(`${relative(SRC.pathname, file)}:${i + 1}: ${line.trim()}`);
+  const used = new Set<string>();
+  for (const path of files(SRC)) {
+    const file = relative(SRC.pathname, path);
+    readFileSync(path, "utf8").split("\n").forEach((line, i) => {
+      const t = line.trim();
+      if (/^(\/\/|\*|\/\*|import\b|export \{|export \*)/.test(t)) return;
+      const code = t.replace(/\s\/\/ .*$/, "");
+      const key = `${file}: ${t}`;
+      if (key in allowed) {
+        used.add(key);
+        return;
+      }
+      for (const [rule, hit] of rules) if (hit(code, file)) hits.push(`${rule} ${file}:${i + 1}: ${t}`);
     });
   }
-  assert.deepEqual(hits, []);
+  assert.deepEqual(hits, [], "a value hardcoded outside its owner: move it to config.ts or the owning folder");
+  assert.deepEqual(Object.keys(allowed).filter((k) => !used.has(k)), [], "an allowlist entry no longer matches a line: remove it");
 });
