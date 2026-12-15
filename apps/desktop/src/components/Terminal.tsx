@@ -13,12 +13,14 @@ interface Props {
   program: string;
   args: string[];
   cwd?: string;
+  /** The command shown in the window's title bar. */
+  title?: string;
   onExit: (code: number | null) => void;
 }
 
 const newId = (): number => Math.floor(Math.random() * 0x7fffffff) + 1;
 
-export function Terminal({ program, args, cwd, onExit }: Props) {
+export function Terminal({ program, args, cwd, title = program, onExit }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const exitRef = useRef(onExit);
   exitRef.current = onExit;
@@ -26,7 +28,15 @@ export function Terminal({ program, args, cwd, onExit }: Props) {
   useEffect(() => {
     const el = host.current;
     if (!el) return;
-    const term = new XTerm({ convertEol: true, cursorBlink: true, fontSize: 13, scrollback: 5000, theme: { background: "#0d0d0f", foreground: "#e6e6e6" } });
+    const term = new XTerm({
+      convertEol: true,
+      cursorBlink: true,
+      fontFamily: '"Noto Sans Mono", ui-monospace, monospace',
+      fontSize: 12,
+      lineHeight: 1.55,
+      scrollback: 5000,
+      theme: { background: "#0a0a0a", foreground: "#d4d4d4", cursor: "#8c8ef6", selectionBackground: "#4b4ee9" },
+    });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
@@ -72,5 +82,13 @@ export function Terminal({ program, args, cwd, onExit }: Props) {
     };
   }, []);
 
-  return <div ref={host} className="terminal" />;
+  return (
+    <div className="term-window">
+      <div className="term-bar">
+        <span className="sigil" aria-hidden="true">$</span>
+        <span className="term-title">{title}</span>
+      </div>
+      <div ref={host} className="terminal" />
+    </div>
+  );
 }

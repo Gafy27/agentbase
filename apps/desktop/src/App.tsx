@@ -10,16 +10,20 @@ import { MachinesView } from "./views/Machines.tsx";
 import { AgentsView } from "./views/Agents.tsx";
 import { RepositoriesView } from "./views/Repositories.tsx";
 import { ProvidersView } from "./views/Providers.tsx";
+import { Grain } from "./components/Grain.tsx";
 
+// Each tab's grain sits in a different corner, as the landing page places its grain per card.
 const TABS = [
-  { id: "machines", label: "Machines" },
-  { id: "agents", label: "Agents" },
-  { id: "repositories", label: "Repos" },
-  { id: "providers", label: "Providers" },
+  { id: "machines", label: "Machines", seed: 3, mask: "radial-gradient(ellipse 75% 85% at 100% 0%, #000 0%, transparent 70%)" },
+  { id: "agents", label: "Agents", seed: 2, mask: "radial-gradient(ellipse 75% 85% at 0% 100%, #000 0%, transparent 70%)" },
+  { id: "repositories", label: "Repos", seed: 4, mask: "linear-gradient(to top, #000 0%, #000 12%, transparent 55%)" },
+  { id: "providers", label: "Providers", seed: 5, mask: "radial-gradient(ellipse 60% 70% at 100% 100%, #000 0%, transparent 78%)" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
 type ApiState = "checking" | "connected" | "unreachable";
+
+const API_TEXT: Record<ApiState, string> = { checking: "checking", connected: "connected", unreachable: "unreachable" };
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("machines");
@@ -62,26 +66,38 @@ export default function App() {
     };
   }, []);
 
+  const current = TABS.find((t) => t.id === tab) ?? TABS[0];
+
   return (
     <div className="app">
-      <header className="top">
+      <header className="chrome">
+        <span className="chrome-squares" aria-hidden="true"><i /><i /><i /></span>
         <span className="brand">agentbase</span>
+        <span className={`api api-${apiState}`}><i aria-hidden="true" />{API_TEXT[apiState]}</span>
       </header>
       <nav className="tabs" aria-label="Sections">
-        {TABS.map((t) => (
+        {TABS.map((t, i) => (
           <button key={t.id} type="button" className="tab" aria-current={tab === t.id} onClick={() => setTab(t.id)}>
+            <span className="tab-no">{String(i + 1).padStart(2, "0")}</span>
             {t.label}
           </button>
         ))}
       </nav>
-      <main className="content">
-        {tab === "machines" && (
-          <MachinesView machines={machines} selected={selected} onSelect={setSelected} onChanged={() => void refresh()} />
-        )}
-        {tab === "agents" && <AgentsView />}
-        {tab === "repositories" && <RepositoriesView />}
-        {tab === "providers" && <ProvidersView />}
-      </main>
+      <div className="stage">
+        <Grain tone="sparse" seed={current.seed} mask={current.mask} fade={false} />
+        <span className="plus" style={{ left: 0, top: 0 }} aria-hidden="true" />
+        <span className="plus" style={{ left: "100%", top: 0 }} aria-hidden="true" />
+        <span className="plus" style={{ left: 0, top: "100%" }} aria-hidden="true" />
+        <span className="plus" style={{ left: "100%", top: "100%" }} aria-hidden="true" />
+        <main className="content">
+          {tab === "machines" && (
+            <MachinesView machines={machines} selected={selected} onSelect={setSelected} onChanged={() => void refresh()} />
+          )}
+          {tab === "agents" && <AgentsView />}
+          {tab === "repositories" && <RepositoriesView />}
+          {tab === "providers" && <ProvidersView />}
+        </main>
+      </div>
     </div>
   );
 }

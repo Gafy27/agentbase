@@ -30,7 +30,7 @@ export function AgentsView() {
           const signedIn = subs.data?.some((s) => s.provider === a.provider);
           return (
             <li key={a.name} className="item static">
-              <Logo name={a.name} />
+              <Logo name={a.name} color />
               <span className="name">{a.label}</span>
               {signedIn ? <Status tone="ok" /> : <Button disabled={signing !== null} onClick={() => { setSigning(a); setFinished(false); }}>Sign in</Button>}
             </li>
@@ -39,7 +39,13 @@ export function AgentsView() {
       </ul>
       {signing && (
         <>
-          <Terminal key={signing.name} program={CLI_COMMAND} args={["login", signing.binary]} onExit={() => setFinished(true)} />
+          <Terminal
+            key={signing.name}
+            program={CLI_COMMAND}
+            args={["login", signing.binary]}
+            title={`${CLI_COMMAND} login ${signing.binary}`}
+            onExit={() => setFinished(true)}
+          />
           <div className="actions">
             <Button variant={finished ? "solid" : "outline"} onClick={finish}>{finished ? "Done" : "Cancel"}</Button>
           </div>

@@ -13,9 +13,10 @@ const LOGOS: Record<string, string> = Object.fromEntries(
   ]),
 );
 
-export function Logo({ name, size = 18 }: { name: string; size?: number }) {
+/** A logo in gray by default; `color` keeps its own colors (the agents', in the sign-in list). */
+export function Logo({ name, size = 18, color = false }: { name: string; size?: number; color?: boolean }) {
   const src = LOGOS[name];
-  return src ? <img src={src} alt="" width={size} height={size} className="logo" /> : null;
+  return src ? <img src={src} alt="" width={size} height={size} className={color ? "logo logo-color" : "logo"} /> : null;
 }
 
 export type Tone = "ready" | "running" | "paused" | "ok" | "idle" | "bad";
