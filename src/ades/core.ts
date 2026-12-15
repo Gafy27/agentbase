@@ -26,6 +26,8 @@ export interface AdeOps {
   runAsRoot(id: string, command: string): Promise<string>;
   /** Absent for a provider that cannot publish a port: the flows say so by name and stop (src/sandbox/port.ts). */
   publishPort?(id: string, port: number): Promise<PortAddress>;
+  /** Waits until the published URL answers over HTTP, so a link is never returned before the desktop app can reach it. Absent: no wait. */
+  awaitReachable?(url: string): Promise<void>;
 }
 
 /** One service ADE's own facts. Its folder exports one of these; the numbers it runs with come from config. */
@@ -48,6 +50,8 @@ export interface ServiceAdeDef {
   readonly preload?: { file: string; script: string; option(path: string): string };
   /** The file under the data directory that exists once the server answers (the server writes it at each start). */
   readonly ready: string;
+  /** A path on the published URL that answers once the server can be paired (the desktop app fetches it first). Absent: pairing does not wait. */
+  readonly publicReady?: string;
   /** The command the launcher runs. It may use `$base` (the data directory for this machine) and `$HOME`. */
   launch(svc: ServiceAde): string;
   /** The shell command that creates a pairing and prints its code on a line the `parseCode` reads. */
@@ -397,6 +401,8 @@ export async function pairService(input: FlowInput): Promise<string> {
   const stale = def.dpop?.(desktop, current.version) === true && current.setup !== setupId(def, svc);
   if (stale || !current.running) await runService(ops, id, def, svc, null, supervisor);
   const { url } = await publish(id, svc.port);
+  // A fresh install or a fresh port: the server and the proxy can take a moment, and the desktop app fails if the link comes too early.
+  if (def.publicReady !== undefined) await ops.awaitReachable?.(`${url.replace(/\/+$/, "")}${def.publicReady}`);
   const code = def.parseCode(await ops.run(id, [...identityLines(def), def.pairing(svc)].join("\n")));
   if (code === null) throw new Error(`${def.label} did not print a pairing code`);
   return def.link(url, code);

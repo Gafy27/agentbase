@@ -10,6 +10,7 @@ import { attachKindOf, type SshCredentials } from "./attach.ts";
 import { SandboxGoneError, type SandboxAdapter } from "../ports.ts";
 import { ensureImage, type ImageBuilder, type ImageSize, type Recipe, type Target } from "./provision.ts";
 import { quote } from "./shell.ts";
+import { waitFor } from "./wait.ts";
 import type { PortAddress } from "./port.ts";
 
 /** Providers size memory in MiB or GiB; a record names GiB. */
@@ -176,6 +177,16 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
     },
     run: (id, command) => exec(id, command),
     runAsRoot: rootExec(driver),
+    // The published URL answers once the proxy reaches the server: any HTTP response counts, a transport error does not.
+    awaitReachable: (url) =>
+      waitFor(`${url} to answer`, async () => {
+        try {
+          await fetch(url, { signal: AbortSignal.timeout(limit) });
+          return true;
+        } catch {
+          return undefined;
+        }
+      }, { timeoutMs: cfg.timeouts.providerCallSeconds * 1000, pollMs: cfg.timeouts.sandboxPollMs }).then(() => undefined),
     // A provider in neither attach category leaves these undefined, and the caller must say so rather than fall back.
     attach: attachKindOf(raw),
     ...(driver.openPty && { openPty: driver.openPty }),

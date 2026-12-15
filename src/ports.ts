@@ -47,6 +47,8 @@ export interface SandboxAdapter {
   openPty?: OpenPty;
   /** A port of the sandbox published at an address (src/sandbox/port.ts). Absent for a provider that cannot publish one: the callers refuse by name. */
   publishPort?: (id: string, port: number) => Promise<PortAddress>;
+  /** Waits until a published URL answers over HTTP (src/sandbox/adapter.ts). The ADE flows call it before they return a pairing link. */
+  awaitReachable?: (url: string) => Promise<void>;
   /** ssh credentials for the CLI's own public key, valid for `ttlSeconds`. The `ssh` category (InstaBox). */
   sshCredentials?: (id: string, publicKey: string, ttlSeconds: number) => Promise<SshCredentials>;
 }

@@ -42,6 +42,7 @@ export const t3: ServiceAdeDef = {
   launch: (svc: ServiceAde) => `t3 serve --host 0.0.0.0 --port ${svc.port} --base-dir "$base" "$workdir"`,
   pairing: (svc: ServiceAde) => `t3 pair --base-dir "$base" --label '${svc.pairLabel}'`,
   ready: "userdata/server-runtime.json",
+  publicReady: "/.well-known/t3/environment",
   parseCode(stdout: string): string | null {
     const line = stdout.split("\n").map((l) => l.trim()).find((l) => l.startsWith("Token:"));
     const code = line?.slice("Token:".length).trim() ?? "";
