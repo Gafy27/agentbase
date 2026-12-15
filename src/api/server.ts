@@ -37,7 +37,9 @@ import { memoryBuildLock } from "../sandbox/provision.ts";
 import { DeviceHub, DeviceResult, hashToken, newDeviceToken } from "./device.ts";
 import { SERVICE_ADES, ServiceAdeName, serviceAdeNamed } from "../ades/registry.ts";
 import { installService, pairService } from "../ades/core.ts";
+import { syncAdeGit } from "../ades/git.ts";
 import { keepAdeLogins, syncAdeLogins } from "../ades/logins.ts";
+import { isGitProvider } from "../connectors/git/registry.ts";
 import { adapterOf, runningSandbox } from "../session/interactive.ts";
 
 // --- Request shapes ---
@@ -285,7 +287,11 @@ async function keepRunningAdeLogins(c: Ctx): Promise<void> {
     await Promise.all(machines.map((m) => {
       const id = m.provider_sandbox_id!;
       const adapter = adapterOf(c.db, c.session, c.user, m);
-      return keepAdeLogins(c.db, c.session.secret, c.user, m, (command) => adapter.run(id, command));
+      return keepAdeLogins(
+        c.db, c.session.secret, c.user, m,
+        (command) => adapter.run(id, command),
+        (command) => adapter.runAsRoot(id, command),
+      );
     }));
   } catch (err) {
     console.error(`ADE agent logins not synced after a new login: ${err instanceof Error ? err.message : String(err)}`);
@@ -308,6 +314,8 @@ async function adeLink(c: Ctx, install: boolean): Promise<string> {
   // A failure here does not stop the pairing: the ADE still runs, and the next session, turn or pairing syncs again.
   await syncAdeLogins(c.db, c.session.secret, c.user, (command) => adapter.run(id, command))
     .catch((err) => console.error(`machine ${machine.name}: ADE agent logins not synced: ${err instanceof Error ? err.message : String(err)}`));
+  await syncAdeGit(c.db, c.session.secret, c.user, (command) => adapter.run(id, command), (command) => adapter.runAsRoot(id, command))
+    .catch((err) => console.error(`machine ${machine.name}: ADE git credentials not synced: ${err instanceof Error ? err.message : String(err)}`));
   const link = install ? await installService(input) : await pairService(input);
   markPaired(c.db, c.user, machine.name, def.name);
   return link;
@@ -323,17 +331,22 @@ function deviceMachine(c: Ctx, name: string): Reply {
 /** A secret connection: seal the key (or a connector-specific plaintext from directStore), never return it. */
 function addSecret(c: Ctx, def: Definition, fields: Record<string, unknown>): Reply {
   const hooks = def.hooks(envOf(def, c.env));
+  let reply: Reply;
   if (hooks.directStore) {
     const key = z.string().min(1).parse(fields.key);
     const made = hooks.directStore({ ...fields, key });
     const id = saveToolConnection(c.db, c.user, {
       connector: def.name, account: made.account, sealed: seal(c.session.secret, made.plain), details: made.details,
     });
-    return [201, { id, connector: def.name, account: made.account, host: made.account || undefined }];
+    reply = [201, { id, connector: def.name, account: made.account, host: made.account || undefined }];
+  } else {
+    const { key } = ConnectionKey.parse(fields);
+    const id = saveToolConnection(c.db, c.user, { connector: def.name, account: "", sealed: seal(c.session.secret, key) });
+    reply = [201, { id, connector: def.name }];
   }
-  const { key } = ConnectionKey.parse(fields);
-  const id = saveToolConnection(c.db, c.user, { connector: def.name, account: "", sealed: seal(c.session.secret, key) });
-  return [201, { id, connector: def.name }];
+  // A forge token reaches paired T3 agents now, not at the next session (src/ades/git.ts).
+  if (isGitProvider(def.name)) void keepRunningAdeLogins(c);
+  return reply;
 }
 
 /** P15.1 D1, D4, D8: an upstream connection is checked by the guard at add time, sealed as one blob, and returned with its host. */

@@ -181,7 +181,11 @@ export async function startAgentSession(db: Db, deps: SessionDeps, user: string,
   const sandbox = adapterOf(db, deps, user, machine);
   const sandboxId = await runningSandbox(db, deps, sandbox, user, machine);
   // A login an ADE's agent refreshed on the machine is stored before this session's copy is made (src/ades/logins.ts).
-  await keepAdeLogins(db, deps.secret, user, machine, (command) => sandbox.run(sandboxId, command));
+  await keepAdeLogins(
+    db, deps.secret, user, machine,
+    (command) => sandbox.run(sandboxId, command),
+    (command) => sandbox.runAsRoot(sandboxId, command),
+  );
   const live = loginFor(db, deps.secret, user, agent) ?? login;
 
   let session: string;
@@ -262,6 +266,10 @@ async function readBackLogin(db: Db, deps: SessionDeps, user: string, name: stri
   const id = machine.provider_sandbox_id;
   const kept = await keepRefreshedLogin(db, deps.secret, login, user, agent, sessionDir(agent.dir, session), (command) => sandbox.run(id, command)).catch(() => false);
   // A login the session refreshed reaches the ADE's agents on the machine too (src/ades/logins.ts).
-  await keepAdeLogins(db, deps.secret, user, machine, (command) => sandbox.run(id, command));
+  await keepAdeLogins(
+    db, deps.secret, user, machine,
+    (command) => sandbox.run(id, command),
+    (command) => sandbox.runAsRoot(id, command),
+  );
   return kept;
 }

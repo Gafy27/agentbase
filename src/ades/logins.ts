@@ -23,6 +23,7 @@ import { quote } from "../sandbox/shell.ts";
 import { messageOf } from "../acp/core/protocol.ts";
 import { pairedAdesOf, type MachineRow } from "../storage/entities.ts";
 import { updateSubscriptionSealed, type Db } from "../storage/store.ts";
+import { syncAdeGit } from "./git.ts";
 
 /** Where agentbase keeps, per agent, the hash of the login file it last placed: how it tells its own copy from an agent's refresh. */
 const MARK_DIR = '"$HOME/.agentbase/ade-logins"';
@@ -157,14 +158,27 @@ export async function syncAdeLogins(db: Db, key: Buffer, user: string, run: (com
 }
 
 /**
- * Syncs the logins on a machine that has a paired service ADE (src/storage/store.ts markPaired); a machine with none is left alone. It never
- * throws: the work it runs beside (a pairing, a session, a turn) goes on, and the next sync tries again. The log names the machine only.
+ * Syncs the logins (and git credentials) on a machine that has a paired service ADE (src/storage/store.ts markPaired); a machine with none
+ * is left alone. It never throws: the work it runs beside (a pairing, a session, a turn) goes on, and the next sync tries again. The log
+ * names the machine only. `runAsRoot` is optional: without it, git helpers still land in the user home for T3.
  */
-export async function keepAdeLogins(db: Db, key: Buffer, user: string, machine: Pick<MachineRow, "name" | "paired_ades">, run: (command: string) => Promise<string>): Promise<void> {
+export async function keepAdeLogins(
+  db: Db,
+  key: Buffer,
+  user: string,
+  machine: Pick<MachineRow, "name" | "paired_ades">,
+  run: (command: string) => Promise<string>,
+  runAsRoot?: (command: string) => Promise<string>,
+): Promise<void> {
   if (pairedAdesOf(machine.paired_ades).length === 0) return;
   try {
     await syncAdeLogins(db, key, user, run);
   } catch (err) {
     console.error(`machine ${machine.name}: ADE agent logins not synced: ${messageOf(err)}`);
+  }
+  try {
+    await syncAdeGit(db, key, user, run, runAsRoot);
+  } catch (err) {
+    console.error(`machine ${machine.name}: ADE git credentials not synced: ${messageOf(err)}`);
   }
 }

@@ -348,7 +348,11 @@ export function createAgent(d: AgentDeps) {
       console.error(`agent turn ${session.id}: login read-back: ${messageOf(err)}`);
     }
     // A login the turn refreshed reaches the ADE's agents on the machine too (src/ades/logins.ts).
-    await keepAdeLogins(db, deps.secret, user, machine, (command) => runner.run(sandbox, command));
+    await keepAdeLogins(
+      db, deps.secret, user, machine,
+      (command) => runner.run(sandbox, command),
+      runner.runAsRoot ? (command) => runner.runAsRoot!(sandbox, command) : undefined,
+    );
   }
 
   /** Everything before the process starts: the sandbox, the workspace, the login, the plan's files, and the prompt file. */
@@ -359,7 +363,11 @@ export function createAgent(d: AgentDeps) {
     if (session.model === null) throw new ConflictError("this session has no model");
     const sandbox = await runner.ensure();
     // A login an ADE's agent refreshed on the machine is stored before this turn's copy is made, so the turn gets the live one (src/ades/logins.ts).
-    await keepAdeLogins(db, deps.secret, user, machine, (command) => runner.run(sandbox, command));
+    await keepAdeLogins(
+      db, deps.secret, user, machine,
+      (command) => runner.run(sandbox, command),
+      runner.runAsRoot ? (command) => runner.runAsRoot!(sandbox, command) : undefined,
+    );
     const login = loginFor(db, deps.secret, user, agent);
     if (!login) throw noLogin(agent);
     const dir = sessionDir(agent.dir, session.id);
