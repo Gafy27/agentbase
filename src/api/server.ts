@@ -54,8 +54,9 @@ const AgentSshBody = z.strictObject({ name: SandboxId, session: z.uuid(), public
 const Sha = z.string().regex(/^[0-9a-f]{40,64}$/, "a commit is 40 or 64 lowercase hex digits");
 const TurnSessionBody = z.looseObject({
   machine: SandboxId, repo: RepoUrl.optional(), model: z.string().min(1).optional(), policy: PermissionMode.default(PermissionMode.enum.ask),
-  bundle: z.base64().optional(), base_sha: Sha.optional(),
+  bundle: z.base64().optional(), base_sha: Sha.optional(), patch: z.base64().optional(),
 }).refine((b) => b.repo === undefined || b.bundle === undefined, "a session starts from a repo URL or a bundle, not both")
+  .refine((b) => b.patch === undefined || b.bundle !== undefined, "a patch of uncommitted changes comes with the bundle of its commit")
   .refine((b) => (b.bundle === undefined) === (b.base_sha === undefined), "a bundle comes with its base_sha, and a base_sha with a bundle");
 const AgentTurnBody = z.strictObject({ text: z.string().min(1) });
 const AgentModelBody = z.strictObject({ model: z.string().min(1) });
@@ -155,9 +156,9 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   // P21.3: an agent session, driven by the ACP adapter. A session is created per client session; each prompt is one turn; the events stream
   // resumes from `after`. A turn that is already running is a 409.
   "POST /agent-sessions": async (c) => {
-    const { machine, repo, model, policy, bundle, base_sha } = await body(c, TurnSessionBody);
+    const { machine, repo, model, policy, bundle, base_sha, patch } = await body(c, TurnSessionBody);
     const source = bundle === undefined || base_sha === undefined ? undefined : { base_sha, bytes: Buffer.from(bundle, "base64") };
-    return [201, c.agent.create(c.user, machine, { repo, model, policy, bundle: source })];
+    return [201, c.agent.create(c.user, machine, { repo, model, policy, bundle: source, patch: patch === undefined ? undefined : Buffer.from(patch, "base64") })];
   },
   // ACP session/set_model: the model the session's next turn runs. An id its agent does not run is refused (422).
   "POST /agent-sessions/:id/model": async (c) => {

@@ -20,17 +20,37 @@ const UPLOAD_CHUNK = 60_000;
 export const bundlePath = (id: string) => `${sessionRoot(id)}/repo.bundle`;
 
 /**
- * The commands that put a bundle into the sandbox from its base64 text, one command per chunk, and then decode it. They run one by one, so
- * a bundle of any size goes through the same single-command interface as the login (src/agents/files.ts).
+ * The commands that put a file into the sandbox at `path` from its base64 text, one command per chunk, and then decode it. They run one by
+ * one, so a file of any size goes through the same single-command interface as the login (src/agents/files.ts).
  */
-export function bundleUpload(id: string, base64: string): string[] {
-  const part = `${bundlePath(id)}.b64`;
+export function fileUpload(path: string, base64: string): string[] {
+  const part = `${path}.b64`;
   const chunks = base64.match(new RegExp(`.{1,${UPLOAD_CHUNK}}`, "g")) ?? [];
   return [
-    `mkdir -p ${sessionRoot(id)} && : > ${part}`,
+    `mkdir -p "$(dirname ${path})" && : > ${part}`,
     ...chunks.map((chunk) => `printf %s ${quote(chunk)} >> ${part}`),
-    `base64 -d ${part} > ${bundlePath(id)} && rm ${part}`,
+    `base64 -d ${part} > ${path} && rm ${part}`,
   ];
+}
+
+export function bundleUpload(id: string, base64: string): string[] {
+  return fileUpload(bundlePath(id), base64);
+}
+
+/** Where a session's patch of uncommitted changes is in the sandbox, once it is uploaded. It is kept, so a later turn uploads nothing. */
+export const patchPath = (id: string) => `${sessionRoot(id)}/work.patch`;
+
+export function patchUpload(id: string, base64: string): string[] {
+  return fileUpload(patchPath(id), base64);
+}
+
+/**
+ * The command that applies a session's patch to its working directory, once: a marker file, kept with the session, records that it did. A
+ * patch that does not apply fails the command, so the turn fails with git's own message rather than running on a tree it was not given.
+ */
+export function patchApplyCommand(id: string): string {
+  const marker = `${sessionRoot(id)}/patch.applied`;
+  return `test -f ${marker} || (git -C ${sessionWorkdir(id)} apply --binary ${patchPath(id)} && touch ${marker})`;
 }
 
 /** The shell command that makes the session's working directory from an uploaded bundle: a branch at the bundle's commit. */

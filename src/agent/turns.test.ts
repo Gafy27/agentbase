@@ -212,6 +212,20 @@ test("session/set_model: the next turn runs the model chosen; a turn already run
   assert.ok(fake.started[1]!.command.includes("claude-haiku-5-5") && !fake.started[1]!.command.includes("claude-opus-5-5"), "the next turn runs the model chosen");
 });
 
+test("a session with uncommitted changes uploads their patch and applies it to the working directory before the turn", async (t) => {
+  const { agent, fake, user } = setup(t);
+  const session = agent.create(user, "dev", { bundle: { base_sha: "a".repeat(40), bytes: new Uint8Array([1, 2, 3]) }, patch: new TextEncoder().encode("diff --git a/x b/x\n") }).id;
+  fake.next(INIT + text("done") + RESULT);
+  agent.startTurn(user, session, "go");
+  await collect(agent.events(user, session, 0, () => false));
+
+  assert.ok(fake.placed.some((c) => c.includes("work.patch")), "the patch is uploaded into the session");
+  const placed = fake.placed.find((c) => c.includes("apply --binary"));
+  assert.ok(placed, "the patch is applied to the working directory");
+  assert.ok(placed.indexOf("apply --binary") > placed.indexOf("git clone"), "the patch is applied after the working directory is made from the bundle");
+  assert.ok(fake.placed.every((c) => !c.includes("apply --binary") || c.includes("patch.applied")), "applying is guarded by a marker, so a later turn applies nothing twice");
+});
+
 test("a session from a bundle uploads it once, then clones it at the bundled commit before the turn", async (t) => {
   const { agent, fake, user } = setup(t);
   const sha = "a".repeat(40);

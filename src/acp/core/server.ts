@@ -8,7 +8,7 @@ import type { Decision, PermissionMode } from "../../agent/approvals.ts";
  * What a new server session starts from: its machine, its permission policy, and where its project comes from (src/acp/core/project.ts).
  * With none of the three, the session starts with an empty workspace.
  */
-export type NewSession = { machine: string; policy: PermissionMode; subdir: string } & (
+export type NewSession = { machine: string; policy: PermissionMode; subdir: string; patch?: string } & (
   | { repo: string }
   | { bundle: string; base_sha: string }
   | Record<never, never>

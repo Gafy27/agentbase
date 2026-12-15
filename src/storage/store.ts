@@ -86,6 +86,7 @@ const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
   ["agent_sessions", "policy", `TEXT NOT NULL DEFAULT '${PermissionMode.enum.ask}'`],
   ["agent_sessions", "base_sha", "TEXT"],
   ["agent_sessions", "bundle", "BLOB"],
+  ["agent_sessions", "patch", "BLOB"],
   ["turns", "approval_offset", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
@@ -193,6 +194,17 @@ export function addAgentSession(db: Db, user: string, machineId: string, id: str
 /** Stores the commit and the bundle a session's project comes from, when it is not cloned from origin (src/acp/core/project.ts). */
 export function setSessionBundle(db: Db, user: string, id: string, base_sha: string, bundle: Uint8Array): void {
   db.query("UPDATE agent_sessions SET base_sha = ?, bundle = ? WHERE user_id = ? AND id = ?", [base_sha, bundle, user, id]);
+}
+
+/** Stores the uncommitted changes of a session's project, as a patch on its commit (src/acp/core/project.ts). */
+export function setSessionPatch(db: Db, user: string, id: string, patch: Uint8Array): void {
+  db.query("UPDATE agent_sessions SET patch = ? WHERE user_id = ? AND id = ?", [patch, user, id]);
+}
+
+/** The patch of a session's uncommitted changes, or null when there is none. */
+export function sessionPatch(db: Db, user: string, id: string): Uint8Array | null {
+  const [row] = many(db, z.object({ patch: z.instanceof(Uint8Array).nullable() }), "SELECT patch FROM agent_sessions WHERE user_id = ? AND id = ?", [user, id]);
+  return row?.patch ?? null;
 }
 
 /** The bundle and its commit of a session, or null when the session is cloned from origin. */

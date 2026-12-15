@@ -108,7 +108,13 @@ export function createAdapter(opts: AdapterOptions) {
     const { cwd, mcpServers } = NewSessionParams.parse(params);
     const wanted = normalizeCwd(cwd);
     const project = await resolveProject(fallbackCwd !== undefined && (await repoRootOf(wanted)) === undefined ? fallbackCwd : wanted);
-    const created = await server.createSession({ machine, policy, subdir: project.subdir, ...project.source });
+    const created = await server.createSession({
+      machine,
+      policy,
+      subdir: project.subdir,
+      ...project.source,
+      ...(project.patch === undefined ? {} : { patch: project.patch }),
+    });
     sessions.set(created.id, { root: project.root, lastEventId: 0, cancelled: false });
     for (const notice of project.notices) say(created.id, notice);
     if (mcpServers.length > 0) {

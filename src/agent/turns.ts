@@ -15,7 +15,7 @@ import { keepRefreshedLogin, loginFor, placeLogin, type Login } from "../agents/
 import { agentNamed } from "../agents/registry.ts";
 import { CONFIG_DIR_WORD, sessionDir, sessionHome, sessionRoot, sessionWorkdir } from "../agents/paths.ts";
 import { seedCommand } from "../agents/seed.ts";
-import { bundlePath, bundleUpload, bundleWorkspaceCommand, workspaceCommand } from "../session/workspace.ts";
+import { bundlePath, bundleUpload, bundleWorkspaceCommand, patchApplyCommand, patchPath, patchUpload, workspaceCommand } from "../session/workspace.ts";
 import { adapterOf, endAgentSession, ENV_FILE, runningSandbox, type SessionDeps } from "../session/interactive.ts";
 import { envFile, placeFiles, planLaunch } from "../session/launch.ts";
 import { ProviderTimeoutError } from "../sandbox/adapter.ts";
@@ -23,7 +23,7 @@ import { Cause, CauseError, type Finding } from "./failures.ts";
 import { SandboxGoneError } from "../ports.ts";
 import {
   addTurn, approvalRequested, clearMachineSandbox, ConflictError, eventsAfter, getMachine, hasStartedTurn, machineById, markSessionEnded, NotFoundError,
-  recordMailbox, recordTurn, runningTurnOf, sessionById, sessionBundle, setSessionModel, setTurnStarted, setSessionBundle, turnById, addAgentSession, type Db,
+  recordMailbox, recordTurn, runningTurnOf, sessionBundle, sessionById, sessionPatch, setSessionModel, setSessionPatch, setTurnStarted, setSessionBundle, turnById, addAgentSession, type Db,
 } from "../storage/store.ts";
 import type { AgentSessionRow, MachineRow, TurnRow } from "../storage/entities.ts";
 import { machineView } from "../storage/entities.ts";
@@ -83,7 +83,7 @@ export function createAgent(d: AgentDeps) {
   const pumps = new Map<string, Promise<void>>();
 
   /** Starts a session on a machine. Its conversation begins with its first turn. `all` is refused on a device: a device is not isolated (P21.4). */
-  function create(user: string, machineName: string, options: { repo?: string; bundle?: { base_sha: string; bytes: Uint8Array }; model?: string; policy?: PermissionMode }) {
+  function create(user: string, machineName: string, options: { repo?: string; bundle?: { base_sha: string; bytes: Uint8Array }; patch?: Uint8Array; model?: string; policy?: PermissionMode }) {
     const machine = machineNamed(db, user, machineName);
     const model = options.model ?? claudeCode.models[0]?.id;
     if (model === undefined || !claudeCode.models.some((m) => m.id === model)) throw new ConflictError(`${options.model ?? "no model"} is not a model this service runs`);
@@ -95,6 +95,7 @@ export function createAgent(d: AgentDeps) {
     db.transaction(() => {
       addAgentSession(db, user, machine.id, id, claudeCode.name, options.repo ?? null, model, policy);
       if (options.bundle) setSessionBundle(db, user, id, options.bundle.base_sha, options.bundle.bytes);
+      if (options.patch) setSessionPatch(db, user, id, options.patch);
     });
     const { name, kind, state } = machineView(machine);
     return { id, machine: { name, kind, state }, model, models: claudeCode.models };
@@ -334,8 +335,14 @@ export function createAgent(d: AgentDeps) {
     if (bundle && (await runner.run(sandbox, `test -f ${bundlePath(session.id)} && echo yes || echo no`)).trim() !== "yes") {
       for (const command of bundleUpload(session.id, Buffer.from(bundle.bundle).toString("base64"))) await runner.run(sandbox, command);
     }
+    // The patch of uncommitted changes is uploaded once too, then applied once to the working directory (src/session/workspace.ts).
+    const patch = sessionPatch(db, user, session.id);
+    if (patch && (await runner.run(sandbox, `test -f ${patchPath(session.id)} && echo yes || echo no`)).trim() !== "yes") {
+      for (const command of patchUpload(session.id, Buffer.from(patch).toString("base64"))) await runner.run(sandbox, command);
+    }
     const placement = [
       bundle ? bundleWorkspaceCommand(session.id, bundle.base_sha) : workspaceCommand(session.id, session.repo),
+      ...(patch ? [patchApplyCommand(session.id)] : []),
       placeFile(sessionRoot(session.id), ENV_FILE, envFile(plan)), seedCommand(agent.templates, dir),
       placeLogin(agent, login, dir), placeFiles(plan.files), placeFile(dir, promptName, turn.prompt),
       ...(asks ? [placeApprovals(turn.id)] : []),

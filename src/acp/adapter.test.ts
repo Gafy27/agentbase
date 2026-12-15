@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -256,19 +256,72 @@ test("an origin the sandbox cannot clone is not used: the commit goes as a bundl
   assert.ok("bundle" in source, "a URL that carries a password is never sent to the server, so it is not used");
 });
 
-test("uncommitted changes to tracked files do not refuse the session: the sandbox gets the last commit, and the client is told how many", async (t) => {
+/** What the sandbox gets for a project: the bundle cloned at its commit, with the patch of uncommitted changes applied on top. */
+function sandboxTree(t: TestContext, bundle: string, patch?: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "agentbase-sandbox-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "repo.bundle"), Buffer.from(bundle, "base64"));
+  const work = join(dir, "work");
+  execFileSync("git", ["clone", "-q", join(dir, "repo.bundle"), work]);
+  if (patch !== undefined) {
+    writeFileSync(join(dir, "work.patch"), Buffer.from(patch, "base64"));
+    execFileSync("git", ["-C", work, "apply", "--binary", join(dir, "work.patch")]);
+  }
+  return work;
+}
+
+test("uncommitted changes are in the sandbox: the last commit, with a patch on top that includes new files", async (t) => {
   const dir = makeRepo(t);
   writeFileSync(join(dir, "README"), "changed\n");
+  writeFileSync(join(dir, "notes.txt"), "new file\n");
+  const project = await resolveProject(dir);
+  assert.ok("bundle" in project.source, "the patch goes with the exact commit, so the sandbox gets a bundle, not origin");
+  assert.ok(project.patch !== undefined);
+  const work = sandboxTree(t, project.source.bundle, project.patch);
+  assert.equal(readFileSync(join(work, "README"), "utf8"), "changed\n");
+  assert.equal(readFileSync(join(work, "notes.txt"), "utf8"), "new file\n");
+  assert.deepEqual(project.notices, ["Your uncommitted changes are in the sandbox on top of the last commit."]);
+});
+
+test("ignored files and secret-named files never go to the sandbox, and the client is told which were left out", async (t) => {
+  const dir = makeRepo(t);
+  writeFileSync(join(dir, ".gitignore"), "build/\n");
+  git(dir, "add", ".gitignore");
+  git(dir, "commit", "-q", "-m", "ignore build");
+  mkdirSync(join(dir, "build"));
+  writeFileSync(join(dir, "build", "out.js"), "x\n");
+  writeFileSync(join(dir, ".env"), "LOCAL=1\n");
+  writeFileSync(join(dir, "scratch.txt"), "draft\n");
   const project = await resolveProject(dir);
   assert.ok("bundle" in project.source);
-  assert.equal(clonedHead(t, project.source), git(dir, "rev-parse", "HEAD"));
-  assert.deepEqual(project.notices, ["1 uncommitted file(s) in this folder are not in the sandbox, which has the last commit. Commit them to send them."]);
+  const work = sandboxTree(t, project.source.bundle, project.patch);
+  assert.equal(readFileSync(join(work, "scratch.txt"), "utf8"), "draft\n");
+  assert.throws(() => readFileSync(join(work, ".env")), "a secret-named file is not in the sandbox");
+  assert.throws(() => readFileSync(join(work, "build", "out.js")), "an ignored file is not in the sandbox");
+  assert.ok(project.notices.includes("Left out of the sandbox because their names are secrets: .env."));
 });
-test("untracked files do not block a session: they are never sent", async (t) => {
+
+test("a file whose change holds a credential is left out, the other changes still go, and the client is told the file and the kind", async (t) => {
   const dir = makeRepo(t);
-  pushed(dir);
-  writeFileSync(join(dir, "scratch.txt"), "draft\n");
-  assert.deepEqual((await resolveProject(dir)).source, { repo: ORIGIN });
+  writeFileSync(join(dir, "config.txt"), "token=sk-ant-oat01-abcdefghijklmnopqrstuvwxyz0123\n");
+  writeFileSync(join(dir, "notes.txt"), "plain notes\n");
+  const project = await resolveProject(dir);
+  assert.ok("bundle" in project.source);
+  const work = sandboxTree(t, project.source.bundle, project.patch);
+  assert.equal(readFileSync(join(work, "notes.txt"), "utf8"), "plain notes\n");
+  assert.throws(() => readFileSync(join(work, "config.txt")), "the file with the credential is not in the sandbox");
+  assert.deepEqual(project.notices, [
+    "Left out of the sandbox because their changes contain a secret: config.txt (Anthropic API key, OpenAI API key). Remove the secret, then start the thread again.",
+    "Your uncommitted changes are in the sandbox on top of the last commit.",
+  ]);
+});
+
+test("a repository whose changes are only secret-named files sends no patch, and the client is told what was left out", async (t) => {
+  const dir = makeRepo(t);
+  writeFileSync(join(dir, ".env"), "LOCAL=1\n");
+  const project = await resolveProject(dir);
+  assert.equal(project.patch, undefined);
+  assert.deepEqual(project.notices, ["Left out of the sandbox because their names are secrets: .env."]);
 });
 
 test("a clean, pushed repository resolves to its origin and the cwd inside it", async (t) => {

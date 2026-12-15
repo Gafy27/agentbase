@@ -21,6 +21,10 @@ export const Protocol = {
   unauthorized: 401,
   /** The server refused an input it cannot run, such as a model its agent does not run. */
   unprocessable: 422,
+  /** Files whose names are secrets by convention. They are never sent to the sandbox, even when they have uncommitted changes. */
+  secretFiles: [".env*", "*.pem", "id_*", "*.key", "credentials*"],
+  /** The largest patch of uncommitted changes that is sent. A bigger one is left out, and the client is told why. */
+  maxPatchBytes: 1024 * 1024,
   routes: { sessions: "/agent-sessions" },
   httpsBase: "https://",
 } as const;
