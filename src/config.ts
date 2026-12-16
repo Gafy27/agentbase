@@ -55,6 +55,19 @@ const ComposioSettings = z.object({
   serverName: z.string().regex(/^[a-z][a-z0-9-]{0,30}$/).default("composio"),
   /** `meta`: Composio's search and execute tools, a fixed small schema. `direct_tools`: each tool of the enabled toolkits, with its own schema. */
   sessionPreset: z.enum(["meta", "direct_tools"]).default("meta"),
+  /**
+   * How often the server looks at the running machines with a paired ADE, to sync their tool entry when a sync is due (src/composio/sweep.ts).
+   * A sync is due on a change to the enabled or connected tools, or when the session is within renewMarginSeconds of its end. Keep it well under that margin.
+   */
+  syncSweepSeconds: Positive.default(60),
+  /** The wait after a failed sync of a machine before the next try. Each failure in a row doubles it, up to syncBackoffMaxSeconds. */
+  syncBackoffSeconds: Positive.default(30),
+  syncBackoffMaxSeconds: Positive.default(900),
+  /**
+   * The mode of an agent's MCP config file on a service ADE's sandbox (src/ades/mcp.ts). The file holds the box's credential, so it is never
+   * looser than 0600.
+   */
+  homeFileMode: z.string().regex(/^[0-7]{3}$/).refine((mode) => (Number.parseInt(mode, 8) & ~0o600) === 0, "no looser than 600").default("600"),
   /** How long the desktop's tool catalog is kept before Composio is asked again. */
   catalogTtlSeconds: Positive.default(600),
   /** How many toolkits the catalog asks Composio for in one page: the most the Tools tab can list. */

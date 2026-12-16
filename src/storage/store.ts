@@ -8,7 +8,7 @@ import { z } from "zod";
 import { defaultIdleMinutes, Slug, type SandboxRecord } from "../sandbox/record.ts";
 import {
   AgentSessionRow, ConnectionAccess, ConnectorName, EventRow, Json, MachineRow, pairedAdesOf, ProviderConnection, SandboxKey, SubscriptionSealed, ToolConnection,
-  SubscriptionView, ToolConnectionView, TurnRow, UserRow,
+  SubscriptionView, Timestamp, ToolConnectionView, TurnRow, UserRow,
 } from "./entities.ts";
 import { type NewEvent, EventKind, StoredEvent, TurnState } from "../agent/events.ts";
 import { PermissionMode } from "../agent/approvals.ts";
@@ -481,6 +481,64 @@ export function machineToolSession(db: Db, user: string, machine: string): Machi
   const [row] = many(db, Row, "SELECT composio_session_id, composio_mcp_url, composio_expires_at, composio_toolkits FROM machines WHERE user_id = ? AND id = ?", [user, machine]);
   if (!row || row.composio_session_id === null || row.composio_mcp_url === null || row.composio_expires_at === null || row.composio_toolkits === null) return null;
   return { session_id: row.composio_session_id, mcp_url: row.composio_mcp_url, expires_at: row.composio_expires_at, toolkits: z.array(z.string()).parse(row.composio_toolkits) };
+}
+
+/** What the tool sync of one machine's ADE agents last did (src/composio/sweep.ts). `due` is set by a change to the enabled tools. */
+export interface ToolSync {
+  due: boolean;
+  /** The connected toolkits the last successful sync placed, sorted. Null when none has run. */
+  synced: string[] | null;
+  /** Whether agentbase has an entry placed on the machine's agents. */
+  placed: boolean;
+  syncedAt: string | null;
+  failures: number;
+  /** No sync may run before this time (the backoff after a failure). */
+  nextAt: string | null;
+  /** The last failure, or the reason an agent was left alone. Redacted (src/ades/mcp.ts). */
+  error: string | null;
+  /** What a sync reports that is not a failure: an agent with no MCP support. */
+  note: string | null;
+}
+const NO_TOOL_SYNC: ToolSync = { due: false, synced: null, placed: false, syncedAt: null, failures: 0, nextAt: null, error: null, note: null };
+
+export function toolSyncOf(db: Db, user: string, machine: string): ToolSync {
+  const Row = z.object({
+    due: z.number(), synced: Json.nullable(), placed: z.number(), synced_at: Timestamp.nullable(), failures: z.number(),
+    next_at: Timestamp.nullable(), error: z.string().nullable(), note: z.string().nullable(),
+  });
+  const [row] = many(db, Row, "SELECT due, synced, placed, synced_at, failures, next_at, error, note FROM machine_tool_syncs WHERE user_id = ? AND machine_id = ?", [user, machine]);
+  if (!row) return NO_TOOL_SYNC;
+  return {
+    due: row.due === 1, synced: row.synced === null ? null : z.array(z.string()).parse(row.synced), placed: row.placed === 1, syncedAt: row.synced_at,
+    failures: row.failures, nextAt: row.next_at, error: row.error, note: row.note,
+  };
+}
+
+/** Writes the sync state of one machine: the fields given, the others as they were. */
+export function saveToolSync(db: Db, user: string, machine: string, patch: Partial<ToolSync>): void {
+  const next = { ...toolSyncOf(db, user, machine), ...patch };
+  db.query(
+    `INSERT INTO machine_tool_syncs (user_id, machine_id, due, synced, placed, synced_at, failures, next_at, error, note)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (user_id, machine_id) DO UPDATE SET due = excluded.due, synced = excluded.synced, placed = excluded.placed,
+       synced_at = excluded.synced_at, failures = excluded.failures, next_at = excluded.next_at, error = excluded.error, note = excluded.note`,
+    [user, machine, next.due ? 1 : 0, next.synced === null ? null : JSON.stringify(next.synced), next.placed ? 1 : 0, next.syncedAt, next.failures, next.nextAt, next.error, next.note],
+  );
+}
+
+/** A change to the enabled tools: every machine of the user is due a sync. The sweep does the sync (src/composio/sweep.ts). */
+export function requestToolSync(db: Db, user: string): void {
+  db.query(
+    `INSERT INTO machine_tool_syncs (user_id, machine_id, due)
+     SELECT user_id, id, 1 FROM machines WHERE user_id = ? AND state IS NOT 'destroyed'
+     ON CONFLICT (user_id, machine_id) DO UPDATE SET due = 1`,
+    [user],
+  );
+}
+
+/** The users that have machines, so the sweep covers each of them. */
+export function usersWithMachines(db: Db): string[] {
+  return many(db, z.object({ user_id: z.string() }), "SELECT DISTINCT user_id FROM machines WHERE state IS NOT 'destroyed'").map((r) => r.user_id);
 }
 
 export function setMachineToolSession(db: Db, user: string, machine: string, session: MachineToolSession): void {

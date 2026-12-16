@@ -90,6 +90,18 @@ export interface HeadlessRun {
   normalizer(): (line: string) => NewEvent[];
 }
 
+/** One MCP server as an agent's default home holds it: its URL, and the headers that carry the credential. */
+export interface HomeMcpServer { url: string; headers: Record<string, string> }
+
+/**
+ * The agent's user-scope MCP servers in its default home (`$HOME/<home.dir>` on a service ADE's sandbox): the file they are kept in, where
+ * the servers sit in it, and the shape one server is written in. The merge that keeps the file's other content is shared (src/agents/home-mcp.ts);
+ * an agent gives only these facts. `json`: `path` is the object key path in the file; `toml`: `path` is the table path.
+ */
+export type HomeMcp =
+  | { format: "json"; file: string; path: readonly string[]; entry(server: HomeMcpServer): Record<string, unknown> }
+  | { format: "toml"; file: string; path: readonly string[]; entry(server: HomeMcpServer): Record<string, unknown> };
+
 export interface AgentProvider {
   /** The name the spec, the API and the CLI use: `claude-code`, `codex`, `grok`. */
   readonly name: string;
@@ -116,6 +128,11 @@ export interface AgentProvider {
    * in this file and never on a command line. Absent: the agent takes no MCP servers from agentbase (a launch with tools then says so).
    */
   mcpFile?(servers: HarnessSpec["mcp_servers"]): AgentConfigFile;
+  /**
+   * The agent's user-scope MCP servers in its default home, where a service ADE runs it (src/ades/mcp.ts keeps the box's entry there). Absent:
+   * the agent takes no tools from agentbase in a service ADE, and the sync says so.
+   */
+  homeMcp?: HomeMcp;
   /** The shell command for one launch (src/session/launch.ts). */
   command(spec: HarnessSpec, launch: Launch): string;
 }

@@ -7,7 +7,7 @@ import { PermissionMode } from "../agent/approvals.ts";
 
 const Id = z.uuid();
 /** ISO-8601 text as strftime writes it. Read as text: no coercion. */
-const Timestamp = z.iso.datetime();
+export const Timestamp = z.iso.datetime();
 /** A BLOB. node:sqlite returns Uint8Array. */
 const Sealed = z.instanceof(Uint8Array);
 /** JSON stored as TEXT. Text that is not JSON is a failed row. */

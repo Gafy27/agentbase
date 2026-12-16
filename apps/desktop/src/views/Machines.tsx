@@ -144,6 +144,16 @@ export function stillListed(machine: MachineT, ades: ServiceAde[] | undefined): 
   });
 }
 
+/** The tool entry's status on a machine, as the server last synced it: a failure, or when it synced and what it left alone. */
+export function toolSyncLine(sync: MachineT["tool_sync"]): string {
+  if (!sync) return "Not synced yet";
+  if (sync.error) return `Not synced: ${sync.error}`;
+  if (sync.synced_at === null) return sync.due ? "Waiting for a sync" : "Not synced yet";
+  const parts = [`Synced ${new Date(sync.synced_at).toLocaleString()}`];
+  if (sync.note) parts.push(sync.note);
+  return parts.join(" · ");
+}
+
 function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine: MachineT; ades: ServiceAde[] | undefined; onBack: () => void; onChanged: () => void; onDeleted: (listed: string[]) => void }) {
   const settings = useLoad(() => desktopSettings(), []);
   const [opened, setOpened] = useState<{ ade: (typeof ADES)[number]; run: number } | null>(null);
@@ -216,6 +226,8 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
         <dd>{machine.provider}</dd>
         <dt>Size</dt>
         <dd>{machine.cpu != null && machine.memory_gib != null ? `${machine.cpu} vCPU · ${machine.memory_gib} GB` : "Default"}</dd>
+        <dt>Tools</dt>
+        <dd>{toolSyncLine(machine.tool_sync)}</dd>
       </dl>
       {pairing && (
         <Dialog title={`Pair ${pairing.label}`} onClose={() => setPairing(null)}>

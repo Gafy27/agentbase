@@ -53,6 +53,13 @@ export const codex: AgentProvider = {
   },
   headless: null,
   mcpFile: (servers) => ({ name: CONFIG_FILE, content: mcpToml(servers) }),
+  // Codex keeps its servers as `[mcp_servers.<name>]` tables in config.toml in its home (CODEX_HOME).
+  homeMcp: {
+    format: "toml",
+    file: CONFIG_FILE,
+    path: ["mcp_servers"],
+    entry: ({ url, headers }) => ({ url, http_headers: headers }),
+  },
   command(spec: HarnessSpec, launch: Launch) {
     if (launch.mode === "interactive") {
       // A session has its own config dir, so `resume --last` continues that session's conversation and no other.

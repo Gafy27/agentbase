@@ -55,6 +55,8 @@ export interface BoxToolsInput {
 /** The result of deciding a box's tools: the MCP entry for the connected ones (null when none is connected), and the enabled tools not connected yet. */
 export interface BoxTools {
   entry: McpServerEntry | null;
+  /** The toolkits the person enabled and has connected: the ones the entry gives. Sorted. */
+  toolkits: string[];
   /** The toolkits the person enabled and has not connected. The box starts without them. */
   unconnected: string[];
 }
@@ -77,7 +79,7 @@ export async function boxToolsReport(i: BoxToolsInput): Promise<BoxTools> {
   const { db, settings, user, machine } = i;
   const composioUser = ensureToolIdentity(db, user);
   const enabled = toolkitsOf(enabledToolIds(db, user));
-  if (enabled.length === 0) return { entry: null, unconnected: [] };
+  if (enabled.length === 0) return { entry: null, toolkits: [], unconnected: [] };
   if (!i.agentTakesTools) {
     throw new ConflictError(`${i.agentLabel} takes no tools from agentbase yet: disable the tools or choose another agent`);
   }
@@ -87,7 +89,7 @@ export async function boxToolsReport(i: BoxToolsInput): Promise<BoxTools> {
   const connected = new Set(await router.connectedToolkits(composioUser));
   const toolkits = enabled.filter((toolkit) => connected.has(toolkit));
   const unconnected = enabled.filter((toolkit) => !connected.has(toolkit));
-  if (toolkits.length === 0) return { entry: null, unconnected };
+  if (toolkits.length === 0) return { entry: null, toolkits, unconnected };
 
   const now = i.now ?? new Date();
   const stored = machineToolSession(db, user, machine.id);
@@ -112,5 +114,5 @@ export async function boxToolsReport(i: BoxToolsInput): Promise<BoxTools> {
     });
   }
   const endpoint = endpointOf(session, settings);
-  return { entry: { name: settings.serverName, url: endpoint.url, headers: endpoint.headers }, unconnected };
+  return { entry: { name: settings.serverName, url: endpoint.url, headers: endpoint.headers }, toolkits, unconnected };
 }

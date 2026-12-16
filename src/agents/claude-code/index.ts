@@ -43,6 +43,8 @@ const LOGIN_DENY = LoginTool.options.map((tool) => `${tool}(**/${CREDENTIALS_FIL
 
 /** The file Claude Code reads its MCP servers from, in its config dir (`--mcp-config`). */
 export const MCP_FILE = "mcp.json";
+/** Claude Code's own user-scope config, in its config dir when CLAUDE_CONFIG_DIR is set. It also holds the person's settings and state. */
+export const USER_CONFIG_FILE = ".claude.json";
 
 /** Spec tool names are lowercase (`bash`); Claude Code's are capitalized (`Bash`), except MCP tools. */
 const toolName = (tool: string) => (tool.startsWith("mcp__") ? tool : tool[0]!.toUpperCase() + tool.slice(1));
@@ -65,6 +67,13 @@ export const claudeCode: AgentProvider = {
     name: MCP_FILE,
     content: `${JSON.stringify({ mcpServers: Object.fromEntries(servers.map(({ name, url, headers }) => [name, { type: "http", url, headers }])) }, null, 2)}\n`,
   }),
+  // With CLAUDE_CONFIG_DIR set, Claude keeps its user-scope servers in `.claude.json` in that directory, under `mcpServers`.
+  homeMcp: {
+    format: "json",
+    file: USER_CONFIG_FILE,
+    path: ["mcpServers"],
+    entry: ({ url, headers }) => ({ type: "http", url, headers }),
+  },
   login: {
     provider: "anthropic",
     file: CREDENTIALS_FILE,

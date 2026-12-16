@@ -126,3 +126,19 @@ CREATE TABLE IF NOT EXISTS enabled_tools (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   PRIMARY KEY (user_id, tool)
 );
+
+-- The tool sync of one machine's ADE agents (src/composio/sweep.ts): what the last sync did and when the next may run. It lives here, not in
+-- memory, so a restart resumes the sweep where it was.
+CREATE TABLE IF NOT EXISTS machine_tool_syncs (
+  user_id    TEXT NOT NULL REFERENCES users,
+  machine_id TEXT NOT NULL REFERENCES machines,
+  due        INTEGER NOT NULL DEFAULT 0,
+  synced     TEXT,
+  placed     INTEGER NOT NULL DEFAULT 0,
+  synced_at  TEXT,
+  failures   INTEGER NOT NULL DEFAULT 0,
+  next_at    TEXT,
+  error      TEXT,
+  note       TEXT,
+  PRIMARY KEY (user_id, machine_id)
+);

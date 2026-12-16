@@ -25,12 +25,13 @@ import { ConnectorName } from "../storage/entities.ts";
 import {
   ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, enabledToolIds, ensureToolIdentity, getMachine, init,
   listAgentSessions, listConnections, listMachines, listSubscriptions, listToolConnections, markPaired, NotFoundError, putConnection, removeConnection,
-  removeToolConnection, saveToolConnection, sessionById, setToolEnabled, turnById, type Db,
+  removeToolConnection, requestToolSync, saveToolConnection, sessionById, setToolEnabled, toolSyncOf, turnById, type Db,
 } from "../storage/store.ts";
 import { machineView, pairedAdesOf } from "../storage/entities.ts";
 import { endAgentSession, pauseMachine, resumeMachine, startAgentSession, syncMachineStates, type SessionDeps } from "../session/interactive.ts";
 import { holdMachine } from "../session/hold.ts";
 import { idleCheck } from "../session/idle.ts";
+import { toolSweep } from "../composio/sweep.ts";
 import { createAgent, ModelRefusedError, type Agent } from "../agent/turns.ts";
 import { ApprovalBody, PermissionMode } from "../agent/approvals.ts";
 import { Cause, CauseError } from "../agent/failures.ts";
@@ -106,7 +107,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   // Each machine shows its `state` (running or paused) and its `kind` (sandbox or device). The state is brought in line with the provider first.
   "GET /machines": async (c) => {
     await syncMachineStates(c.db, c.session, c.user);
-    return [200, listMachines(c.db, c.user).map(machineView)];
+    return [200, listMachines(c.db, c.user).map((m) => ({ ...machineView(m), tool_sync: toolSyncView(c.db, c.user, m.id) }))];
   },
   "GET /machines/:id": async (c) => {
     await syncMachineStates(c.db, c.session, c.user);
@@ -282,6 +283,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   "DELETE /tools/:id": async (c) => {
     const tool = toolSlug(c.id);
     setToolEnabled(c.db, c.user, tool, false);
+    requestToolSync(c.db, c.user);
     return [200, { tool, enabled: false }];
   },
   "POST /tools/:id/connect": async (c) => {
@@ -355,6 +357,12 @@ function toolSlug(id: string): string {
   return slug;
 }
 
+/** A machine's tool sync as the Machines view shows it: when it last synced, what it could not do, and what it did not try (src/composio/sweep.ts). */
+function toolSyncView(db: Db, user: string, machine: string) {
+  const sync = toolSyncOf(db, user, machine);
+  return { synced_at: sync.syncedAt, error: sync.error, note: sync.note, next_at: sync.nextAt, failures: sync.failures, due: sync.due };
+}
+
 /** The Composio router, or a conflict that says the control plane has no key. */
 function requireRouter(c: Ctx): ToolRouter {
   const router = c.session.tools.router;
@@ -367,6 +375,7 @@ async function enableTool(c: Ctx, tool: string): Promise<{ tool: string; enabled
   if (!(await requireRouter(c).toolkitExists(tool))) throw new NotFoundError(`Composio has no toolkit named ${tool}`);
   ensureToolIdentity(c.db, c.user);
   setToolEnabled(c.db, c.user, tool, true);
+  requestToolSync(c.db, c.user);
   return { tool, enabled: true };
 }
 
@@ -506,8 +515,23 @@ export function createServer(db: Db, { config, secret, probe = checkKey, router 
   });
   if (idle) {
     const check = idleCheck(db, session, user, config);
-    server.on("listening", () => check.start());
-    server.on("close", () => check.stop());
+    // The tool sweep brings the agents' tool entries in step on the running machines (src/composio/sweep.ts). Its state is in the database.
+    const sweep = toolSweep({
+      db, router, composio: config.composio,
+      runner: (owner, machine) => {
+        const adapter = adapterOf(db, session, owner, machine);
+        const id = machine.provider_sandbox_id!;
+        return (command) => adapter.run(id, command);
+      },
+    });
+    server.on("listening", () => {
+      check.start();
+      sweep.start();
+    });
+    server.on("close", () => {
+      check.stop();
+      sweep.stop();
+    });
   }
   return server;
 }

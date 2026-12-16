@@ -1,11 +1,13 @@
-// A sandbox adapter for tests (interactive.test.ts, terminal.test.ts). It records each call in order. `variant` picks the attach
+// A sandbox adapter for tests (interactive.test.ts, terminal.test.ts, the ADE sync tests). It records each call in order. `variant` picks the attach
 // category the adapter is in: `pty` (openPty), `ssh` (sshCredentials), or `none` (neither, so the attach path refuses it).
+// With `home`, `run` executes each command with sh in that directory as HOME, so a script that reads and writes files runs for real.
 
+import { execFileSync } from "node:child_process";
 import type { SandboxRecord } from "../sandbox/record.ts";
 import type { PtyHandle, PtySize } from "../sandbox/pty.ts";
 import { SandboxGoneError, type SandboxAdapter } from "../ports.ts";
 
-export function fakeSandbox(variant: "pty" | "ssh" | "none" = "pty") {
+export function fakeSandbox(variant: "pty" | "ssh" | "none" = "pty", options: { home?: string } = {}) {
   const calls: string[] = [];
   const commands: string[] = [];
   const gone = new Set<string>();
@@ -26,7 +28,8 @@ export function fakeSandbox(variant: "pty" | "ssh" | "none" = "pty") {
       calls.push(`run:${id}`);
       if (gone.has(id)) throw new SandboxGoneError(`sandbox ${id} is gone`);
       commands.push(command);
-      return "";
+      if (options.home === undefined) return "";
+      return execFileSync("sh", ["-c", command], { env: { PATH: process.env.PATH, HOME: options.home }, encoding: "utf8" });
     },
   };
   const pty = {

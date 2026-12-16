@@ -13,6 +13,10 @@ export const Machine = z.object({
   kind: z.enum(["sandbox", "device"]),
   /** The service ADEs this machine's sandbox is paired with (their names, as GET /ades gives them). */
   paired_ades: z.array(z.string()),
+  /** The tool entry's last sync on this machine (src/composio/sweep.ts): when it synced, and what it could not do. Absent for an older server. */
+  tool_sync: z.object({
+    synced_at: z.string().nullable(), error: z.string().nullable(), note: z.string().nullable(), next_at: z.string().nullable(), failures: z.number(), due: z.boolean(),
+  }).nullish(),
 });
 export type Machine = z.infer<typeof Machine>;
 

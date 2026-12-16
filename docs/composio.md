@@ -21,7 +21,7 @@ compiler, its streaming relay and its SSRF guard. Tools now come from [Composio]
   Composio API origin. The box is never started with an unauthenticated entry.
 - **Connect before start.** An enabled tool the person has not connected is left out of the box. The session starts with the connected
   tools, and its notices (a turn's status line) name the ones it left out, to connect in the Tools tab.
-- **The entry reaches the agent as a file, not a command.** Claude Code reads `mcp.json` in its config dir (`--mcp-config`). Codex reads
+- **The entry reaches the agent as a file, not a command.** For a launch agentbase starts, Claude Code reads `mcp.json` in its config dir (`--mcp-config`). Codex reads
   `config.toml` in its home (`CODEX_HOME`), as an `mcp_servers` table. The credential is in that file only; the command line names the
   path.
 - **Identity.** A person's Composio user id is an opaque id in `composio_identities`. No other table references it; every other table
@@ -31,6 +31,27 @@ compiler, its streaming relay and its SSRF guard. Tools now come from [Composio]
   `GET /tools`, `POST /tools/:id/enable`, `DELETE /tools/:id`, `POST /tools/:id/connect`. The Tools tab also reads
   `GET /tools/catalog` (Composio's toolkits, with logos and search) and `GET /tools/connected` (the ones already connected). Enabling
   asks Composio whether it has the slug, so a typo is refused at once.
+
+## Service ADEs (T3 Code)
+
+A paired service ADE runs its agents itself, outside agentbase's launches, so it reads each agent's own default home. The tool entry
+reaches those agents there, too (`src/ades/mcp.ts`, `src/composio/sweep.ts`):
+
+- **Where.** Each agent that takes MCP servers names its default-home file in its definition (`homeMcp` on `AgentProvider`). Claude Code keeps
+  its user-scope servers in `.claude.json` under `mcpServers` (with `CLAUDE_CONFIG_DIR` set, in that directory). Codex keeps them as
+  `[mcp_servers.<name>]` tables in `config.toml`. Grok has no MCP support and is reported as taking no tools.
+- **Only the managed entry.** The entry named `composio.serverName` is the one agentbase writes. The file's other servers, keys and
+  comments are kept byte for byte, and the write is refused when the file does not parse or the edit would change anything else.
+- **Recorded, not overwritten.** agentbase records a hash of the entry it placed. An entry changed outside agentbase is left as it is and
+  reported on the machine. A removal touches only an entry agentbase placed.
+- **When it runs.** The sweep runs on the server every `composio.syncSweepSeconds`. A sync is due when enabled tools change (the `/tools`
+  routes), when the connected tools differ from the ones last synced, or when the session is within `renewMarginSeconds` of its end. A
+  machine that is not running is not looked at, and nothing else touches the sandbox, so an idle machine stays idle.
+- **Failures.** A failed sync is recorded on the machine (`tool_sync` in `GET /machines`, shown in the desktop's Machines view) with the
+  message redacted, and retried after `composio.syncBackoffSeconds`, doubled per failure up to `composio.syncBackoffMaxSeconds`.
+
+Claude Code also writes `.claude.json` itself, and keeps `backups/` copies of it in the same directory, so the header credential can be in
+those backups. They sit in the sandbox's agent home, as the login does.
 
 ## What stayed on this side
 

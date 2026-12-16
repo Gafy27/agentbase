@@ -11,7 +11,11 @@
     "serverName": "composio",
     "sessionPreset": "meta",
     "catalogTtlSeconds": 600,
-    "catalogLimit": 1000
+    "catalogLimit": 1000,
+    "syncSweepSeconds": 60,
+    "syncBackoffSeconds": 30,
+    "syncBackoffMaxSeconds": 900,
+    "homeFileMode": "600"
   },
   "sandbox": {
     "pollChunkBytes": 262144,

@@ -106,6 +106,8 @@ These were already, or are now, in the config schema (`src/config.ts`) with docu
 |---|---|---|
 | `src/config.ts:66-71` | Data dir, `127.0.0.1`, port 3000 | `dataDir`, `host`, `port` |
 | `src/config.ts` (`composio`, `connectors`) | Composio API and tool map, Bitbucket API | `composio.*`, `connectors.*` |
+| `src/config.ts` (`composio`) | Tool sync: sweep interval, backoff, MCP config file mode | `composio.syncSweepSeconds`, `composio.syncBackoffSeconds`, `composio.syncBackoffMaxSeconds`, `composio.homeFileMode` |
+| `src/agents/claude-code/index.ts`, `src/agents/codex/index.ts` | Each agent's default-home MCP file, the key or table it keeps servers under, and the entry shape | `homeMcp` on each agent (AgentProvider) |
 | `src/config.ts:88-127` | Provider endpoints, templates, regions, Vercel session length | `instabox`, `freestyle`, `agent37`, `boxd`, `boat`, `vercel` |
 | `src/config.ts:132` | T3 install paths, port, release URL | `ades.t3` |
 | `src/config.ts:139-176` | Every timeout and backoff | `timeouts` |

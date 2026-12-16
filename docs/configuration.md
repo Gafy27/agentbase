@@ -63,6 +63,10 @@ git credential helper.
 | `composio.renewMarginSeconds` | `300` | A session this close to its estimated end is replaced before a launch. |
 | `composio.serverName` | `"composio"` | The name of the box's one MCP server entry. |
 | `composio.sessionPreset` | `"meta"` | `meta`, or `direct_tools` to expose each tool with its own schema. |
+| `composio.syncSweepSeconds` | `60` | How often the server checks the running machines with a paired ADE for a tool sync that is due. Keep it under `renewMarginSeconds`. |
+| `composio.syncBackoffSeconds` | `30` | The wait after a failed tool sync of a machine. It doubles per failure in a row. |
+| `composio.syncBackoffMaxSeconds` | `900` | The longest that wait grows to. |
+| `composio.homeFileMode` | `"600"` | The mode of an ADE agent's MCP config file on the sandbox. It holds the box's credential, so it is never looser than `600`. |
 
 ## Sandbox providers
 
