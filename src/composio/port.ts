@@ -28,7 +28,7 @@ export interface CatalogToolkit {
 export interface ToolRouter {
   /** Whether Composio has a toolkit by this slug. An unknown slug is false; any other failure throws. */
   toolkitExists(slug: string): Promise<boolean>;
-  /** Composio's toolkit catalog, sorted by name. Composio pages it; this is the first page it returns. */
+  /** Composio's toolkit catalog, most used first, as Composio orders it. Composio pages it; this is the first page it returns. */
   catalog(): Promise<CatalogToolkit[]>;
   /** The slugs of the toolkits this Composio user has an active connection to. */
   connectedToolkits(userId: string): Promise<string[]>;

@@ -38,10 +38,9 @@ export function sdkRouter({ apiKey, baseUrl, catalogTtlSeconds, catalogLimit }: 
   return {
     async catalog() {
       if (cached && Date.now() - cached.at < catalogTtlSeconds * 1000) return cached.items;
-      const toolkits = await client.toolkits.get({ sortBy: "alphabetically", limit: catalogLimit });
-      const items = toolkits
-        .map((t): CatalogToolkit => ({ slug: t.slug, name: t.name, logo: t.meta.logo ?? null, description: t.meta.description ?? null }))
-        .sort((a, b) => a.name.localeCompare(b.name));
+      // Most used first, as Composio ranks its toolkits by usage. The order is kept as Composio returns it.
+      const toolkits = await client.toolkits.get({ sortBy: "usage", limit: catalogLimit });
+      const items = toolkits.map((t): CatalogToolkit => ({ slug: t.slug, name: t.name, logo: t.meta.logo ?? null, description: t.meta.description ?? null }));
       cached = { at: Date.now(), items };
       return items;
     },

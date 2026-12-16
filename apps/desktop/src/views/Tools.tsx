@@ -1,4 +1,5 @@
-// Tools: Composio's toolkits, each with its logo. Search narrows the catalog by name or slug. Connect enables the toolkit and opens the
+// Tools: Composio's toolkits, each with its logo, in Composio's own popularity order. The connected ones are listed first, under their own
+// heading. Search narrows both lists by name or slug. Connect enables the toolkit and opens the
 // Composio link that approves it; a toolkit with an active connection shows as connected. The catalog and the connections come from the
 // server, which asks Composio. The list is read again when the app comes back to the front, since the approval happens in the browser.
 
@@ -57,7 +58,27 @@ export function ToolsView() {
     }
   }
 
+  const connectedRows = matches.filter((t) => linked.has(t.slug));
+  const otherRows = matches.filter((t) => !linked.has(t.slug));
   const loading = catalog.loading && catalog.data === undefined;
+
+  // A row: the logo and name, then Connected when the person has the connection, else Connect.
+  const row = (t: CatalogToolkit, isConnected: boolean) => (
+    <li key={t.slug} className="item static">
+      <ToolLogo tool={t} />
+      <span className="name">
+        {t.name}
+        {t.name !== t.slug && <span className="muted"> · {t.slug}</span>}
+      </span>
+      {isConnected ? (
+        <Status tone="connected" />
+      ) : (
+        <Button disabled={pending === t.slug} onClick={() => connect(t)}>
+          {pending === t.slug ? "Opening…" : "Connect"}
+        </Button>
+      )}
+    </li>
+  );
 
   return (
     <>
@@ -82,24 +103,14 @@ export function ToolsView() {
           {linked.size > 0 && ` · ${linked.size} connected`}
         </p>
       )}
-      <ul className="list">
-        {matches.slice(0, SHOWN).map((t) => (
-          <li key={t.slug} className="item static">
-            <ToolLogo tool={t} />
-            <span className="name">
-              {t.name}
-              {t.name !== t.slug && <span className="muted"> · {t.slug}</span>}
-            </span>
-            {linked.has(t.slug) ? (
-              <Status tone="connected" />
-            ) : (
-              <Button disabled={pending === t.slug} onClick={() => connect(t)}>
-                {pending === t.slug ? "Opening…" : "Connect"}
-              </Button>
-            )}
-          </li>
-        ))}
-      </ul>
+      {connectedRows.length > 0 && (
+        <>
+          <h3 className="subhead">Connected · {connectedRows.length}</h3>
+          <ul className="list">{connectedRows.map((t) => row(t, true))}</ul>
+        </>
+      )}
+      {(connectedRows.length > 0 || otherRows.length > 0) && <h3 className="subhead">All tools</h3>}
+      <ul className="list">{otherRows.slice(0, SHOWN).map((t) => row(t, false))}</ul>
       {link && (
         <Notice>
           Open <a href={link.url} target="_blank" rel="noreferrer">the Composio link for {link.tool}</a> and approve it. This list shows it as connected once Composio has the connection.

@@ -72,7 +72,7 @@ input the server cannot run (a refused provider key, a model the agent does not 
 | `POST /tools/:id/enable` | | Enables a tool. The slug is checked with Composio: one it does not have is a 404. |
 | `DELETE /tools/:id` | | Disables it. |
 | `POST /tools/:id/connect` | | Returns `{ url }`, the Composio link that connects the tool. Needs `COMPOSIO_API_KEY` on the control plane. |
-| `GET /tools/catalog` | | Composio's toolkit catalog: each toolkit's `slug`, `name`, `logo` and `description`, sorted by name. Kept for `composio.catalogTtlSeconds`; one page of `composio.catalogLimit` toolkits. Needs `COMPOSIO_API_KEY`. |
+| `GET /tools/catalog` | | Composio's toolkit catalog: each toolkit's `slug`, `name`, `logo` and `description`, most used first (Composio's usage order). Kept for `composio.catalogTtlSeconds`; one page of `composio.catalogLimit` toolkits. Needs `COMPOSIO_API_KEY`. |
 | `GET /tools/connected` | | The toolkits this person has an active connection to, as `{ tool }`. Needs `COMPOSIO_API_KEY`. |
 
 ### Interactive sessions
