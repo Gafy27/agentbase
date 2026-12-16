@@ -1,0 +1,54 @@
+# Checks that the agentbase package builds on install and can be imported, the way a project that depends on it installs it.
+# Runs on Linux, macOS and Windows. Publishes nothing.
+
+name: Package
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/**"
+      - "scripts/**"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig*.json"
+      - ".github/workflows/package.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # npm ci runs prepare, which builds dist/.
+      - run: npm ci
+      - run: npm run typecheck
+
+      - name: Pack and install into an empty project
+        shell: bash
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          echo '{ "name": "consumer", "private": true, "type": "module" }' > package.json
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/agentbase-*.tgz
+          node --input-type=module -e "
+            const m = await import('agentbase');
+            const s = await import('agentbase/server');
+            if (typeof m.createServer !== 'function' || s.createServer !== m.createServer) throw new Error('agentbase entry points missing');
+            console.log('agentbase imports:', Object.keys(m).join(', '));
+          "
+          test -f node_modules/agentbase/dist/index.d.ts
+          npx agentbase --help
