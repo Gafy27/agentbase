@@ -12,6 +12,9 @@ const Positive = z.number().int().positive();
 /** Bytes of the random local token and of the sealing key that `init` writes. */
 export const RANDOM_BYTES = 32;
 
+/** The highest TCP port. */
+export const MAX_PORT = 65535;
+
 /**
  * Fixed values of the ACP adapter: JSON-RPC error codes, the HTTP status it checks, the server route it calls, and the scheme a
  * git origin is written in. They are protocol constants, not settings, and are written once, here.
@@ -95,6 +98,39 @@ export const ServiceAde = z.object({
 export type ServiceAdeSettings = z.infer<typeof ServiceAde>;
 /** One service ADE's settings with the unit and the probe directory chosen (src/ades/core.ts serviceSettings). */
 export type ServiceAde = ServiceAdeSettings & { unit: string; probeDir: string };
+
+/**
+ * T3's relay (src/ades/t3/relay): a server on 127.0.0.1 that T3 Code pairs with instead of the sandbox's published port. It holds the
+ * connection to the sandbox only while the user is active, so the sandbox can pause.
+ */
+const RelaySettings = z
+  .object({
+    /** true: the relay serves the desktop versions in `testedVersions`. "any": every version. false: no relay. */
+    enabled: z.union([z.boolean(), z.literal("any")]).default(true),
+    /** The first port a sandbox's relay may take. Each sandbox keeps its own, and no port is given to another sandbox, even after the sandbox is deleted. */
+    portBase: Positive.max(MAX_PORT).default(37800),
+    /** The desktop app versions the relay is used with, unless `enabled` is "any". */
+    testedVersions: z.array(z.string().regex(/^\d+\.\d+\.\d+$/)).min(1).default(["0.1.13"]),
+    /** The relay holds the sandbox this long after the last user action or agent event, then releases it. */
+    idleMs: Positive.default(90000),
+    /** How often a held upstream socket is pinged, and how often the relay checks whether to release. */
+    pingMs: Positive.default(10000),
+    /** Silence from a held upstream socket for this long means it is dead. Must be longer than pingMs. */
+    silenceMs: Positive.default(30000),
+    /** A DPoP token is renewed once it has this much time left. */
+    renewBeforeMs: Positive.default(600000),
+    /** How long the pairing credential the relay asks T3 for lasts, and how long the code it gives T3 Code lasts, in minutes. */
+    pairingTtlMinutes: Positive.default(5),
+    /** After a wake, a resynced socket is closed once its in-flight calls finish, or after this long. */
+    drainMs: Positive.default(10000),
+    /** How long a token the relay gives T3 Code lasts, in seconds. */
+    clientTokenSeconds: Positive.default(31536000),
+    /** How long a WebSocket ticket lasts, in seconds. */
+    ticketSeconds: Positive.default(300),
+  })
+  .refine((relay) => relay.silenceMs > relay.pingMs, "silenceMs must be longer than pingMs")
+  .prefault({});
+export type RelaySettings = z.output<typeof RelaySettings>;
 
 /** A provider's allowed sizes, as config.json overrides them: pairs of vCPU and GiB, or a range for each. */
 const SizesOverride = z.union([
@@ -198,7 +234,7 @@ export const Config = z
      * Service ADEs (src/ades/core.ts): an app installed under `prefix` at a pinned version, linked onto PATH, run as a systemd unit on
      * `port`, and paired from the desktop app. One block per ADE; the ADE's own code and files are in its folder (src/ades/<name>/).
      */
-    ades: z.object({ t3: ServiceAde.prefault({}) }).prefault({}),
+    ades: z.object({ t3: ServiceAde.extend({ relay: RelaySettings }).prefault({}) }).prefault({}),
     /** Per agent (src/agents/<name>/index.ts): the models it offers, replacing the agent's own list. The first is the default. */
     agents: z.record(z.string(), z.strictObject({ models: z.array(ModelOverride).min(1).optional() })).default({}),
     /**

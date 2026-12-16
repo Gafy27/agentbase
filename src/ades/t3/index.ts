@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import type { ServiceAde } from "../../config.ts";
 import { compareVersions, parseVersion, Version, type ServiceAdeDef } from "../core.ts";
+import { pairingCommand } from "./relay/protocol.ts";
 
 const run = promisify(execFile);
 
@@ -62,6 +63,11 @@ export const t3: ServiceAdeDef = {
     return compareVersions(desktop, since) >= 0 && server !== null && compareVersions(server, since) >= 0;
   },
   desktopVersion: (cfg) => desktopT3Version(cfg.ades.t3.versionSeconds),
+  relay: (hub) => ({
+    takes: (desktop) => hub.takes(desktop),
+    pairing: (svc) => pairingCommand(svc.pairLabel, hub.settings.pairingTtlMinutes),
+    start: (sandbox, upstream, ops) => hub.start(sandbox, upstream, ops),
+  }),
 };
 
 /** Percent-encodes every byte but the unreserved ones, as the desktop app's own link does. */

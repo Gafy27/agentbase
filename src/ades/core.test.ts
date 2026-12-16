@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Config, type ServiceAde } from "../config.ts";
 import { AGENTBASE_PROBE_DIR, AdeBusyError, BUSY_MARK, PROBE_FAILED_MARK, compareVersions, installService, installScript, pairService, parseVersion, readServer, readStaged, rootScript, serviceSettings, setupId, stageScript, STAGED_MARK, startScript, Version, type AdeOps, type ServiceAdeDef, type Staged } from "./core.ts";
 import { asRoot } from "../sandbox/adapter.ts";
+import type { RelayFlow } from "./core.ts";
 
 const V = (v: string) => Version.parse(v);
 const svc: ServiceAde = { ...Config.parse({}).ades.t3, unit: "agentbase-demo", probeDir: AGENTBASE_PROBE_DIR };
@@ -337,4 +338,24 @@ test("an install moves away from the unit and probe directory an older build use
   assert.ok(stageScript(old, svc, V("0.1.12"), "systemd").includes("systemctl is-active -q demo-old"), "a running old unit counts as running, so a busy ADE is not moved");
   const same = { ...def, legacy: { units: [svc.unit], probeDirs: [svc.probeDir] } };
   assert.ok(!rootScript(same, svc, V("0.1.12"), "systemd", staged({ first: true })).includes("disable --now"), "a legacy name equal to the current one is left alone");
+});
+
+test("with a relay for this desktop version, pairing starts the relay and links the desktop app to its address, not the published URL", async () => {
+  const f = fake({ installed: "demo v0.1.12" });
+  const started: { sandbox: string; upstream: string }[] = [];
+  const relay: RelayFlow = {
+    takes: (desktop) => desktop === V("0.1.12"),
+    pairing: () => "demo relay-pair",
+    start: async (sandbox, upstream, ops) => {
+      started.push({ sandbox, upstream });
+      await ops.resume();
+      await ops.pair();
+      return { url: "http://127.0.0.1:37800", code: "LOCAL" };
+    },
+  };
+  const link = await pairService({ ops: f.ops, provider: "demo", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12"), relay });
+  assert.equal(link, "demo://pair?url=http%3A%2F%2F127.0.0.1%3A37800&code=LOCAL");
+  assert.deepEqual(started, [{ sandbox: "s", upstream: "https://3774-x.example.test" }]);
+  assert.ok(f.ran.some((c) => c.endsWith("demo relay-pair")), "the relay's pairing command runs in the sandbox");
+  assert.equal(f.ran.some((c) => c.includes("demo pair")), false, "the published URL's pairing does not run");
 });

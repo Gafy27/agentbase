@@ -11,6 +11,7 @@ import type { PortAddress } from "../sandbox/port.ts";
 import type { Supervisor } from "../sandbox/sandbox.ts";
 import { quote } from "../sandbox/shell.ts";
 import { AGENT_LIST } from "../agents/registry.ts";
+import type { RelayHub, RelayOps } from "./t3/relay/index.ts";
 
 /** A version an install script may name: semver's shape, with only characters that are safe in a shell word. */
 export const Version = z.string().regex(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/, "must be a version such as 0.1.12 or 0.1.11-nightly.20261118.4903");
@@ -91,6 +92,8 @@ export interface ServiceAdeDef {
   link(publicUrl: string, code: string): string;
   /** True when pairing uses DPoP, which needs the sandbox's current setup (its preload). Absent: pairing never needs the setup. */
   readonly dpop?: (desktop: Version, server: Version | null) => boolean;
+  /** The relay this ADE pairs through on this computer, for the desktop versions it takes (src/ades/t3/relay). Absent: no relay. */
+  readonly relay?: (hub: RelayHub) => RelayFlow;
   /** The desktop app's version on this computer, or null when it is not installed. */
   desktopVersion(cfg: Config): Promise<Version | null>;
 }
@@ -548,6 +551,17 @@ function portPublisher({ ops, provider, def }: { ops: AdeOps; provider: string; 
   return ops.publishPort;
 }
 
+/**
+ * A relay the desktop app pairs through instead of the published URL. `takes`: whether the desktop version uses it. `pairing`: the command
+ * that prints the sandbox's pairing credential. `start`: starts the sandbox's relay for `upstream`, and returns the address the desktop app
+ * pairs with and the code it trades there.
+ */
+export interface RelayFlow {
+  takes(desktop: Version): boolean;
+  pairing(svc: ServiceAde): string;
+  start(sandbox: string, upstream: string, ops: RelayOps): Promise<{ url: string; code: string }>;
+}
+
 export interface FlowInput {
   ops: AdeOps;
   provider: string;
@@ -556,6 +570,7 @@ export interface FlowInput {
   def: ServiceAdeDef;
   svc: ServiceAde;
   desktop: Version;
+  relay?: RelayFlow;
 }
 
 /**
@@ -575,6 +590,14 @@ export async function pairService(input: FlowInput): Promise<string> {
   await ops.run(id, publicUrlScript(def, url));
   // A fresh install or a fresh port: the server and the proxy can take a moment, and the desktop app fails if the link comes too early.
   if (def.publicReady !== undefined) await ops.awaitReachable?.(`${url.replace(/\/+$/, "")}${def.publicReady}`);
+  const relay = input.relay;
+  if (relay?.takes(desktop)) {
+    const local = await relay.start(id, url, {
+      resume: () => ops.resume(id),
+      pair: () => ops.run(id, [...identityLines(def), relay.pairing(svc)].join("\n")),
+    });
+    return def.link(local.url, local.code);
+  }
   const code = def.parseCode(await ops.run(id, [...identityLines(def), def.pairing(svc)].join("\n")));
   if (code === null) throw new Error(`${def.label} did not print a pairing code`);
   return def.link(url, code);

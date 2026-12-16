@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Config } from "../../../config.ts";
+import { RelayHub } from "./index.ts";
+
+const config = Config.parse({});
+const settings = config.ades.t3.relay;
+const callMs = config.timeouts.providerCallSeconds * 1000;
+const key = randomBytes(32);
+
+function hubIn(dir: string, relay = settings) {
+  return new RelayHub({ dir, settings: relay, callMs, key });
+}
+
+test("each sandbox is given its own port from the base, and a port is never given to another, even after a restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "relay-hub-"));
+  try {
+    const hub = hubIn(dir);
+    assert.equal(await hub.portOf("sandbox-a"), settings.portBase);
+    assert.equal(await hub.portOf("sandbox-b"), settings.portBase + 1);
+    assert.equal(await hub.portOf("sandbox-a"), settings.portBase, "a sandbox keeps the port it was given");
+
+    const restarted = hubIn(dir);
+    assert.equal(await restarted.portOf("sandbox-c"), settings.portBase + 2, "after a restart, the next port is still new");
+    assert.equal(await restarted.portOf("sandbox-b"), settings.portBase + 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a port list that cannot be read is an error, so no port in it is given out again", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "relay-hub-"));
+  try {
+    writeFileSync(join(dir, "ports.json"), "{not json");
+    await assert.rejects(hubIn(dir).portOf("sandbox-x"));
+    assert.equal(readFileSync(join(dir, "ports.json"), "utf8"), "{not json", "the list is left as it was");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the relay is used for the tested desktop versions only, unless enabled is any, and not at all when it is false", () => {
+  const dir = mkdtempSync(join(tmpdir(), "relay-hub-"));
+  try {
+    assert.equal(hubIn(dir).takes("0.1.13"), true);
+    assert.equal(hubIn(dir).takes("0.1.12"), false);
+    const any = Config.parse({ ades: { t3: { relay: { enabled: "any" } } } }).ades.t3.relay;
+    assert.equal(hubIn(dir, any).takes("0.1.12"), true);
+    const off = Config.parse({ ades: { t3: { relay: { enabled: false } } } }).ades.t3.relay;
+    assert.equal(hubIn(dir, off).takes("0.1.13"), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -112,6 +112,22 @@ Settings for the T3 Code server that the desktop app can install on a machine (s
 | `pairLabel` | `agentbase` | The label a pairing link carries. |
 | `versionSeconds` / `startSeconds` | `5` / `60` | How long a version check and a start may take. |
 
+### The relay (`ades.t3.relay`)
+
+T3 Code pairs with a relay on `127.0.0.1` instead of the sandbox's published port. The relay holds the connection to the sandbox only while the user is active, so the sandbox can pause (see [`src/ades/t3/relay/index.ts`](../src/ades/t3/relay/index.ts)).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | `true`: the relay serves the `testedVersions` of T3 Code. `"any"`: every version. `false`: no relay. |
+| `portBase` | `37800` | The first port a sandbox's relay takes. A sandbox keeps its port, and no port is given to another sandbox, even after the sandbox is deleted. |
+| `testedVersions` | `["0.1.13"]` | The T3 Code versions the relay is used with. |
+| `idleMs` | `90000` | The relay holds the sandbox this long after the last user action or agent event. |
+| `pingMs` / `silenceMs` | `10000` / `30000` | How often a held socket is pinged, and how long silence means it is dead. `silenceMs` must be longer than `pingMs`. |
+| `renewBeforeMs` | `600000` | A DPoP token is renewed this long before it ends. |
+| `pairingTtlMinutes` | `5` | The lifetime of the pairing credential, and of the code T3 Code is given. |
+| `drainMs` | `10000` | After a wake, T3 Code's socket closes once its calls finish, or after this long. |
+| `clientTokenSeconds` / `ticketSeconds` | `31536000` / `300` | The lifetimes of the tokens and WebSocket tickets the relay gives T3 Code. |
+
 ## Timeouts (`timeouts`)
 
 | Key | Default | Meaning |

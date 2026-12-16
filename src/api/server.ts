@@ -3,6 +3,7 @@
 
 import { timingSafeEqual } from "node:crypto";
 import { createServer as httpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { join } from "node:path";
 import { json } from "node:stream/consumers";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
@@ -40,6 +41,7 @@ import { RepoUrl } from "../session/workspace.ts";
 import { dockerfileText, memoryBuildLock } from "../sandbox/provision.ts";
 import { DeviceHub, DeviceResult, hashToken, newDeviceToken } from "./device.ts";
 import { SERVICE_ADES, ServiceAdeName, serviceAdeNamed } from "../ades/registry.ts";
+import { RelayHub } from "../ades/t3/relay/index.ts";
 import { installService, pairService, serviceSettings } from "../ades/core.ts";
 import { syncAdeGit } from "../ades/git.ts";
 import { keepAdeLogins, syncAdeLogins } from "../ades/logins.ts";
@@ -99,6 +101,8 @@ interface Ctx {
   /** A device call's machine id, set only when the device's own token was presented (src/api/device.ts). */
   device: string | null; hub: DeviceHub; pollMs: number;
   agent: Agent;
+  /** The relays that pair T3 Code through this computer (src/ades/t3/relay). */
+  relays: RelayHub;
 }
 
 const body = <T extends z.ZodType>(c: Ctx, schema: T) => json(c.req).then((raw) => schema.parse(raw));
@@ -135,7 +139,10 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [created ? 201 : 200, machineView(machine)];
   },
   "DELETE /machines/:id": async (c) => {
+    const machine = getMachine(c.db, c.user, c.id);
     destroyMachine(c.db, c.user, c.id);
+    // A deleted sandbox's relay stops, so its port stops listening (the port itself is kept: src/ades/t3/relay/hub.ts).
+    if (machine.provider_sandbox_id !== null) await c.relays.stop(machine.provider_sandbox_id);
     return [204, undefined];
   },
 
@@ -331,7 +338,7 @@ async function adeLinkHeld(c: Ctx, ade: string, install: boolean): Promise<strin
   const id = await runningSandbox(c.db, c.session, adapter, c.user, machine);
   // The pairing label is the machine's name, so T3 shows each machine's environment under its own name (not one shared default).
   const svc = { ...serviceSettings(def, c.config, sandboxNamed(machine.provider)), pairLabel: machine.name };
-  const input = { ops: adapter, provider: machine.provider, supervisor: sandboxNamed(machine.provider).supervisor, id, def, svc, desktop };
+  const input = { ops: adapter, provider: machine.provider, supervisor: sandboxNamed(machine.provider).supervisor, id, def, svc, desktop, relay: def.relay?.(c.relays) };
   // The agents the ADE starts are signed in with the user's stored logins, before the ADE (re)starts and checks them (src/ades/logins.ts).
   // A failure here does not stop the pairing: the ADE still runs, and the next session, turn or pairing syncs again.
   await syncAdeLogins(c.db, c.session.secret, c.user, (command) => adapter.run(id, command))
@@ -451,9 +458,9 @@ const tokenMatches = (given: string, token: string | undefined): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
-export function createServer(db: Db, { config, secret, probe = checkKey, router = null, sandbox = sandboxAdapters(config), hub = new DeviceHub(), idle = false }:
+export function createServer(db: Db, { config, secret, probe = checkKey, router = null, sandbox = sandboxAdapters(config), hub = new DeviceHub(), relays = new RelayHub({ dir: join(config.dataDir, "relay"), settings: config.ades.t3.relay, callMs: config.timeouts.providerCallSeconds * 1000, key: secret }), idle = false }:
   {
-    config: Config; secret: Buffer; probe?: Probe; router?: ToolRouter | null; sandbox?: Adapters["sandbox"]; hub?: DeviceHub;
+    config: Config; secret: Buffer; probe?: Probe; router?: ToolRouter | null; sandbox?: Adapters["sandbox"]; hub?: DeviceHub; relays?: RelayHub;
     /** Runs the idle check, which pauses the user's idle sandboxes (src/session/idle.ts), while the server is open. The server process sets it. */
     idle?: boolean;
   }): Server {
@@ -490,7 +497,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, router 
       const reply = await matched.handler({
         db, user, probe, env: config.connectors, session, config, req, res, url, id: matched.id,
         commands, sshSeconds: config.timeouts.sshCertificateSeconds,
-        device: device?.id ?? null, hub, pollMs: config.timeouts.devicePollSeconds * 1000, agent,
+        device: device?.id ?? null, hub, pollMs: config.timeouts.devicePollSeconds * 1000, agent, relays,
       });
       if (reply) send(res, ...reply);
     } catch (err) {
@@ -531,6 +538,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, router 
     server.on("close", () => {
       check.stop();
       sweep.stop();
+      void relays.close();
     });
   }
   return server;

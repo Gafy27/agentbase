@@ -1,0 +1,500 @@
+// One relay: a server on 127.0.0.1 that T3 Code pairs with, and the connection it holds to T3 on one sandbox. Its state is in the
+// closures below; startRelay is the only export. The module doc (index.ts) says what the relay does and what it leaves out.
+
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
+import { WebSocket, WebSocketServer, type RawData } from "ws";
+import { z } from "zod";
+import { RANDOM_BYTES, type RelaySettings } from "../../../config.ts";
+import { newKey, proof } from "./dpop.ts";
+import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, JsonObject, LOCAL_QUERY, parsePairingOutput, Paths, Refusal, RPC_PROTOCOL, TOKEN_EXCHANGE, TokenAnswer, TokenForm } from "./protocol.ts";
+
+const LOOPBACK = "127.0.0.1";
+/** The form field the relay names itself by in a token exchange. It is for T3's log, not a credential. */
+const CLIENT_LABEL = "agentbase relay";
+const MS_PER_SECOND = 1000;
+const MS_PER_MINUTE = 60 * MS_PER_SECOND;
+const NORMAL_CLOSE = 1000;
+const GOING_AWAY_CLOSE = 1001;
+/** A message from T3 Code that the sandbox did not answer for. */
+const OFFLINE_CLOSE = 1011;
+/** T3 Code reconnects on this close, and resyncs. */
+const RESYNC_CLOSE = 1012;
+const OFFLINE_REASON = "Sandbox offline: resume the sandbox, or use Open in T3 Code";
+/** The answer for a request the sandbox did not take, with why. */
+const offline = (err: unknown): string => `${OFFLINE_REASON} (${err instanceof Error ? err.message : "T3 did not answer"})`;
+
+/** Request headers the relay does not send on. The credential is the relay's own; the body's length is what is sent; `accept-encoding` keeps the answer uncompressed, so it can be read whole. */
+const REQUEST_DROP = new Set(["host", "connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "accept-encoding", "authorization", "dpop"]);
+/** Answer headers the relay does not pass on. The body is read whole and sent as it was decoded. */
+const RESPONSE_DROP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "content-encoding", "content-length"]);
+
+/** What the relay keeps to talk to T3 on the sandbox: the key its proofs are made with, its token, and when the token ends (unix ms). */
+export const Credential = z.object({ key: z.string().min(1), token: z.string().min(1).nullable(), expiresAt: z.number() });
+export type Credential = z.output<typeof Credential>;
+
+/** What the relay asks of the sandbox: resume it when the user acts while it sleeps, and run the pairing command, whose output holds a credential. */
+export interface RelayOps {
+  resume(): Promise<void>;
+  pair(): Promise<string>;
+}
+
+interface RelayOptions {
+  port: number;
+  /** The sandbox's published URL. T3 checks each proof against it. */
+  upstream: string;
+  settings: RelaySettings;
+  /** How long one call to T3 may take, in milliseconds. */
+  callMs: number;
+  ops: RelayOps;
+  /** Where the credential is kept between starts. */
+  store: { load(): Promise<Credential | null>; save(credential: Credential): Promise<void> };
+}
+
+export interface Relay {
+  /** The address the desktop app pairs with. */
+  readonly url: string;
+  /** The one-time code the desktop app trades at `url` for the relay's own token. */
+  readonly code: string;
+  close(): Promise<void>;
+}
+
+/** A downstream socket (T3 Code's) and the upstream socket held for it. */
+interface Pipe {
+  down: WebSocket;
+  up: WebSocket | null;
+  params: URLSearchParams;
+  /** RPC requests sent upstream whose answers have not come back. */
+  pending: Set<string>;
+  /** Set by a wake: the downstream socket closes once `pending` is empty, or at `deadline`, so T3 Code resyncs. */
+  resync: boolean;
+  deadline: number;
+  /** When upstream last sent anything. A socket silent for longer than silenceMs is dead. */
+  heard: number;
+  /** This socket's messages, handled one at a time, in order. */
+  queue: Promise<void>;
+}
+
+const Id = z.union([z.string(), z.number()]);
+/** An RPC frame. Only the fields the relay reads are checked; the rest passes through as it came. */
+const Frame = z.looseObject({ _tag: z.string(), id: Id.optional(), requestId: Id.optional() });
+
+/** The RPC frames in one message: a single object, or a batch. A frame that does not parse is skipped, and so is binary. */
+function frames(data: RawData, binary: boolean): z.output<typeof Frame>[] {
+  if (binary) return [];
+  let json: unknown;
+  try {
+    json = JSON.parse(data.toString());
+  } catch {
+    return [];
+  }
+  return (Array.isArray(json) ? json : [json]).flatMap((frame) => {
+    const parsed = Frame.safeParse(frame);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+/** Equal strings, compared in time that does not depend on where they differ. */
+function same(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+async function readBody(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks);
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+function sendText(res: ServerResponse, status: number, text: string): void {
+  res.writeHead(status, { "content-type": "text/plain" });
+  res.end(text);
+}
+
+/** Drops the entries whose end has passed, so a long-lived relay does not keep every token it ever gave. */
+function prune(entries: Map<string, number>): void {
+  const now = Date.now();
+  for (const [key, expiresAt] of entries) if (expiresAt <= now) entries.delete(key);
+}
+
+function refuse(socket: Duplex, status: number, text: string): void {
+  socket.end(`HTTP/1.1 ${status} ${text}\r\nconnection: close\r\n\r\n`);
+}
+
+/** Starts the relay: pairs with T3 (or renews the stored token), reads what T3 Code is shown while the sandbox sleeps, and listens. */
+export async function startRelay(options: RelayOptions): Promise<Relay> {
+  const { port, upstream, settings, callMs, ops, store } = options;
+  const base = `http://${LOOPBACK}:${port}`;
+  const pairingMs = settings.pairingTtlMinutes * MS_PER_MINUTE;
+  const clientTokenMs = settings.clientTokenSeconds * MS_PER_SECOND;
+  const ticketMs = settings.ticketSeconds * MS_PER_SECOND;
+
+  let credential: Credential = (await store.load()) ?? { key: newKey(), token: null, expiresAt: 0 };
+  let authorizing: Promise<void> | null = null;
+  let waking: Promise<void> | null = null;
+  let descriptor: z.output<typeof JsonObject> | null = null;
+  let session: z.output<typeof JsonObject> | null = null;
+  /** The one-time code the desktop app gets in the link. */
+  const code = { value: randomBytes(RANDOM_BYTES).toString("hex"), expiresAt: Date.now() + pairingMs, spent: false };
+  /** The tokens the relay gave T3 Code, and the tickets for its sockets: each with when it ends. */
+  const clientTokens = new Map<string, number>();
+  const tickets = new Map<string, number>();
+  const pipes = new Set<Pipe>();
+
+  /** The last user action and the last agent event (an upstream message). Both count as activity: the relay releases after neither for idleMs. */
+  let lastUser = Date.now();
+  let lastAgent = Date.now();
+  let released = false;
+  let ticker: NodeJS.Timeout | null = null;
+
+  const token = (): string => {
+    if (credential.token === null) throw new Error("T3 on the sandbox gave no session");
+    return credential.token;
+  };
+  /** The headers that authorize one upstream request. A fresh proof for each. */
+  const upstreamAuth = (method: string, url: string): Record<string, string> => {
+    const value = token();
+    return { authorization: `DPoP ${value}`, dpop: proof(credential.key, method, url, value) };
+  };
+
+  /** One token exchange at T3: `subject` (a pairing credential, or a token to renew) for a DPoP token bound to the stored key. */
+  async function exchange(subject: string, subjectType: string): Promise<{ token: string; expiresAt: number }> {
+    const url = upstream + Paths.token;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { dpop: proof(credential.key, "POST", url), "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: TOKEN_EXCHANGE,
+        subject_token: subject,
+        subject_token_type: subjectType,
+        requested_token_type: ACCESS_TOKEN_TYPE,
+        client_label: CLIENT_LABEL,
+      }),
+      signal: AbortSignal.timeout(callMs),
+    });
+    if (!res.ok) {
+      const refusal = Refusal.safeParse(await res.json().catch(() => ({})));
+      const reason = refusal.success ? (refusal.data.dpopFailureReason ?? refusal.data.code ?? refusal.data.error ?? "refused") : "refused";
+      throw new Error(`token exchange: HTTP ${res.status} (${reason})`);
+    }
+    const answer = TokenAnswer.parse(await res.json());
+    return { token: answer.access_token, expiresAt: Date.now() + answer.expires_in * MS_PER_SECOND };
+  }
+
+  /** Renews the token when it is due (exchanging it for a new one), or pairs again when that fails. Runs one at a time. */
+  function authorize(): Promise<void> {
+    if (credential.token !== null && credential.expiresAt - Date.now() > settings.renewBeforeMs) return Promise.resolve();
+    authorizing ??= (async () => {
+      const renewed = credential.token === null ? null : await exchange(credential.token, ACCESS_TOKEN_TYPE).catch(() => null);
+      const fresh = renewed ?? (await exchange(parsePairingOutput(await ops.pair()), BOOTSTRAP_TOKEN_TYPE));
+      credential = { ...credential, token: fresh.token, expiresAt: fresh.expiresAt };
+      await store.save(credential);
+    })().finally(() => {
+      authorizing = null;
+    });
+    return authorizing;
+  }
+
+  /** Reads the descriptor and the session from T3, so T3 Code can be answered while the sandbox sleeps. Only called while it is awake. */
+  async function refreshCache(): Promise<void> {
+    const environment = await fetch(upstream + Paths.environment, { signal: AbortSignal.timeout(callMs) });
+    if (!environment.ok) throw new Error(`${Paths.environment}: HTTP ${environment.status}`);
+    descriptor = JsonObject.parse(await environment.json());
+    await authorize();
+    const url = upstream + Paths.session;
+    const res = await fetch(url, { headers: upstreamAuth("GET", url), signal: AbortSignal.timeout(callMs) });
+    if (!res.ok) throw new Error(`${Paths.session}: HTTP ${res.status}`);
+    session = JsonObject.parse(await res.json());
+  }
+
+  function startTicker(): void {
+    ticker ??= setInterval(tick, settings.pingMs);
+  }
+
+  function stopTicker(): void {
+    if (ticker !== null) clearInterval(ticker);
+    ticker = null;
+  }
+
+  /** Closes every upstream socket, and keeps the downstream ones open. Nothing is sent upstream until the next action. */
+  function release(): void {
+    released = true;
+    stopTicker();
+    for (const pipe of pipes) {
+      const up = pipe.up;
+      pipe.up = null;
+      up?.close(NORMAL_CLOSE);
+    }
+  }
+
+  /** Runs every pingMs while the sandbox is held. Releases it when idle; otherwise pings each held socket, drops a silent one, and renews the token when due. */
+  function tick(): void {
+    const now = Date.now();
+    if (now - Math.max(lastUser, lastAgent) >= settings.idleMs) {
+      release();
+      return;
+    }
+    for (const pipe of pipes) {
+      if (pipe.up?.readyState !== WebSocket.OPEN) continue;
+      if (now - pipe.heard >= settings.silenceMs) pipe.up.terminate();
+      else pipe.up.ping();
+    }
+    // A failed renewal is retried, and reported, by the next action that needs the token.
+    authorize().catch(() => undefined);
+  }
+
+  /** A user action while the sandbox is released: resumes it, reopens the upstream socket of every downstream one, and resyncs them. */
+  function wake(): Promise<void> {
+    waking ??= doWake().finally(() => {
+      waking = null;
+    });
+    return waking;
+  }
+
+  async function doWake(): Promise<void> {
+    await ops.resume();
+    await authorize();
+    await refreshCache();
+    released = false;
+    lastUser = Date.now();
+    startTicker();
+    for (const pipe of pipes) {
+      if (pipe.down.readyState !== WebSocket.OPEN) continue;
+      try {
+        await openUp(pipe);
+      } catch {
+        closeOffline(pipe.down);
+        continue;
+      }
+      pipe.resync = true;
+      pipe.deadline = Date.now() + settings.drainMs;
+      setTimeout(() => {
+        pipe.deadline = 0;
+        maybeResync(pipe);
+      }, settings.drainMs).unref();
+    }
+  }
+
+  /** Opens the upstream socket for a downstream one, with a fresh proof for this upgrade. Its messages come back through fromUp. */
+  async function openUp(pipe: Pipe): Promise<void> {
+    await authorize();
+    const query = new URLSearchParams(pipe.params);
+    for (const name of LOCAL_QUERY) query.delete(name);
+    query.set("orchestrationProtocol", RPC_PROTOCOL);
+    const target = `${upstream.replace(/^http/, "ws")}${Paths.socket}?${query}`;
+    const up = new WebSocket(target, { headers: upstreamAuth("GET", target), handshakeTimeout: callMs });
+    const opened = new Promise<void>((resolve, reject) => {
+      up.once("open", () => resolve());
+      up.once("error", reject);
+    });
+    // Each failure ends in a close, which handles the socket. This listener keeps an error from ending the process.
+    up.on("error", () => undefined);
+    pipe.up = up;
+    pipe.heard = Date.now();
+    up.on("pong", () => {
+      pipe.heard = Date.now();
+    });
+    up.on("message", (data, binary) => fromUp(pipe, data, binary));
+    up.on("close", () => {
+      if (pipe.up !== up) return;
+      pipe.up = null;
+      if (pipe.down.readyState === WebSocket.OPEN) pipe.down.close(RESYNC_CLOSE, "upstream closed");
+    });
+    await opened;
+  }
+
+  function fromUp(pipe: Pipe, data: RawData, binary: boolean): void {
+    const now = Date.now();
+    lastAgent = now;
+    pipe.heard = now;
+    for (const frame of frames(data, binary)) {
+      if (frame._tag === "Exit" && frame.requestId !== undefined) pipe.pending.delete(String(frame.requestId));
+    }
+    if (pipe.down.readyState === WebSocket.OPEN) pipe.down.send(data, { binary });
+    maybeResync(pipe);
+  }
+
+  /** Closes a resynced downstream socket once its pending requests are answered, or at its deadline. */
+  function maybeResync(pipe: Pipe): void {
+    if (!pipe.resync || (pipe.pending.size > 0 && Date.now() < pipe.deadline)) return;
+    pipe.resync = false;
+    if (pipe.down.readyState === WebSocket.OPEN) pipe.down.close(RESYNC_CLOSE, "resync");
+  }
+
+  function closeOffline(down: WebSocket): void {
+    if (down.readyState === WebSocket.OPEN) down.close(OFFLINE_CLOSE, OFFLINE_REASON);
+  }
+
+  /** Ends a downstream socket and the upstream one held for it. */
+  function drop(pipe: Pipe): void {
+    pipes.delete(pipe);
+    const up = pipe.up;
+    pipe.up = null;
+    up?.close(NORMAL_CLOSE);
+  }
+
+  async function fromDown(pipe: Pipe, data: RawData, binary: boolean): Promise<void> {
+    lastUser = Date.now();
+    // Recorded before the send, so a resync waits for this request's answer.
+    for (const frame of frames(data, binary)) {
+      if (frame._tag === "Request" && frame.id !== undefined) pipe.pending.add(String(frame.id));
+    }
+    if (released) await wake();
+    if (pipe.up?.readyState !== WebSocket.OPEN) throw new Error("no upstream socket");
+    pipe.up.send(data, { binary });
+  }
+
+  /** A downstream socket: its messages are relayed in order, once its upstream socket is open. */
+  function attach(down: WebSocket, params: URLSearchParams): void {
+    const pipe: Pipe = { down, up: null, params, pending: new Set(), resync: false, deadline: 0, heard: Date.now(), queue: Promise.resolve() };
+    const run = (task: () => Promise<void>): void => {
+      pipe.queue = pipe.queue.then(task).catch(() => closeOffline(down));
+    };
+    down.on("message", (data, binary) => run(() => fromDown(pipe, data, binary)));
+    down.on("close", () => drop(pipe));
+    run(async () => {
+      lastUser = Date.now();
+      if (released) await wake();
+      await openUp(pipe);
+      if (down.readyState !== WebSocket.OPEN) {
+        drop(pipe);
+        return;
+      }
+      pipes.add(pipe);
+    });
+  }
+
+  /** A token or ticket the relay gave T3 Code, or the credential that pairs it. */
+  function authorized(req: IncomingMessage): boolean {
+    const match = /^(?:Bearer|DPoP) (\S+)$/.exec(req.headers.authorization ?? "");
+    const value = match?.[1];
+    const expiresAt = value === undefined ? undefined : clientTokens.get(value);
+    return expiresAt !== undefined && expiresAt > Date.now();
+  }
+
+  function takeTicket(ticket: string): boolean {
+    const expiresAt = tickets.get(ticket);
+    tickets.delete(ticket); // one socket per ticket
+    return expiresAt !== undefined && expiresAt > Date.now();
+  }
+
+  async function issueToken(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const form = TokenForm.safeParse(Object.fromEntries(new URLSearchParams((await readBody(req)).toString())));
+    if (!form.success || code.spent || code.expiresAt <= Date.now() || !same(form.data.subject_token, code.value)) {
+      sendJson(res, 400, { error: "invalid_grant" });
+      return;
+    }
+    code.spent = true;
+    const value = randomBytes(RANDOM_BYTES).toString("hex");
+    prune(clientTokens);
+    clientTokens.set(value, Date.now() + clientTokenMs);
+    sendJson(res, 200, { access_token: value, issued_token_type: ACCESS_TOKEN_TYPE, token_type: "Bearer", expires_in: settings.clientTokenSeconds });
+  }
+
+  /**
+   * A request T3 Code makes to the sandbox: relayed with the relay's own token. A write is a user action and wakes a released sandbox.
+   * A read does neither, so T3 Code's polling does not keep the sandbox awake, and a released sandbox answers it as offline.
+   */
+  async function forward(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!authorized(req)) return sendJson(res, 401, { error: "unauthorized" });
+    const write = req.method !== "GET";
+    if (released && !write) return sendText(res, 503, OFFLINE_REASON);
+    if (write) lastUser = Date.now();
+    try {
+      if (released) await wake();
+      await authorize();
+    } catch (err) {
+      return sendText(res, 503, offline(err));
+    }
+    const target = upstream + (req.url ?? "/");
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(req.headers)) {
+      if (value !== undefined && !REQUEST_DROP.has(name)) headers.set(name, Array.isArray(value) ? value.join(", ") : value);
+    }
+    for (const [name, value] of Object.entries(upstreamAuth(req.method ?? "GET", target))) headers.set(name, value);
+    const body = await readBody(req);
+    try {
+      const up = await fetch(target, { method: req.method, headers, body: body.length > 0 ? body : undefined, signal: AbortSignal.timeout(callMs) });
+      const answer: Record<string, string> = {};
+      up.headers.forEach((value, name) => {
+        if (!RESPONSE_DROP.has(name)) answer[name] = value;
+      });
+      res.writeHead(up.status, answer);
+      res.end(Buffer.from(await up.arrayBuffer()));
+    } catch (err) {
+      sendText(res, 503, offline(err));
+    }
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const { pathname } = new URL(req.url ?? "/", base);
+    if (req.method === "GET" && pathname === Paths.environment) {
+      if (descriptor === null) return sendText(res, 503, "T3 has not described itself yet");
+      return sendJson(res, 200, descriptor);
+    }
+    if (req.method === "POST" && pathname === Paths.token) return issueToken(req, res);
+    if (req.method === "GET" && pathname === Paths.session) {
+      if (!authorized(req)) return sendJson(res, 401, { error: "unauthorized" });
+      if (session === null) return sendText(res, 503, "T3 has not described its session yet");
+      return sendJson(res, 200, { ...session, expiresAt: new Date(Date.now() + clientTokenMs).toISOString() });
+    }
+    if (req.method === "POST" && pathname === Paths.ticket) {
+      if (!authorized(req)) return sendJson(res, 401, { error: "unauthorized" });
+      const ticket = randomBytes(RANDOM_BYTES).toString("hex");
+      const expiresAt = Date.now() + ticketMs;
+      prune(tickets);
+      tickets.set(ticket, expiresAt);
+      return sendJson(res, 200, { ticket, expiresAt: new Date(expiresAt).toISOString() });
+    }
+    return forward(req, res);
+  }
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch(() => {
+      if (res.headersSent) res.end();
+      else sendText(res, 500, "the relay failed");
+    });
+  });
+  const sockets = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url ?? "/", base);
+    if (url.pathname !== Paths.socket) return refuse(socket, 404, "Not Found");
+    const ticket = url.searchParams.get("wsTicket");
+    if (!((ticket !== null && takeTicket(ticket)) || authorized(req))) return refuse(socket, 401, "Unauthorized");
+    sockets.handleUpgrade(req, socket, head, (down) => attach(down, url.searchParams));
+  });
+
+  // The sandbox is awake now: pair (or renew) and read what T3 Code will be shown, before the relay answers anything.
+  await authorize();
+  await refreshCache();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, LOOPBACK, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  startTicker();
+
+  return {
+    url: base,
+    code: code.value,
+    async close() {
+      stopTicker();
+      for (const pipe of [...pipes]) {
+        pipe.down.close(GOING_AWAY_CLOSE, "relay closed");
+        drop(pipe);
+      }
+      sockets.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
