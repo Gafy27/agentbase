@@ -275,6 +275,9 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   },
   // Tools (Composio, src/composio/): a tool is a Composio toolkit slug. The CLI and the desktop app use these routes too. Enabling checks the slug with Composio.
   "GET /tools": async (c) => [200, enabledToolIds(c.db, c.user).map((tool) => ({ tool }))],
+  // The catalog is every toolkit Composio has; connected is the subset this person has connected, by slug. Both need Composio.
+  "GET /tools/catalog": async (c) => [200, await requireRouter(c).catalog()],
+  "GET /tools/connected": async (c) => [200, (await requireRouter(c).connectedToolkits(ensureToolIdentity(c.db, c.user))).map((tool) => ({ tool }))],
   "POST /tools/:id/enable": async (c) => [200, await enableTool(c, toolSlug(c.id))],
   "DELETE /tools/:id": async (c) => {
     const tool = toolSlug(c.id);

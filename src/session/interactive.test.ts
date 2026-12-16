@@ -156,7 +156,7 @@ function toolRouter(connected: string[]): ToolRouter {
     async connections(toolkits) { return Object.fromEntries(toolkits.map((t) => [t, connected.includes(t)])); },
     async connectLink(toolkit) { return `https://connect.example/${toolkit}`; },
   });
-  return { async toolkitExists() { return true; }, async create() { return session("s-1"); }, async resume(id) { return session(id); } };
+  return { async toolkitExists() { return true; }, async catalog() { return []; }, async connectedToolkits() { return []; }, async create() { return session("s-1"); }, async resume(id) { return session(id); } };
 }
 
 test("a tool the person has not connected returns its link, and no box is created or started", async (t) => {

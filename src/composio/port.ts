@@ -17,9 +17,21 @@ export interface ToolSession {
   connectLink(toolkit: string): Promise<string>;
 }
 
+/** A toolkit in Composio's catalog, as the desktop app lists it: its slug, its name, and its logo and description when Composio has them. */
+export interface CatalogToolkit {
+  slug: string;
+  name: string;
+  logo: string | null;
+  description: string | null;
+}
+
 export interface ToolRouter {
   /** Whether Composio has a toolkit by this slug. An unknown slug is false; any other failure throws. */
   toolkitExists(slug: string): Promise<boolean>;
+  /** Composio's toolkit catalog, sorted by name. Composio pages it; this is the first page it returns. */
+  catalog(): Promise<CatalogToolkit[]>;
+  /** The slugs of the toolkits this Composio user has an active connection to. */
+  connectedToolkits(userId: string): Promise<string[]>;
   /** A new session for a Composio user with these toolkits. `mcp` asks for the MCP endpoint; `directTools` exposes each tool itself. */
   create(userId: string, options: { toolkits: readonly string[]; mcp: boolean; directTools: boolean }): Promise<ToolSession>;
   /** An existing session by id. Its MCP endpoint comes back with its current headers. */

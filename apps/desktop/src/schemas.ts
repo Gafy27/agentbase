@@ -96,7 +96,11 @@ export const SelectMachine = z.string().min(1);
 /** The desktop.json file: where the agentbase source tree is, for the ADE terminals. */
 export const DesktopSettings = z.object({ agentbaseRepo: z.string().min(1) });
 
-/** A tool the person has enabled: its Composio toolkit slug. */
+/** A tool the person has enabled, or connected (GET /tools, GET /tools/connected): its Composio toolkit slug. */
 export const ToolRows = z.array(z.object({ tool: z.string().min(1) }));
+/** GET /tools/catalog: a toolkit Composio has, with its logo and a line about it when Composio gives them. */
+export const CatalogToolkit = z.object({ slug: z.string().min(1), name: z.string().min(1), logo: z.string().nullable(), description: z.string().nullable() });
+export type CatalogToolkit = z.infer<typeof CatalogToolkit>;
+export const CatalogToolkits = z.array(CatalogToolkit);
 /** The link that connects a tool, from Composio. */
 export const ToolLink = z.object({ url: z.string().min(1) });

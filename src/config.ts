@@ -55,6 +55,10 @@ const ComposioSettings = z.object({
   serverName: z.string().regex(/^[a-z][a-z0-9-]{0,30}$/).default("composio"),
   /** `meta`: Composio's search and execute tools, a fixed small schema. `direct_tools`: each tool of the enabled toolkits, with its own schema. */
   sessionPreset: z.enum(["meta", "direct_tools"]).default("meta"),
+  /** How long the desktop's tool catalog is kept before Composio is asked again. */
+  catalogTtlSeconds: Positive.default(600),
+  /** How many toolkits the catalog asks Composio for in one page: the most the Tools tab can list. */
+  catalogLimit: Positive.default(1000),
 }).prefault({});
 
 /** One service ADE's settings: where it lives on the sandbox, its unit and port, the releases it is downloaded from, and its pairing label. */

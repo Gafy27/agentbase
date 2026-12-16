@@ -10,7 +10,8 @@ import { MachinesView } from "./views/Machines.tsx";
 import { AgentsView } from "./views/Agents.tsx";
 import { RepositoriesView } from "./views/Repositories.tsx";
 import { ProvidersView } from "./views/Providers.tsx";
-import { Grain } from "./components/Grain.tsx";
+import { ToolsView } from "./views/Tools.tsx";
+import { E2bField } from "./components/E2bField.tsx";
 
 // Each tab's grain sits in a different corner, as the landing page places its grain per card.
 const TABS = [
@@ -18,6 +19,7 @@ const TABS = [
   { id: "agents", label: "Agents", seed: 2, mask: "radial-gradient(ellipse 75% 85% at 0% 100%, #000 0%, transparent 70%)" },
   { id: "repositories", label: "Repos", seed: 4, mask: "linear-gradient(to top, #000 0%, #000 12%, transparent 55%)" },
   { id: "providers", label: "Providers", seed: 5, mask: "radial-gradient(ellipse 60% 70% at 100% 100%, #000 0%, transparent 78%)" },
+  { id: "tools", label: "Tools", seed: 6, mask: "radial-gradient(ellipse 60% 60% at 0% 0%, #000 0%, transparent 80%)" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
@@ -84,7 +86,7 @@ export default function App() {
         ))}
       </nav>
       <div className="stage">
-        <Grain tone="sparse" seed={current.seed} mask={current.mask} fade={false} />
+        <E2bField className="grain" tone="sparse" seed={current.seed} mask={current.mask} fade={false} />
         <span className="plus" style={{ left: 0, top: 0 }} aria-hidden="true" />
         <span className="plus" style={{ left: "100%", top: 0 }} aria-hidden="true" />
         <span className="plus" style={{ left: 0, top: "100%" }} aria-hidden="true" />
@@ -96,6 +98,7 @@ export default function App() {
           {tab === "agents" && <AgentsView />}
           {tab === "repositories" && <RepositoriesView />}
           {tab === "providers" && <ProvidersView />}
+          {tab === "tools" && <ToolsView />}
         </main>
       </div>
     </div>

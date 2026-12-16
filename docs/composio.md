@@ -27,9 +27,10 @@ compiler, its streaming relay and its SSRF guard. Tools now come from [Composio]
 - **Identity.** A person's Composio user id is an opaque id in `composio_identities`. No other table references it; every other table
   keys on the agentbase user id.
 - **Tools** are Composio toolkit slugs such as `gmail`. A person picks them, and nothing in `config.json` lists them. The CLI
-  (`agentbase connect gmail`, `agentbase tools enable|disable|connect`) and the desktop app's Repositories view both call the API:
-  `GET /tools`, `POST /tools/:id/enable`, `DELETE /tools/:id`, `POST /tools/:id/connect`. Enabling asks Composio whether it has
-  the slug, so a typo is refused at once.
+  (`agentbase connect gmail`, `agentbase tools enable|disable|connect`) and the desktop app's Tools tab both call the API:
+  `GET /tools`, `POST /tools/:id/enable`, `DELETE /tools/:id`, `POST /tools/:id/connect`. The Tools tab also reads
+  `GET /tools/catalog` (Composio's toolkits, with logos and search) and `GET /tools/connected` (the ones already connected). Enabling
+  asks Composio whether it has the slug, so a typo is refused at once.
 
 ## What stayed on this side
 

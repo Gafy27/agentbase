@@ -28,6 +28,8 @@ interface FakeRouter extends ToolRouter {
 function fakeRouter(): FakeRouter {
   const router: FakeRouter = {
     async toolkitExists(slug) { return slug !== "unknown-toolkit"; },
+    async catalog() { return []; },
+    async connectedToolkits() { return [...router.connected]; },
     creates: [], resumes: [], connected: new Set(["gmail"]), gone: new Set(), headersless: false, mcpBase: API,
     async create(userId, options) {
       router.creates.push({ userId, toolkits: options.toolkits, mcp: options.mcp, directTools: options.directTools });

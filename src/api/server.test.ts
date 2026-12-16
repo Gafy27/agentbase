@@ -143,6 +143,32 @@ test("a server with a Composio router enables a slug that Composio has, and refu
   assert.deepEqual((await call("POST", "/tools/gmail/connect")).body, { url: "https://connect.example/gmail" });
 });
 
+test("the tool catalog is Composio's toolkits, and connected is the ones this person has connected; both need a Composio key", async (t) => {
+  const db = tempDb();
+  t.after(db.close);
+  const router = {
+    async toolkitExists() { return true; },
+    async catalog() { return [{ slug: "gmail", name: "Gmail", logo: "https://logos.example/gmail.png", description: "Email" }]; },
+    async connectedToolkits(userId: string) { return userId ? ["gmail"] : []; },
+    async create() { throw new Error("unused"); },
+    async resume() { throw new Error("unused"); },
+  } as never;
+  const config = Config.parse({ dataDir: db.dir, token: TOKEN, sealKey: randomBytes(32).toString("base64") });
+  const server = createServer(db, { config, secret: Buffer.alloc(32, 1), probe, router: router as never }).listen(0);
+  t.after(() => server.close());
+  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  const call = async (method: string, path: string) => {
+    const res = await fetch(base + path, { method, headers: { authorization: `Bearer ${TOKEN}` } });
+    return { status: res.status, body: (await res.json().catch(() => null)) as any };
+  };
+  assert.deepEqual((await call("GET", "/tools/catalog")).body, [{ slug: "gmail", name: "Gmail", logo: "https://logos.example/gmail.png", description: "Email" }]);
+  assert.deepEqual((await call("GET", "/tools/connected")).body, [{ tool: "gmail" }]);
+
+  const bare = await setupWith(t);
+  assert.equal((await bare.call("GET", "/tools/catalog")).status, 409, "no Composio key: the catalog says so");
+  assert.equal((await bare.call("GET", "/tools/connected")).status, 409);
+});
+
 test("a session needs an InstaBox machine that is running; ending a session with no login changes nothing", async (t) => {
   const call = await setup(t);
   await call("POST", "/machines", { name: "dev", provider: "e2b" });

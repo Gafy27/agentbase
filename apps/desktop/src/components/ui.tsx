@@ -20,9 +20,9 @@ export function Logo({ name, size = 18, color = false, tile = false }: { name: s
   return src ? <img src={src} alt="" width={size} height={size} className={className} /> : null;
 }
 
-export type Tone = "ready" | "running" | "paused" | "ok" | "idle" | "bad";
+export type Tone = "ready" | "running" | "paused" | "ok" | "connected" | "idle" | "bad";
 
-const TONE_TEXT: Record<Tone, string> = { ready: "Ready", running: "Running", paused: "Paused", ok: "Signed in", idle: "Not connected", bad: "Broken" };
+const TONE_TEXT: Record<Tone, string> = { ready: "Ready", running: "Running", paused: "Paused", ok: "Signed in", connected: "Connected", idle: "Not connected", bad: "Broken" };
 
 /** A status word with its dot. */
 export function Status({ tone }: { tone: Tone }) {

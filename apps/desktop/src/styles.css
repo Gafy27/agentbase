@@ -1,5 +1,5 @@
-/* The agentbase look, applied to the app: pure black, hairline grids, square corners, one purple accent, and ASCII grain in the corners.
-   It follows the landing page's design spec (v19). Colors are tokens on :root; the grain is drawn by components/Grain.tsx. */
+/* The agentbase look, applied to the app: pure black, hairline grids, square corners, one purple accent, and dot grain in the corners.
+   It follows the landing page's design spec (v19). Colors are tokens on :root; the grain is drawn by components/E2bField.tsx. */
 @import "@fontsource/noto-sans-mono/400.css";
 @import "@fontsource/noto-sans-mono/500.css";
 
@@ -56,8 +56,10 @@ body { background: var(--bg); color: var(--text); overflow: hidden; -webkit-font
 .api-unreachable { color: var(--bad); }
 .api-unreachable i { background: var(--bad); }
 
-.tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--border); border-bottom: 1px solid var(--border); flex: none; }
-.tab { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 10px 7px; background: var(--bg); border: 0; border-bottom: 2px solid transparent; color: var(--muted); font-family: var(--mono); font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; text-align: left; cursor: pointer; }
+/* Five tabs in a 380px window: each takes its label's width, and the bar scrolls sideways if they still do not fit. */
+.tabs { display: flex; overflow-x: auto; gap: 1px; background: var(--border); border-bottom: 1px solid var(--border); flex: none; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab { flex: 1 0 auto; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 9px 7px; background: var(--bg); border: 0; border-bottom: 2px solid transparent; color: var(--muted); font-family: var(--mono); font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; text-align: left; white-space: nowrap; cursor: pointer; }
 .tab:hover { color: var(--sub); }
 .tab-no { color: var(--p); font-size: 12px; }
 .tab[aria-current="true"] { color: var(--text); }
@@ -72,7 +74,8 @@ body { background: var(--bg); color: var(--text); overflow: hidden; -webkit-font
 }
 .content { position: relative; z-index: 1; flex: 1; min-height: 0; overflow-y: auto; padding: 14px; }
 
-.grain { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+/* The dot grain (components/E2bField.tsx): it is positioned here, and its font is the mono face it measures its cells with. */
+.grain { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; font-family: var(--mono); }
 .grain canvas { display: block; }
 
 .plus { position: absolute; z-index: 2; width: 13px; height: 13px; transform: translate(-50%, -50%); pointer-events: none; }
@@ -92,6 +95,11 @@ button.item:hover { background: var(--surface-2); }
 .logo { flex: none; display: block; filter: grayscale(1); opacity: 0.85; }
 .logo.logo-color { filter: none; opacity: 1; }
 .logo.logo-tile { width: 22px; height: 22px; padding: 3px; background: #f8fafc; }
+/* A Composio toolkit's logo, on a white square so colored marks read against the black list. Without one, its first letter. */
+.tool-logo { flex: none; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 3px; background: #f8fafc; object-fit: contain; font-family: var(--mono); font-size: 12px; color: var(--surface); }
+.tool-logo-none { background: var(--surface-2); color: var(--muted); }
+.search { margin: 0 0 12px; }
+.count { margin: 0 0 8px; font-family: var(--mono); font-size: 13px; }
 
 /* Empty state: the one place for the purple grain, with the bracket corners of the landing page's visual areas. */
 .empty-box { position: relative; overflow: hidden; margin: 0 0 14px; padding: 40px 16px; background: var(--bg); border: 1px solid var(--border); color: var(--muted); text-align: center; }
@@ -111,8 +119,8 @@ button.item:hover { background: var(--surface-2); }
 
 .status { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); white-space: nowrap; font-family: var(--mono); font-size: 13px; letter-spacing: 0.02em; }
 .dot { display: inline-block; flex: none; width: 7px; height: 7px; background: var(--dot); }
-.status-ready, .status-ok { color: var(--sub); }
-.status-ready .dot, .status-ok .dot { background: var(--ok); }
+.status-ready, .status-ok, .status-connected { color: var(--sub); }
+.status-ready .dot, .status-ok .dot, .status-connected .dot { background: var(--ok); }
 .status-running { color: var(--text); }
 .status-running .dot { animation: pulse 1s steps(2, jump-none) infinite; }
 .status-bad { color: var(--bad); }

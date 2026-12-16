@@ -23,7 +23,7 @@ export function serve(): void {
   if (!config.token || !config.sealKey) throw new Error(`${path} has no token or sealKey: run agentbase init first`);
   const secret = VaultKey.parse(config.sealKey);
   const composioKey = ComposioKey.parse(process.env.COMPOSIO_API_KEY);
-  const router = composioKey === undefined ? null : sdkRouter({ apiKey: composioKey, baseUrl: config.composio.baseUrl });
+  const router = composioKey === undefined ? null : sdkRouter({ apiKey: composioKey, baseUrl: config.composio.baseUrl, catalogTtlSeconds: config.composio.catalogTtlSeconds, catalogLimit: config.composio.catalogLimit });
 
   const db = open(config.dbFile);
   const api = createServer(db, { config, secret, router, idle: true });

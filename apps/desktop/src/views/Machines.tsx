@@ -12,7 +12,7 @@ import { useLoad } from "../hooks.ts";
 import { Machine, PairingLink, ServiceAdes, SandboxSizes, type Machine as MachineT, type SandboxSizes as Sizes, type ServiceAde } from "../schemas.ts";
 import { Button, Dialog, Logo, Notice, Status } from "../components/ui.tsx";
 import { Terminal } from "../components/Terminal.tsx";
-import { Grain } from "../components/Grain.tsx";
+import { E2bField } from "../components/E2bField.tsx";
 
 interface Props {
   machines: { data: MachineT[] | undefined; error: string | undefined };
@@ -66,7 +66,7 @@ export function MachinesView({ machines, selected, onSelect, onChanged }: Props)
       {machines.data?.length === 0 && !creating && (
         // The empty state is the one hero-like place in the app, so it takes the purple grain.
         <div className="empty-box">
-          <Grain tone="calm" mask="radial-gradient(ellipse 90% 90% at 50% 50%, #000 0%, transparent 85%)" />
+          <E2bField className="grain" tone="calm" mask="radial-gradient(ellipse 90% 90% at 50% 50%, #000 0%, transparent 85%)" />
           <p>No machines yet.</p>
         </div>
       )}

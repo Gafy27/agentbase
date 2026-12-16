@@ -2,7 +2,8 @@
 // file of its own, and this file never lets it fall back to either. Nothing here logs a key, a header or a request.
 
 import { Composio } from "@composio/core";
-import type { McpEndpoint, ToolRouter, ToolSession } from "./port.ts";
+import type { CatalogToolkit, McpEndpoint, ToolRouter, ToolSession } from "./port.ts";
+
 
 /** The part of an SDK session this control plane uses. The SDK's own type is wider. */
 interface SdkSession {
@@ -30,9 +31,24 @@ const wrap = (session: SdkSession): ToolSession => ({
 });
 
 /** The tool router over the Composio SDK, at the API base URL the config names. */
-export function sdkRouter({ apiKey, baseUrl }: { apiKey: string; baseUrl: string }): ToolRouter {
+export function sdkRouter({ apiKey, baseUrl, catalogTtlSeconds, catalogLimit }: { apiKey: string; baseUrl: string; catalogTtlSeconds: number; catalogLimit: number }): ToolRouter {
   const client = new Composio({ apiKey, baseURL: baseUrl });
+  // The catalog changes rarely and the app asks for it each time its Tools tab opens, so it is kept for a while.
+  let cached: { at: number; items: CatalogToolkit[] } | null = null;
   return {
+    async catalog() {
+      if (cached && Date.now() - cached.at < catalogTtlSeconds * 1000) return cached.items;
+      const toolkits = await client.toolkits.get({ sortBy: "alphabetically", limit: catalogLimit });
+      const items = toolkits
+        .map((t): CatalogToolkit => ({ slug: t.slug, name: t.name, logo: t.meta.logo ?? null, description: t.meta.description ?? null }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      cached = { at: Date.now(), items };
+      return items;
+    },
+    async connectedToolkits(userId) {
+      const page = await client.connectedAccounts.list({ userIds: [userId], statuses: ["ACTIVE"], limit: catalogLimit });
+      return [...new Set(page.items.map((account) => account.toolkit.slug))].sort();
+    },
     async toolkitExists(slug) {
       try {
         await client.toolkits.get(slug);
