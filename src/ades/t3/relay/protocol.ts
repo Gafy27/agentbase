@@ -17,6 +17,8 @@ export const Paths = {
 export const BOOTSTRAP_TOKEN_TYPE = "urn:t3:params:oauth:token-type:environment-bootstrap";
 /** `subject_token_type` of an access token: exchanging it renews the session that issued it. */
 export const ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
+/** The scope of a token the relay gives T3 Code when T3 asks for none. T3 0.1.16 requires a non-empty scope in the answer. */
+export const DEFAULT_TOKEN_SCOPE = "environment";
 export const TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
 
 /** The RPC protocol the relay asks T3 for, whatever protocol the client asked the relay for. */

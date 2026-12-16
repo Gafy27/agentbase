@@ -7,7 +7,7 @@ import { ADES } from "../../../ade/ades.ts";
 import { api } from "../api/index.ts";
 import { seg } from "../api/client.ts";
 import { ADE_MODULE, NODE_COMMAND } from "../constants.ts";
-import { desktopSettings } from "../tauri.ts";
+import { desktopSettings, openExternal } from "../tauri.ts";
 import { useLoad } from "../hooks.ts";
 import { Machine, PairingLink, ServiceAdes, SandboxSizes, type Machine as MachineT, type SandboxSizes as Sizes, type ServiceAde } from "../schemas.ts";
 import { Button, Dialog, Logo, Notice, Status } from "../components/ui.tsx";
@@ -203,6 +203,21 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
     }
   }
 
+  // Open on a paired ADE: pairs again (T3 Code's browser session needs a fresh link), then opens the link here, as InstaADE's Open does.
+  async function openAde(ade: ServiceAde) {
+    setBusy(`open-ade:${ade.name}`);
+    setError(undefined);
+    try {
+      const reply = await api.call("POST", `/machines/${seg(machine.name)}/pair-ade`, PairingLink, { ade: ade.name });
+      await openExternal(reply.link);
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function copy() {
     if (!pairing) return;
     try {
@@ -247,9 +262,18 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
         {ades?.map((ade) => (
           <li key={ade.name} className="item static">
             <span className="name">{ade.label}</span>
-            <span className="muted">{ade.desktop ? `Desktop app ${ade.desktop}` : "Not installed"}</span>
-            <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("install-ade", ade)}>Install</Button>
-            <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("pair-ade", ade)}>Pair again</Button>
+            {machine.paired_ades.includes(ade.name) ? (
+              <>
+                <span className="muted">Paired</span>
+                <Button variant="solid" disabled={!ade.desktop || busy !== null} onClick={() => openAde(ade)}>Open</Button>
+                <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("pair-ade", ade)}>Pair again</Button>
+              </>
+            ) : (
+              <>
+                <span className="muted">{ade.desktop ? `Desktop app ${ade.desktop}` : "Not installed"}</span>
+                <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("install-ade", ade)}>Install</Button>
+              </>
+            )}
           </li>
         ))}
       </ul>

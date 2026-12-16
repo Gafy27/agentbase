@@ -8,7 +8,7 @@ import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
 import { RANDOM_BYTES, type RelaySettings } from "../../../config.ts";
 import { newKey, proof } from "./dpop.ts";
-import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, JsonObject, LOCAL_QUERY, parsePairingOutput, Paths, Refusal, RPC_PROTOCOL, TOKEN_EXCHANGE, TokenAnswer, TokenForm } from "./protocol.ts";
+import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, DEFAULT_TOKEN_SCOPE, JsonObject, LOCAL_QUERY, parsePairingOutput, Paths, Refusal, RPC_PROTOCOL, TOKEN_EXCHANGE, TokenAnswer, TokenForm } from "./protocol.ts";
 
 const LOOPBACK = "127.0.0.1";
 /** The form field the relay names itself by in a token exchange. It is for T3's log, not a credential. */
@@ -386,7 +386,8 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   }
 
   async function issueToken(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const form = TokenForm.safeParse(Object.fromEntries(new URLSearchParams((await readBody(req)).toString())));
+    const fields = new URLSearchParams((await readBody(req)).toString());
+    const form = TokenForm.safeParse(Object.fromEntries(fields));
     if (!form.success || code.spent || code.expiresAt <= Date.now() || !same(form.data.subject_token, code.value)) {
       sendJson(res, 400, { error: "invalid_grant" });
       return;
@@ -395,7 +396,9 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     const value = randomBytes(RANDOM_BYTES).toString("hex");
     prune(clientTokens);
     clientTokens.set(value, Date.now() + clientTokenMs);
-    sendJson(res, 200, { access_token: value, issued_token_type: ACCESS_TOKEN_TYPE, token_type: "Bearer", expires_in: settings.clientTokenSeconds });
+    // T3 0.1.16 also requires a non-empty scope; the scope T3 asked for is echoed, else the default.
+    const scope = fields.get("scope")?.trim() || DEFAULT_TOKEN_SCOPE;
+    sendJson(res, 200, { access_token: value, issued_token_type: ACCESS_TOKEN_TYPE, token_type: "Bearer", expires_in: settings.clientTokenSeconds, scope });
   }
 
   /**
@@ -424,7 +427,8 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       const up = await fetch(target, { method: req.method, headers, body: body.length > 0 ? body : undefined, signal: AbortSignal.timeout(callMs) });
       const answer: Record<string, string> = {};
       up.headers.forEach((value, name) => {
-        if (!RESPONSE_DROP.has(name)) answer[name] = value;
+        // The relay answers CORS itself (in handle), so the sandbox's own access-control headers are not passed on.
+        if (!RESPONSE_DROP.has(name) && !name.startsWith("access-control-")) answer[name] = value;
       });
       res.writeHead(up.status, answer);
       res.end(Buffer.from(await up.arrayBuffer()));
@@ -435,6 +439,18 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const { pathname } = new URL(req.url ?? "/", base);
+    // T3 Code's page calls the relay from its own origin, so the browser needs these headers on every answer. Its preflight carries no
+    // token, so it is answered here, before any check.
+    res.setHeader("access-control-allow-origin", "*");
+    res.setHeader("access-control-expose-headers", "etag");
+    if (req.method === "OPTIONS") {
+      res.setHeader("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+      res.setHeader("access-control-allow-headers", String(req.headers["access-control-request-headers"] ?? "*"));
+      res.setHeader("access-control-max-age", "600");
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     if (req.method === "GET" && pathname === Paths.environment) {
       if (descriptor === null) return sendText(res, 503, "T3 has not described itself yet");
       return sendJson(res, 200, descriptor);
@@ -445,7 +461,8 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       if (session === null) return sendText(res, 503, "T3 has not described its session yet");
       return sendJson(res, 200, { ...session, expiresAt: new Date(Date.now() + clientTokenMs).toISOString() });
     }
-    if (req.method === "POST" && pathname === Paths.ticket) {
+    // T3 0.1.16 asks for a ticket per use: /api/auth/websocket-ticket/rpc. Those are the relay's too, or the socket is refused.
+    if (req.method === "POST" && (pathname === Paths.ticket || pathname.startsWith(`${Paths.ticket}/`))) {
       if (!authorized(req)) return sendJson(res, 401, { error: "unauthorized" });
       const ticket = randomBytes(RANDOM_BYTES).toString("hex");
       const expiresAt = Date.now() + ticketMs;
@@ -467,7 +484,8 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     const url = new URL(req.url ?? "/", base);
     if (url.pathname !== Paths.socket) return refuse(socket, 404, "Not Found");
     const ticket = url.searchParams.get("wsTicket");
-    if (!((ticket !== null && takeTicket(ticket)) || authorized(req))) return refuse(socket, 401, "Unauthorized");
+    const ok = (ticket !== null && takeTicket(ticket)) || authorized(req);
+    if (!ok) return refuse(socket, 401, "Unauthorized");
     sockets.handleUpgrade(req, socket, head, (down) => attach(down, url.searchParams));
   });
 

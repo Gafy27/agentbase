@@ -68,5 +68,5 @@ export async function listenPty(handlers: PtyHandlers): Promise<UnlistenFn[]> {
 export const listenSelectMachine = (onSelect: (name: string) => void): Promise<UnlistenFn> =>
   listen(EVENTS.tray, (e) => onSelect(SelectMachine.parse(e.payload)));
 
-/** Opens a web link in the person's browser. Only https and http links are sent; the webview cannot open one by itself. */
-export const openExternal = (url: string) => openUrl(z.string().url().regex(/^https?:\/\//).parse(url));
+/** Opens a web link, or a T3 Code pairing link, in its app. Only https, http and t3code links are sent; the webview cannot open one by itself. */
+export const openExternal = (url: string) => openUrl(z.string().url().regex(/^(https?|t3code):\/\//).parse(url));

@@ -1,7 +1,20 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window may call the shell's own commands, the core APIs it needs, and open web links in the browser. It cannot open other windows or files.",
-  "windows": ["main"],
-  "permissions": ["core:default", "opener:default"]
+  "description": "The main window may call the shell's own commands, the core APIs it needs, and open web links and T3 Code pairing links in their apps. It cannot open other windows or files.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "opener:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "t3code://*"
+        }
+      ]
+    }
+  ]
 }
