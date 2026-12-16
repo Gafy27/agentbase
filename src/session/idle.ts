@@ -14,7 +14,7 @@
 // runs: the disk (and, on most providers, the memory) is kept, and the next session, turn or resume starts it again.
 
 import { activityLines, ACTIVITY_MARK, readActivityVerdict, serviceSettings } from "../ades/core.ts";
-import { serviceAdeNamed } from "../ades/registry.ts";
+import { pairAdeNamed } from "../ades/registry.ts";
 import { sandboxNamed } from "../sandbox/index.ts";
 import { DEFAULT_CONNECTION, ProviderName } from "../sandbox/record.ts";
 import { pairedAdesOf, type MachineRow } from "../storage/entities.ts";
@@ -35,7 +35,7 @@ export function activityScript(ades: string[], cfg: Config, provider: Parameters
   return [
     `if command -v tmux >/dev/null 2>&1; then tmux list-sessions -F '${TMUX_MARK} #{session_attached} #{session_activity}' 2>/dev/null || true; fi`,
     ...ades.map((name) => {
-      const def = serviceAdeNamed(name);
+      const def = pairAdeNamed(name);
       return activityLines(def, serviceSettings(def, cfg, provider));
     }),
     "true",

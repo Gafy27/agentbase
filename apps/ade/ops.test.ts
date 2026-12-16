@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { adeNamed, ADES } from "./ades.ts";
+import { terminalAdeNamed, TERMINAL_ADES } from "../../src/ades/registry.ts";
 import { installAde, pauseSandbox, startSandbox } from "./ops.ts";
 
 /** A driver that records each call, so a test can see what the module asked the sandbox to do. */
@@ -35,14 +35,14 @@ test("pause suspends the sandbox", async () => {
 
 test("install runs the ADE's install command in that sandbox", async () => {
   const { driver, calls } = fakeDriver();
-  await installAde(driver, "sbx-1", adeNamed("herdr"));
+  await installAde(driver, "sbx-1", terminalAdeNamed("herdr"));
   assert.equal(calls.length, 1);
   assert.ok(calls[0].startsWith("exec sbx-1 "));
   assert.ok(calls[0].includes("herdr.dev/install.sh"));
 });
 
 test("an unknown ADE name lists the ones there are", () => {
-  assert.throws(() => adeNamed("nope"), /herdr/);
-  assert.equal(adeNamed("herdr").name, "herdr");
-  assert.ok(ADES.length >= 1);
+  assert.throws(() => terminalAdeNamed("nope"), /herdr/);
+  assert.equal(terminalAdeNamed("herdr").name, "herdr");
+  assert.ok(TERMINAL_ADES.length >= 1);
 });

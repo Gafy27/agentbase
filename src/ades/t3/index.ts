@@ -1,6 +1,6 @@
-// T3 Code as a service ADE (src/ades/core.ts). Everything T3 specific is here: the release artifact, the probe and preload files, the launch
-// and pairing commands, the link format, the DPoP version rule, and where the desktop app's CLI is. The numbers (port, prefix, unit, release
-// base, pairing label) are in config (`ades.t3`).
+// T3 Code as a paired app (src/ades/core.ts, kind `pair`). Everything T3 specific is here: the release artifact, the probe and preload files,
+// the launch and pairing commands, the link format, the DPoP version rule, where the desktop app's CLI is, and its relay (./relay). Its
+// numbers (port, prefix, release base, relay limits) are its defaults in ./settings.ts, which a person's `ades.t3` block overrides.
 
 import { execFile } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
@@ -8,11 +8,16 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import type { ServiceAde } from "../../config.ts";
-import { compareVersions, parseVersion, Version, type ServiceAdeDef } from "../core.ts";
+import type { Config } from "../../config.ts";
+import { compareVersions, parseVersion, Version, type ServiceAde, type ServiceAdeDef } from "../core.ts";
 import { pairingCommand } from "./relay/protocol.ts";
+import { RelayHub } from "./relay/index.ts";
+import { T3_DEFAULTS, t3Relay } from "./settings.ts";
 
 const run = promisify(execFile);
+
+/** The scheme of T3 Code's pairing link. The desktop app opens a link of this scheme and no other. */
+const T3_SCHEME = "t3code";
 
 /** The first T3 whose desktop app pairs with DPoP and whose server asks for it (both advertise `accessTokenRenewal`). */
 export const DPOP_SINCE = "0.1.11-nightly.20261118.4903";
@@ -30,10 +35,12 @@ const PreloadFile = "forwarded-host.cjs";
 const CodeLine = z.string().regex(/^[^\s]+$/);
 
 export const t3: ServiceAdeDef = {
+  kind: "pair",
   name: "t3",
+  defaults: T3_DEFAULTS,
+  scheme: T3_SCHEME,
   label: "T3 Code",
   removeFrom: "Settings → Environments",
-  settings: (cfg) => cfg.ades.t3,
   // Builds before agentbase was open-sourced named the unit after InstaBox and put the probe in InstaBox's activity directory everywhere.
   legacy: { units: ["t3-instabox"], probeDirs: ["/usr/local/lib/instabox/activity.d"] },
   artifact: (version: Version) => `t3-${version}-linux-x64.tar.gz`,
@@ -56,18 +63,17 @@ export const t3: ServiceAdeDef = {
     return CodeLine.safeParse(code).success ? code : null;
   },
   link(publicUrl: string, code: string): string {
-    return `t3code://pair?pairingUrl=${encodeRust(`${publicUrl.replace(/\/+$/, "")}/pair#token=${code}`)}`;
+    return `${T3_SCHEME}://pair?pairingUrl=${encodeRust(`${publicUrl.replace(/\/+$/, "")}/pair#token=${code}`)}`;
   },
   dpop: (desktop: Version, server: Version | null) => {
     const since = Version.parse(DPOP_SINCE);
     return compareVersions(desktop, since) >= 0 && server !== null && compareVersions(server, since) >= 0;
   },
-  desktopVersion: (cfg) => desktopT3Version(cfg.ades.t3.versionSeconds),
-  relay: (hub) => ({
-    takes: (desktop) => hub.takes(desktop),
-    pairing: (svc) => pairingCommand(svc.pairLabel, hub.settings.pairingTtlMinutes),
-    start: (sandbox, upstream, ops) => hub.start(sandbox, upstream, ops),
-  }),
+  desktopVersion: (settings) => desktopT3Version(settings.versionSeconds),
+  relay: {
+    create: (cfg: Config, key: Buffer) => new RelayHub({ dir: join(cfg.dataDir, "relay"), settings: t3Relay(cfg), callMs: cfg.timeouts.providerCallSeconds * 1000, key }),
+    pairing: (svc, cfg: Config) => pairingCommand(svc.pairLabel, t3Relay(cfg).pairingTtlMinutes),
+  },
 };
 
 /** Percent-encodes every byte but the unreserved ones, as the desktop app's own link does. */

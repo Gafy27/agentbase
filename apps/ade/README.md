@@ -3,7 +3,7 @@
 Opens an ADE (such as Herdr) in a sandbox that the server already has, from this terminal. It reads the server's machines and provider keys from the server's database and config, and writes nothing to them.
 
 ```
-node apps/ade/cli.ts ades                          # the ADEs there are
+node apps/ade/cli.ts ades                          # the terminal ADEs there are
 node apps/ade/cli.ts machines                      # the server's machines that have a sandbox
 node apps/ade/cli.ts open e2b-dev2 --ade herdr     # start it, install the ADE, open it in this terminal
 node apps/ade/cli.ts down e2b-dev2                 # pause it
@@ -13,7 +13,7 @@ Create the machine in agentbase first. This module opens and pauses existing san
 
 ## Layout
 
-- `ades.ts`: the ADE records. Adding an ADE is one entry in `ADES`: a name, a label the desktop app shows, an install command and a launch command.
+- The ADEs are not listed here. Terminal ADEs come from `src/ades/registry.ts` (one folder under `src/ades/<name>/` and one line in `ADES`): a name, a label, an install command and a launch command.
 - `state.ts`: reads machines and sealed provider keys from the server's database, using the server's seal key. Read-only.
 - `ops.ts`: start, pause and install, through the sandbox driver.
 - `terminal.ts`: the terminal. A provider with SSH credentials gets `ssh -t`; a provider with a pty gets its pty. Anything else is refused.

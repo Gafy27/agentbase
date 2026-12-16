@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Config } from "../../../config.ts";
+import { t3Relay } from "../settings.ts";
 import { RelayHub } from "./index.ts";
 
 const config = Config.parse({});
-const settings = config.ades.t3.relay;
+const settings = t3Relay(config);
 const callMs = config.timeouts.providerCallSeconds * 1000;
 const key = randomBytes(32);
 
@@ -48,9 +49,9 @@ test("the relay is used for the tested desktop versions only, unless enabled is 
   try {
     assert.equal(hubIn(dir).takes("0.1.13"), true);
     assert.equal(hubIn(dir).takes("0.1.12"), false);
-    const any = Config.parse({ ades: { t3: { relay: { enabled: "any" } } } }).ades.t3.relay;
+    const any = t3Relay(Config.parse({ ades: { t3: { relay: { enabled: "any" } } } }));
     assert.equal(hubIn(dir, any).takes("0.1.12"), true);
-    const off = Config.parse({ ades: { t3: { relay: { enabled: false } } } }).ades.t3.relay;
+    const off = t3Relay(Config.parse({ ades: { t3: { relay: { enabled: false } } } }));
     assert.equal(hubIn(dir, off).takes("0.1.13"), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });

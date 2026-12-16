@@ -105,6 +105,16 @@ test("a connection's key is sealed on arrival and never returned; the connectors
   assert.equal((await call("POST", "/connections", { connector: "mcp", key: "mcp-key" })).status, 404, "MCP servers are Composio tools now");
 });
 
+test("the ADE list is one list for every kind: a paired app names its scheme and where it lists machines, a terminal ADE is only its name", async (t) => {
+  const { call } = await setupWith(t);
+  const ades = (await call("GET", "/ades")).body as { name: string; kind: string; scheme?: string; removeFrom?: string }[];
+  assert.deepEqual(ades.map((a) => [a.name, a.kind]), [["t3", "pair"], ["herdr", "terminal"], ["amp", "terminal"]]);
+  const t3 = ades[0]!;
+  assert.equal(t3.scheme, "t3code");
+  assert.equal(typeof t3.removeFrom, "string");
+  assert.equal(ades[1]!.scheme, undefined, "a terminal ADE has no pairing link");
+});
+
 test("GitHub is a token connection like Bitbucket; the connector list names the kinds", async (t) => {
   const call = await setup(t);
   const kinds = (await call("GET", "/connectors")).body.map((c: { name: string; connect: string }) => [c.name, c.connect]);

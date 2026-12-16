@@ -49,7 +49,7 @@ client.
 | Git forges | `gitProviders` in [`src/connectors/git/registry.ts`](../src/connectors/git/registry.ts) | `src/connectors/git/<name>.ts` | [connectors.md](connectors.md#adding-a-git-provider) |
 | Connectors | `registry` in [`src/connectors/registry.ts`](../src/connectors/registry.ts) | `src/connectors/<name>/` | [connectors.md](connectors.md#adding-a-git-connector) |
 | ACP client profiles | `profiles` in [`src/acp/profiles/index.ts`](../src/acp/profiles/index.ts) | `src/acp/profiles/<id>.ts` | [acp.md](acp.md#adding-a-client) |
-| Service ADEs | `SERVICE_ADES` in [`src/ades/registry.ts`](../src/ades/registry.ts) | `src/ades/<name>/` | [acp.md](acp.md#service-ades) |
+| ADEs (paired apps and terminal apps) | `ADES` in [`src/ades/registry.ts`](../src/ades/registry.ts) | `src/ades/<name>/` | [acp.md](acp.md#ades) |
 
 The API lists these registries (`GET /sandbox-providers`, `GET /agents`, `GET /connectors`, `GET /ades`), so the
 CLI and the desktop app keep no copy of their own.
@@ -129,8 +129,8 @@ Headless turns are implemented for Claude Code. Codex and Grok run as interactiv
 ## Desktop app
 
 [`apps/desktop`](../apps/desktop) is a Tauri app over the same API. It reads `config.json` from the same data directory
-and lists providers, agents and forges from the server. [`apps/ade`](../apps/ade) holds launchers that open an external
-ADE against a machine.
+and lists providers, agents, forges and ADEs from the server. [`apps/ade`](../apps/ade) opens a terminal ADE in a machine's
+terminal from this computer; it reads the same registry.
 
 ## Security model
 

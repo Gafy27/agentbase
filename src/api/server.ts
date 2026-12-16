@@ -3,7 +3,6 @@
 
 import { timingSafeEqual } from "node:crypto";
 import { createServer as httpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { join } from "node:path";
 import { json } from "node:stream/consumers";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
@@ -40,9 +39,8 @@ import { serveTerminal, sshAttach } from "../session/terminal.ts";
 import { RepoUrl } from "../session/workspace.ts";
 import { dockerfileText, memoryBuildLock } from "../sandbox/provision.ts";
 import { DeviceHub, DeviceResult, hashToken, newDeviceToken } from "./device.ts";
-import { SERVICE_ADES, ServiceAdeName, serviceAdeNamed } from "../ades/registry.ts";
-import { RelayHub } from "../ades/t3/relay/index.ts";
-import { installService, pairService, serviceSettings } from "../ades/core.ts";
+import { ADES, PairAdeName, pairAdeNamed, relayHubsOf, type AdeDef } from "../ades/registry.ts";
+import { installService, pairService, relayFlowOf, serviceSettings, settingsOf, type AdeRelay } from "../ades/core.ts";
 import { syncAdeGit } from "../ades/git.ts";
 import { keepAdeLogins, syncAdeLogins } from "../ades/logins.ts";
 import { isGitProvider } from "../connectors/git/registry.ts";
@@ -80,7 +78,7 @@ const TurnSessionBody = z.looseObject({
   .refine((b) => (b.bundle === undefined) === (b.base_sha === undefined), "a bundle comes with its base_sha, and a base_sha with a bundle");
 const AgentTurnBody = z.strictObject({ text: z.string().min(1) });
 const AgentModelBody = z.strictObject({ model: z.string().min(1) });
-const AdeBody = z.strictObject({ ade: ServiceAdeName });
+const AdeBody = z.strictObject({ ade: PairAdeName });
 /** Where a stream starts, and the one turn it follows when it names one (a prompt follows its own turn). */
 const EventsQuery = z.object({ after: z.coerce.number().int().nonnegative().default(0), turn: z.uuid().optional() });
 const EVENT_STREAM = "text/event-stream";
@@ -101,8 +99,8 @@ interface Ctx {
   /** A device call's machine id, set only when the device's own token was presented (src/api/device.ts). */
   device: string | null; hub: DeviceHub; pollMs: number;
   agent: Agent;
-  /** The relays that pair T3 Code through this computer (src/ades/t3/relay). */
-  relays: RelayHub;
+  /** The relays the paired apps pair through on this computer, by ADE name (src/ades/registry.ts relayHubsOf). */
+  relays: Map<string, AdeRelay>;
 }
 
 const body = <T extends z.ZodType>(c: Ctx, schema: T) => json(c.req).then((raw) => schema.parse(raw));
@@ -142,7 +140,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     const machine = getMachine(c.db, c.user, c.id);
     destroyMachine(c.db, c.user, c.id);
     // A deleted sandbox's relay stops, so its port stops listening (the port itself is kept: src/ades/t3/relay/hub.ts).
-    if (machine.provider_sandbox_id !== null) await c.relays.stop(machine.provider_sandbox_id);
+    if (machine.provider_sandbox_id !== null) for (const relay of c.relays.values()) await relay.stop(machine.provider_sandbox_id);
     return [204, undefined];
   },
 
@@ -266,8 +264,8 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [204, undefined];
   },
 
-  // Service ADEs (src/ades/core.ts): each one's name, its label, and the version of its desktop app on this computer (null when none).
-  "GET /ades": async (c) => [200, await Promise.all(SERVICE_ADES.map(async (a) => ({ name: a.name, label: a.label, removeFrom: a.removeFrom, desktop: await a.desktopVersion(c.config) })))],
+  // ADEs (src/ades/registry.ts): each one's name, label and kind, and for a paired app its desktop version on this computer (null when none).
+  "GET /ades": async (c) => [200, await Promise.all(ADES.map((a) => adeView(a, c.config)))],
   // Installs a service ADE on a machine at the desktop app's version, pairs it, and returns the pairing link once. Nothing stores the link.
   "POST /machines/:id/install-ade": async (c) => [200, { link: await adeLink(c, true) }],
   // Creates a new pairing link for an ADE already on the machine. It never installs or restarts the ADE while it is busy.
@@ -322,7 +320,16 @@ async function keepRunningAdeLogins(c: Ctx): Promise<void> {
   }
 }
 
-/** Installs (or only pairs) a service ADE on the machine named in the path, and records the pairing. The link goes back to the caller only. */
+/**
+ * What GET /ades lists for one ADE: its name, label and kind. A paired app also has where it lists machines (for a delete's note), the
+ * scheme its pairing link uses (what the desktop app may open), and the version of its desktop app on this computer (null when none).
+ */
+async function adeView(def: AdeDef, cfg: Config) {
+  if (def.kind === "terminal") return { name: def.name, label: def.label, kind: def.kind };
+  return { name: def.name, label: def.label, kind: def.kind, removeFrom: def.removeFrom, scheme: def.scheme, desktop: await def.desktopVersion(settingsOf(def, cfg)) };
+}
+
+/** Installs (or only pairs) a paired ADE on the machine named in the path, and records the pairing. The link goes back to the caller only. */
 async function adeLink(c: Ctx, install: boolean): Promise<string> {
   const { ade } = await body(c, AdeBody);
   // Held while it pairs, so the idle check does not pause the machine under it (src/session/hold.ts).
@@ -330,15 +337,15 @@ async function adeLink(c: Ctx, install: boolean): Promise<string> {
 }
 
 async function adeLinkHeld(c: Ctx, ade: string, install: boolean): Promise<string> {
-  const def = serviceAdeNamed(ade);
+  const def = pairAdeNamed(ade);
   const machine = getMachine(c.db, c.user, c.id);
-  const desktop = await def.desktopVersion(c.config);
+  const desktop = await def.desktopVersion(settingsOf(def, c.config));
   if (desktop === null) throw new ConflictError(`${def.label} is not installed on this computer: install its desktop app first`);
   const adapter = adapterOf(c.db, c.session, c.user, machine);
   const id = await runningSandbox(c.db, c.session, adapter, c.user, machine);
   // The pairing label is the machine's name, so T3 shows each machine's environment under its own name (not one shared default).
   const svc = { ...serviceSettings(def, c.config, sandboxNamed(machine.provider)), pairLabel: machine.name };
-  const input = { ops: adapter, provider: machine.provider, supervisor: sandboxNamed(machine.provider).supervisor, id, def, svc, desktop, relay: def.relay?.(c.relays) };
+  const input = { ops: adapter, provider: machine.provider, supervisor: sandboxNamed(machine.provider).supervisor, id, def, svc, desktop, relay: relayFlowOf(def, c.config, c.relays.get(def.name)) };
   // The agents the ADE starts are signed in with the user's stored logins, before the ADE (re)starts and checks them (src/ades/logins.ts).
   // A failure here does not stop the pairing: the ADE still runs, and the next session, turn or pairing syncs again.
   await syncAdeLogins(c.db, c.session.secret, c.user, (command) => adapter.run(id, command))
@@ -458,9 +465,9 @@ const tokenMatches = (given: string, token: string | undefined): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
-export function createServer(db: Db, { config, secret, probe = checkKey, router = null, sandbox = sandboxAdapters(config), hub = new DeviceHub(), relays = new RelayHub({ dir: join(config.dataDir, "relay"), settings: config.ades.t3.relay, callMs: config.timeouts.providerCallSeconds * 1000, key: secret }), idle = false }:
+export function createServer(db: Db, { config, secret, probe = checkKey, router = null, sandbox = sandboxAdapters(config), hub = new DeviceHub(), relays = relayHubsOf(config, secret), idle = false }:
   {
-    config: Config; secret: Buffer; probe?: Probe; router?: ToolRouter | null; sandbox?: Adapters["sandbox"]; hub?: DeviceHub; relays?: RelayHub;
+    config: Config; secret: Buffer; probe?: Probe; router?: ToolRouter | null; sandbox?: Adapters["sandbox"]; hub?: DeviceHub; relays?: Map<string, AdeRelay>;
     /** Runs the idle check, which pauses the user's idle sandboxes (src/session/idle.ts), while the server is open. The server process sets it. */
     idle?: boolean;
   }): Server {
@@ -538,7 +545,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, router 
     server.on("close", () => {
       check.stop();
       sweep.stop();
-      void relays.close();
+      for (const relay of relays.values()) void relay.close();
     });
   }
   return server;

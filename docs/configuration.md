@@ -96,9 +96,12 @@ that are not secrets.
 | `vercel.region` | the project's | Optional. |
 | `vercel.sessionMinutes` | `45` | How long one Vercel sandbox session runs before Vercel stops it (Hobby allows 45, Pro up to 1440). The disk is kept. |
 
-## Service ADEs (`ades.t3`)
+## Service ADEs (`ades.<name>`)
 
-Settings for the T3 Code server that the desktop app can install on a machine (see [acp.md](acp.md)).
+`ades` holds one block per ADE, keyed by its name. The config schema names no ADE: each paired ADE's folder declares its defaults
+(T3 Code's are in [`src/ades/t3/settings.ts`](../src/ades/t3/settings.ts)) and checks its block with its own zod schema, when it is used.
+A block with a value the schema refuses stops the server at start, or fails the call that uses it. The keys below are T3 Code's
+(`ades.t3`), which is the only paired ADE today. A terminal ADE (Herdr, Amp) has no block.
 
 | Key | Default | Meaning |
 |---|---|---|

@@ -1,17 +1,46 @@
 // Service ADEs: an app that runs on a sandbox as a systemd unit on a fixed port, and is paired with the desktop app by a link. The machinery
 // is the same for every such ADE: install a pinned version under a prefix, link its binary onto PATH, run it as a unit that restarts only
 // while its probe says it is idle, publish its port, and make a pairing link. An ADE's own facts (its artifact, probe, launch and pairing
-// commands, and link format) are in its folder (src/ades/<name>/index.ts); its numbers are in config (src/config.ts, `ades`). The scripts
+// commands, and link format) are in its folder (src/ades/<name>/index.ts); its numbers are its defaults there, which config's block over them (settingsOf). The scripts
 // are pure functions of those, so the tests read their text, and the flows take a small set of sandbox calls, so a fake tests them.
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { Config, ServiceAde, ServiceAdeSettings } from "../config.ts";
+import { MAX_PORT, type Config } from "../config.ts";
 import type { PortAddress } from "../sandbox/port.ts";
 import type { Supervisor } from "../sandbox/sandbox.ts";
 import { quote } from "../sandbox/shell.ts";
 import { AGENT_LIST } from "../agents/registry.ts";
-import type { RelayHub, RelayOps } from "./t3/relay/index.ts";
+import type { RelayOps } from "./t3/relay/index.ts";
+
+const Positive = z.number().int().positive();
+
+/** A paired app's settings: where it lives on the sandbox, its unit and port, the releases it is downloaded from, and its pairing label. */
+export const ServiceAdeSettingsSchema = z.object({
+  prefix: z.string().min(1),
+  bin: z.string().min(1),
+  /** The systemd unit name. Unset: agentbase-<ade name>. A unit an older build installed under another name is moved (ServiceAdeDef.legacy). */
+  unit: z.string().min(1).optional(),
+  port: Positive.max(MAX_PORT),
+  /** The project directory the server runs in. Made by the launcher. A shell word: `$HOME` is expanded on the sandbox. */
+  workdir: z.string().min(1).default("$HOME/workspace"),
+  /** Where the idle probe is installed. Unset: the provider's own activity directory when it has one (InstaBox), else agentbase's. */
+  probeDir: z.string().min(1).optional(),
+  releases: z.url(),
+  pairLabel: z.string().min(1).default("agentbase"),
+  /** How long a `--version` may take before it counts as not answering. */
+  versionSeconds: Positive.default(5),
+  /** How long the setup waits for the server to answer after its unit starts. */
+  startSeconds: Positive.default(60),
+});
+export type ServiceAdeSettings = z.output<typeof ServiceAdeSettingsSchema>;
+/** One paired app's settings with the unit and the probe directory chosen (serviceSettings). */
+export type ServiceAde = ServiceAdeSettings & { unit: string; probeDir: string };
+
+/** A paired app's settings for a config: its defaults, with its block of config (`ades.<name>`) over them. Throws when a value is not valid. */
+export function settingsOf(def: Pick<ServiceAdeDef, "name" | "defaults">, cfg: Config): ServiceAdeSettings {
+  return ServiceAdeSettingsSchema.parse({ ...def.defaults, ...cfg.ades[def.name] });
+}
 
 /** A version an install script may name: semver's shape, with only characters that are safe in a shell word. */
 export const Version = z.string().regex(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/, "must be a version such as 0.1.12 or 0.1.11-nightly.20261118.4903");
@@ -45,11 +74,18 @@ export const PATH_FILE = "path";
 export const PUBLIC_URL_ENV = "AGENTBASE_PUBLIC_URL_FILE";
 
 /** One service ADE's own facts. Its folder exports one of these; the numbers it runs with come from config. */
+/**
+ * One paired app's own facts, the `pair` kind of ADE (src/ades/registry.ts). Its folder exports one of these. Its numbers are its defaults,
+ * which a person's block in config (`ades.<name>`) overrides.
+ */
 export interface ServiceAdeDef {
+  readonly kind: "pair";
   /** The config key (`ades.<name>`). Lowercase letters, digits and dashes. It names the unit, the probe and the data directory. */
   readonly name: string;
-  /** This ADE's block of the config (src/config.ts `ades`). The unit and probe directory are chosen by serviceSettings. */
-  settings(cfg: Config): ServiceAdeSettings;
+  /** The settings it starts from. Every value is one the schema accepts, so an ADE with a new port or prefix changes only here. */
+  readonly defaults: Partial<z.input<typeof ServiceAdeSettingsSchema>>;
+  /** The scheme of its pairing link (`<scheme>://...`). The desktop app opens a link of this scheme and no other. */
+  readonly scheme: string;
   /**
    * Names an older build installed this ADE under, which the root step moves away from: a systemd unit of another name is stopped and
    * removed before the current one starts, and the probe is removed from another directory. Absent when there were none.
@@ -92,10 +128,25 @@ export interface ServiceAdeDef {
   link(publicUrl: string, code: string): string;
   /** True when pairing uses DPoP, which needs the sandbox's current setup (its preload). Absent: pairing never needs the setup. */
   readonly dpop?: (desktop: Version, server: Version | null) => boolean;
-  /** The relay this ADE pairs through on this computer, for the desktop versions it takes (src/ades/t3/relay). Absent: no relay. */
-  readonly relay?: (hub: RelayHub) => RelayFlow;
+  /**
+   * The relay this ADE pairs through on this computer (src/ades/t3/relay for T3 Code). The server creates one per ADE that has one, and the
+   * pairing flow uses it for the desktop versions it takes (relayFlowOf). Absent: no relay.
+   */
+  readonly relay?: {
+    create(cfg: Config, key: Buffer): AdeRelay;
+    /** The command that prints the relay's pairing credential, for this paired app's settings. */
+    pairing(svc: ServiceAde, cfg: Config): string;
+  };
   /** The desktop app's version on this computer, or null when it is not installed. */
-  desktopVersion(cfg: Config): Promise<Version | null>;
+  desktopVersion(settings: ServiceAdeSettings): Promise<Version | null>;
+}
+
+/** A relay a paired app pairs through (src/ades/t3/relay/hub.ts is one): it takes a desktop version, starts a sandbox's relay and stops it. */
+export interface AdeRelay {
+  takes(desktop: string): boolean;
+  start(sandbox: string, upstream: string, ops: RelayOps): Promise<{ url: string; code: string }>;
+  stop(sandbox: string): Promise<void>;
+  close(): Promise<void>;
 }
 
 /** Where an idle probe goes on a provider with no activity directory of its own. agentbase's own path on the sandbox. */
@@ -106,7 +157,7 @@ export const AGENTBASE_PROBE_DIR = "/usr/local/lib/agentbase/activity.d";
  * the provider's own activity directory, else AGENTBASE_PROBE_DIR) chosen.
  */
 export function serviceSettings(def: ServiceAdeDef, cfg: Config, provider: { activityProbeDir?(cfg: Config): string }): ServiceAde {
-  const own = def.settings(cfg);
+  const own = settingsOf(def, cfg);
   return { ...own, unit: own.unit ?? `agentbase-${def.name}`, probeDir: own.probeDir ?? provider.activityProbeDir?.(cfg) ?? AGENTBASE_PROBE_DIR };
 }
 
@@ -560,6 +611,17 @@ export interface RelayFlow {
   takes(desktop: Version): boolean;
   pairing(svc: ServiceAde): string;
   start(sandbox: string, upstream: string, ops: RelayOps): Promise<{ url: string; code: string }>;
+}
+
+/** The relay flow a pairing uses, from the ADE's relay and the hub the server holds for it. Absent when the ADE has no relay. */
+export function relayFlowOf(def: ServiceAdeDef, cfg: Config, hub: AdeRelay | undefined): RelayFlow | undefined {
+  if (!def.relay || !hub) return undefined;
+  const relay = def.relay;
+  return {
+    takes: (desktop) => hub.takes(desktop),
+    pairing: (svc) => relay.pairing(svc, cfg),
+    start: (sandbox, upstream, ops) => hub.start(sandbox, upstream, ops),
+  };
 }
 
 export interface FlowInput {

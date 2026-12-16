@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { Config } from "../../../config.ts";
+import { t3Relay } from "../settings.ts";
 import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, RPC_PROTOCOL, RPC_PROTOCOL_HEADER, TOKEN_EXCHANGE } from "./protocol.ts";
 import { startRelay, type Relay, type RelayOps } from "./index.ts";
 import type { Credential } from "./relay.ts";
@@ -169,7 +170,7 @@ async function freePort(): Promise<number> {
 
 /** The relay's settings, as the config schema reads them, with the timings the tests need. */
 function settings(relay: Record<string, unknown> = {}) {
-  return Config.parse({ ades: { t3: { relay: { idleMs: IDLE_MS, pingMs: PING_MS, silenceMs: SILENCE_MS, busyRecheckMs: BUSY_RECHECK_MS, ...relay } } } }).ades.t3.relay;
+  return t3Relay(Config.parse({ ades: { t3: { relay: { idleMs: IDLE_MS, pingMs: PING_MS, silenceMs: SILENCE_MS, busyRecheckMs: BUSY_RECHECK_MS, ...relay } } } }));
 }
 
 async function startAgainst(fake: Awaited<ReturnType<typeof fakeT3>>, relay: Record<string, unknown> = {}) {

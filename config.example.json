@@ -51,32 +51,7 @@
     "architecture": "amd64",
     "sessionMinutes": 45
   },
-  "ades": {
-    "t3": {
-      "prefix": "/opt/t3",
-      "bin": "/usr/local/bin/t3",
-      "port": 3774,
-      "workdir": "$HOME/workspace",
-      "releases": "https://github.com/pingdotgg/t3code/releases/download",
-      "pairLabel": "agentbase",
-      "versionSeconds": 5,
-      "startSeconds": 60,
-      "relay": {
-        "enabled": true,
-        "portBase": 37800,
-        "testedVersions": ["0.1.13"],
-        "idleMs": 90000,
-        "busyRecheckMs": 30000,
-        "pingMs": 10000,
-        "silenceMs": 30000,
-        "renewBeforeMs": 600000,
-        "pairingTtlMinutes": 5,
-        "drainMs": 10000,
-        "clientTokenSeconds": 31536000,
-        "ticketSeconds": 300
-      }
-    }
-  },
+  "ades": {},
   "agents": {},
   "image": {
     "args": {}

@@ -6,7 +6,8 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { MAX_PORT, type RelaySettings } from "../../../config.ts";
+import { MAX_PORT } from "../../../config.ts";
+import type { RelaySettings } from "../settings.ts";
 import { open, seal } from "../../../credentials/vault.ts";
 import { Credential, startRelay, type Relay, type RelayOps } from "./relay.ts";
 

@@ -1,6 +1,6 @@
 # Design: more ADEs in agentbase (Orca, Amp, Paradev, …), modeled on InstaADE
 
-Status: **design only**. Nothing has been implemented, no PR opened, and no repository changed.
+Status: **Phase 0 implemented** on branch `ade-registry`, with the terminal half of Phase 1 (Herdr and Amp moved onto the registry, not yet hardened). Phases 1 (hardening), 2, 3 and 4 are still design. See *Implementation status* at the end.
 Author: drafted for Gabriel Varela, 2026-12-16.
 Sources read remotely (no clone):
 - agentbase: https://github.com/Gafy27/agentbase, default branch at commit 5a7b390780 (2026-12-16 12:14 ART).
@@ -340,3 +340,20 @@ agentbase ade remove <machine> <ade>
 ## Appendix: files read
 agentbase: `README.md`, `docs/architecture.md`, `docs/acp.md`, `docs/agents.md`, `docs/cli.md`, `src/ades/{core.ts,registry.ts,logins.ts,mcp.ts,git.ts,t3/index.ts,t3/probe.cjs}`, `apps/ade/{README.md,ades.ts,cli.ts,ops.ts,state.ts,terminal.ts,ssh-key.ts}`, `src/sandbox/{adapter.ts,attach.ts,index.ts}`, `src/sandbox/*/driver.ts`, `src/session/idle.ts`, `src/api/server.ts`, `src/config.ts`, `src/agents/{agent.ts,registry.ts}`, `apps/desktop/src/views/Machines.tsx`, `apps/desktop/src-tauri/src/lib.rs`, `image/Dockerfile`, `NOTICE`.
 InstaADE: `README.md`, `docs/ades.md`, `docs/amp-orbs.md`, `DEVELOPMENT.md`, `src-tauri/src/ade/{mod.rs,amp.rs,orca.rs,paradev.rs,paseo.rs,herdr.rs,cmux.rs,t3.rs,rex.rs}`, `src-tauri/assets/{orca,paradev,paseo,t3}-probe`, `src/{ades.tsx,ade.ts,types.ts,AdePicker.tsx,ParadevRepoStep.tsx}`.
+
+## Implementation status
+
+What is in the code now (Phase 0, and the parts of Phase 1 that need no live test):
+
+- **One registry.** `ADES` in `src/ades/registry.ts` replaces `SERVICE_ADES` and `apps/ade/ades.ts`. Each entry has a `kind`, a zod enum of `pair` and `terminal`. The API lists it (`GET /ades`), and the desktop app renders it by kind (a zod discriminated union), with no import of `apps/ade`.
+- **`pair` kind.** T3 Code, with the machinery unchanged (`src/ades/core.ts`). Its settings moved from the shared config into its folder (`src/ades/t3/settings.ts`), with defaults and a zod schema. Config (`ades`) is now a record keyed by ADE name and names no ADE. Its relay is created per ADE (`relayHubsOf`), and its pairing link scheme is declared by it (the desktop opens only that scheme).
+- **`terminal` kind.** Herdr and Amp, each a folder with an `install` and `launch` (`src/ades/terminal.ts`, validated with zod). Amp's name is now `amp` (was `ampcode`) to match the design; the desktop reads names from the API, so nothing stored depends on it.
+- **Unchanged on purpose** (Phase 0 exit: "today's behavior unchanged"): the `paired_ades` mark still holds only paired apps, so a terminal ADE is not marked, has no idle probe, and gets no login or git sync. Its install and launch commands are the ones `apps/ade` ran before. Amp's hardened installer (Phase 1) is not done: it needs a live test on InstaBox and E2B.
+
+Not done (the design's later phases):
+
+- Kinds `ssh-host`, `host` and `link`. They need the desktop-side Rust modules and the SSH identity (sections 4.2 to 4.4), which are not started.
+- The SSH identity (`POST /machines/:id/ssh-identity`) and the probe as Node `.cjs` for Orca and Paradev.
+- Folding `apps/ade` into the main CLI (section 4.7).
+- The mark generalization (`ades` with versions). Terminal ADEs join it only when they have something to track, which is Phase 1's version tracking.
+

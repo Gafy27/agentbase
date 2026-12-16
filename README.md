@@ -149,7 +149,7 @@ src/
   connectors/   git connector definitions (github, gitlab, bitbucket) and git/ (forge registry)
   composio/     tools: one Composio session per box, its MCP entry, connect links
   credentials/  sealing and secret scanning
-  ades/         service ADEs installed in a sandbox (T3 Code)
+  ades/         ADEs: paired apps installed in a sandbox (T3 Code) and terminal apps (Herdr, Amp), one registry
   storage/      SQLite schema and store
   config.ts     the config schema: every setting and its default
 apps/

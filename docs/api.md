@@ -36,7 +36,7 @@ input the server cannot run (a refused provider key, a model the agent does not 
 | `GET /sandbox-providers` | Each provider's `name`, allowed `sizes`, and `keyFields` for multi-part keys. |
 | `GET /agents` | Each agent's `name`, `label`, `binary`, login `provider`, whether it takes an `apiKey`, and its `models`. |
 | `GET /connectors` | Each connectable git connector's `name`, `connect` kind, `fields`, and whether it is a `git` forge. Tools are `/tools`. |
-| `GET /ades` | Each service ADE's `name`, `label` and its desktop app's version on this computer. |
+| `GET /ades` | Every ADE: its `name`, `label` and `kind` (`pair` or `terminal`). A paired ADE also gives its `removeFrom`, its pairing link's `scheme`, and its desktop app's `desktop` version on this computer (null when none). |
 
 ### Machines
 
@@ -49,7 +49,7 @@ input the server cannot run (a refused provider key, a model the agent does not 
 | `POST /machines/:id/pause` / `resume` | | Pauses or resumes the sandbox. |
 | `POST /machines/:id/check` | `?agent=` | What `agentbase acp --check` prints: state and blocking causes. Starts the sandbox if needed. |
 | `GET /machines/:id/sessions` | | Agent sessions on the machine, newest first. |
-| `POST /machines/:id/install-ade` / `pair-ade` | `{ ade }` | Installs or re-pairs a service ADE and returns a pairing `link` once. |
+| `POST /machines/:id/install-ade` / `pair-ade` | `{ ade }` | Installs or re-pairs a paired ADE (a `pair` kind) and returns a pairing `link` once. A terminal ADE is not one of these. |
 
 ### Provider keys and logins
 

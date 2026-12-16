@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ApiReply, Connector, DesktopSettings, Machine, PairingLink, PtyData, ServiceAdes, Subscriptions } from "./schemas.ts";
+import { Ades, ApiReply, Connector, DesktopSettings, Machine, PairingLink, PtyData, Subscriptions } from "./schemas.ts";
 
 test("a connector is a git forge only when the server says so", () => {
   assert.equal(Connector.parse({ name: "gitlab", connect: "secret", git: true }).git, true);
@@ -45,8 +45,14 @@ test("a pairing link is a non-empty string the app shows once", () => {
   assert.throws(() => PairingLink.parse({}));
 });
 
-test("the service apps list names each app, its label, where it lists machines, and its desktop version or none", () => {
-  const apps = ServiceAdes.parse([{ name: "t3", label: "T3 Code", removeFrom: "Settings → Environments", desktop: "0.1.12" }, { name: "t3", label: "T3 Code", removeFrom: "x", desktop: null }]);
-  assert.equal(apps[1]!.desktop, null);
-  assert.throws(() => ServiceAdes.parse([{ name: "t3", label: "T3 Code", removeFrom: "x" }]));
+test("the ADE list: a paired app names its label, where it lists machines, its link scheme and its desktop version or none; a terminal ADE is just a name and label", () => {
+  const list = Ades.parse([
+    { name: "t3", label: "T3 Code", kind: "pair", removeFrom: "Settings → Environments", scheme: "t3code", desktop: "0.1.12" },
+    { name: "t3", label: "T3 Code", kind: "pair", removeFrom: "x", scheme: "t3code", desktop: null },
+    { name: "herdr", label: "Herdr", kind: "terminal" },
+  ]);
+  assert.equal(list[1]!.kind === "pair" && list[1]!.desktop, null);
+  assert.equal(list[2]!.kind, "terminal");
+  assert.throws(() => Ades.parse([{ name: "t3", label: "T3 Code", kind: "pair", removeFrom: "x", scheme: "t3code" }]), "a paired app needs its desktop version or null");
+  assert.throws(() => Ades.parse([{ name: "x", label: "X", kind: "host" }]), "an unknown kind is refused");
 });

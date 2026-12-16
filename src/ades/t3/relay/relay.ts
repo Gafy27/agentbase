@@ -6,7 +6,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
-import { RANDOM_BYTES, type RelaySettings } from "../../../config.ts";
+import { RANDOM_BYTES } from "../../../config.ts";
+import type { RelaySettings } from "../settings.ts";
 import { newKey, proof } from "./dpop.ts";
 import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, DEFAULT_TOKEN_SCOPE, dieExit, JsonObject, LOCAL_QUERY, parsePairingOutput, Paths, Refusal, RPC_PROTOCOL, RPC_PROTOCOL_HEADER, Shell, TOKEN_EXCHANGE, TokenAnswer, TokenForm } from "./protocol.ts";
 import { countWorking, isOrchestrationStream, isUserAction } from "./classify.ts";

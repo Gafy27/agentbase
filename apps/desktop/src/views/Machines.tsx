@@ -1,15 +1,14 @@
-// Machines: the list, one machine's status, creating one, and deleting one. Each ADE opens on a machine from its page: installed and
-// started over the same terminal command `apps/ade` runs.
+// Machines: the list, one machine's status, creating one, and deleting one. Each ADE (GET /ades, one list for every kind) is opened from a
+// machine's page: a paired app is installed and paired here, a terminal ADE is started in a terminal over the same command `apps/ade` runs.
 
 import { useState, type FormEvent } from "react";
 import { z } from "zod";
-import { ADES } from "../../../ade/ades.ts";
 import { api } from "../api/index.ts";
 import { seg } from "../api/client.ts";
 import { ADE_MODULE, NODE_COMMAND } from "../constants.ts";
 import { desktopSettings, openExternal } from "../tauri.ts";
 import { useLoad } from "../hooks.ts";
-import { Machine, PairingLink, ServiceAdes, SandboxSizes, type Machine as MachineT, type SandboxSizes as Sizes, type ServiceAde } from "../schemas.ts";
+import { Ades, Machine, PairingLink, SandboxSizes, type Ade, type Machine as MachineT, type PairAde, type SandboxSizes as Sizes, type TerminalAde } from "../schemas.ts";
 import { Button, Dialog, Logo, Notice, Status } from "../components/ui.tsx";
 import { Terminal } from "../components/Terminal.tsx";
 import { E2bField } from "../components/E2bField.tsx";
@@ -24,7 +23,7 @@ interface Props {
 export function MachinesView({ machines, selected, onSelect, onChanged }: Props) {
   const [creating, setCreating] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
-  const ades = useLoad(() => api.call("GET", "/ades", ServiceAdes), []);
+  const ades = useLoad(() => api.call("GET", "/ades", Ades), []);
   const current = machines.data?.find((m) => m.name === selected);
   if (current) {
     return (
@@ -137,10 +136,10 @@ function SizeFields({ rule }: { rule: Sizes[number]["sizes"] | undefined }) {
 }
 
 /** The notes a delete leaves: each service app that still lists the machine, and where to remove it there. */
-export function stillListed(machine: MachineT, ades: ServiceAde[] | undefined): string[] {
+export function stillListed(machine: MachineT, ades: Ade[] | undefined): string[] {
   return machine.paired_ades.flatMap((name) => {
     const ade = ades?.find((a) => a.name === name);
-    return ade ? [`${ade.label} still lists ${machine.name}. In ${ade.label}, open ${ade.removeFrom} and remove it.`] : [];
+    return ade?.kind === "pair" ? [`${ade.label} still lists ${machine.name}. In ${ade.label}, open ${ade.removeFrom} and remove it.`] : [];
   });
 }
 
@@ -154,12 +153,12 @@ export function toolSyncLine(sync: MachineT["tool_sync"]): string {
   return parts.join(" · ");
 }
 
-function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine: MachineT; ades: ServiceAde[] | undefined; onBack: () => void; onChanged: () => void; onDeleted: (listed: string[]) => void }) {
+function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine: MachineT; ades: Ade[] | undefined; onBack: () => void; onChanged: () => void; onDeleted: (listed: string[]) => void }) {
   const settings = useLoad(() => desktopSettings(), []);
-  const [opened, setOpened] = useState<{ ade: (typeof ADES)[number]; run: number } | null>(null);
+  const [opened, setOpened] = useState<{ ade: TerminalAde; run: number } | null>(null);
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState<string | null>(null);
-  // The pairing link is shown once, in this state only: it is not stored, logged or sent anywhere but this dialog.
+  // The pairing link is opened in the browser. It is shown here, once, only when the browser cannot be opened with it: it is not stored or logged.
   const [pairing, setPairing] = useState<{ label: string; link: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [powering, setPowering] = useState(false);
@@ -188,29 +187,19 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
     }
   }
 
-  async function pair(kind: "install-ade" | "pair-ade", ade: ServiceAde) {
+  // Installs or pairs again, then opens the pairing link in the browser. Each link is single-use, so a fresh one is made every time.
+  async function pair(kind: "install-ade" | "pair-ade", ade: PairAde) {
     setBusy(`${kind}:${ade.name}`);
     setError(undefined);
     setCopied(false);
     try {
       const reply = await api.call("POST", `/machines/${seg(machine.name)}/${kind}`, PairingLink, { ade: ade.name });
-      setPairing({ label: ade.label, link: reply.link });
       onChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  // Open on a paired ADE: pairs again (T3 Code's browser session needs a fresh link), then opens the link here, as InstaADE's Open does.
-  async function openAde(ade: ServiceAde) {
-    setBusy(`open-ade:${ade.name}`);
-    setError(undefined);
-    try {
-      const reply = await api.call("POST", `/machines/${seg(machine.name)}/pair-ade`, PairingLink, { ade: ade.name });
-      await openExternal(reply.link);
-      onChanged();
+      try {
+        await openExternal(reply.link, [ade.scheme]);
+      } catch {
+        setPairing({ label: ade.label, link: reply.link });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -252,20 +241,18 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
       )}
       <h3 className="subhead">ADEs</h3>
       <ul className="list">
-        {ADES.map((ade) => (
+        {ades?.map((ade) => ade.kind === "terminal" ? (
           <li key={ade.name} className="item static">
             <span className="name">{ade.label}</span>
             <Button disabled={!repo} onClick={() => setOpened({ ade, run: (opened?.run ?? 0) + 1 })}>Open</Button>
           </li>
-        ))}
-        {/* Service ADEs (T3 Code) are installed and paired from the desktop app, so they take the same list. */}
-        {ades?.map((ade) => (
+        ) : (
           <li key={ade.name} className="item static">
             <span className="name">{ade.label}</span>
             {machine.paired_ades.includes(ade.name) ? (
               <>
                 <span className="muted">Paired</span>
-                <Button variant="solid" disabled={!ade.desktop || busy !== null} onClick={() => openAde(ade)}>Open</Button>
+                <Button variant="solid" disabled={!ade.desktop || busy !== null} onClick={() => pair("pair-ade", ade)}>Open</Button>
                 <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("pair-ade", ade)}>Pair again</Button>
               </>
             ) : (

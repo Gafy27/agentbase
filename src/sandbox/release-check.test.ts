@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { Driver } from "./adapter.ts";
 import { CHECK_TAG, checkProvider } from "./release-check.ts";
+
+/** The paired app's preload, which the published check runs with (src/ades/t3/forwarded-host.cjs). */
+const PRELOAD = readFileSync(new URL("../ades/t3/forwarded-host.cjs", import.meta.url), "utf8");
 
 const spec = { provider: "e2b", cpu: null, memory_gib: null, timeout_minutes: 10, image: null, connection: null, id: null } as const;
 
@@ -131,7 +135,7 @@ test("a published port whose edge keeps none of the public host still reaches th
       s.close();
     });
   });
-  const findings = await checkProvider(driver, spec, { port, timeoutMs: 10_000, pollMs: 100 });
+  const findings = await checkProvider(driver, spec, { port, preload: PRELOAD, timeoutMs: 10_000, pollMs: 100 });
   const published = findings.at(-1)!;
   assert.equal(published.check, "published port");
   assert.equal(published.ok, true, published.detail);
@@ -139,6 +143,6 @@ test("a published port whose edge keeps none of the public host still reaches th
 });
 
 test("a provider without published ports passes the check and says so", async () => {
-  const findings = await checkProvider(fakeDriver().driver, spec, { port: 3774, timeoutMs: 1000, pollMs: 100 });
+  const findings = await checkProvider(fakeDriver().driver, spec, { port: 3774, preload: "", timeoutMs: 1000, pollMs: 100 });
   assert.deepEqual(findings.at(-1), { check: "published port", ok: true, detail: "this provider publishes no ports" });
 });

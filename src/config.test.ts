@@ -76,12 +76,12 @@ test("no hardcoded value outside the config schema and the code that owns it (do
   const { AGENT_LIST } = await import("./agents/registry.ts");
   const { gitProviders } = await import("./connectors/git/registry.ts");
   const { registry } = await import("./connectors/registry.ts");
-  const { SERVICE_ADES } = await import("./ades/registry.ts");
+  const { ADES } = await import("./ades/registry.ts");
   const { profiles, DEFAULT_PROFILE } = await import("./acp/profiles/index.ts");
   // Every name a registry holds. Only its own folder (src/sandbox/<name>/, src/agents/<name>/, ...) or its registry may quote it.
   const names = new Set([
     ...SANDBOX_LIST.map((p) => p.name), ...AGENT_LIST.map((a) => a.name), ...gitProviders.map((p) => p.id), ...registry.map((d) => d.name),
-    ...SERVICE_ADES.map((d) => d.name), ...profiles.map((p) => p.id).filter((id) => id !== DEFAULT_PROFILE),
+    ...ADES.map((d) => d.name), ...profiles.map((p) => p.id).filter((id) => id !== DEFAULT_PROFILE),
   ]);
   const registries = new Set(["sandbox/index.ts", "agents/registry.ts", "connectors/git/registry.ts", "connectors/registry.ts", "ades/registry.ts", "acp/profiles/index.ts"]);
   const owns = (file: string, name: string) => file.split("/").some((part) => part === name || part === `${name}.ts`);
@@ -93,6 +93,7 @@ test("no hardcoded value outside the config schema and the code that owns it (do
     "credentials/vault.ts: const IV_BYTES = 12;": "AES-256-GCM's nonce length",
     "credentials/vault.ts: const TAG_BYTES = 16;": "AES-256-GCM's tag length",
     "api/server.ts: const DAY_MS = 24 * 60 * 60 * 1000;": "a unit conversion",
+    "ades/t3/index.ts: const T3_SCHEME = \"t3code\";": "T3 Code's pairing link scheme, which the desktop app opens; the ACP client profile t3code is a different thing with the same name",
   };
   const LOCAL = /^https?:\/\/(?:127\.0\.0\.1|localhost|gateway|\$\{)/; // loopback, a URL-parse base, or an address built from config
   const rules: [string, (code: string, file: string) => boolean][] = [

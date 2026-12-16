@@ -20,12 +20,24 @@ export const Machine = z.object({
 });
 export type Machine = z.infer<typeof Machine>;
 
-/** GET /ades: a service ADE the server runs, the version of its desktop app on this computer (null when none), and where it lists machines. */
-export const ServiceAde = z.object({ name: z.string().min(1), label: z.string().min(1), removeFrom: z.string().min(1), desktop: z.string().nullable() });
-export type ServiceAde = z.infer<typeof ServiceAde>;
-export const ServiceAdes = z.array(ServiceAde);
+/**
+ * GET /ades: an ADE the server runs, by its kind. A paired app is installed and paired from the desktop app: it names where it lists machines,
+ * the scheme of its pairing link (the only link the app opens besides web links), and the version of its desktop app here (null when none).
+ * A terminal ADE is opened in a terminal on this computer.
+ */
+export const Ade = z.discriminatedUnion("kind", [
+  z.object({
+    name: z.string().min(1), label: z.string().min(1), kind: z.literal("pair"),
+    removeFrom: z.string().min(1), scheme: z.string().regex(/^[a-z][a-z0-9+.-]*$/), desktop: z.string().nullable(),
+  }),
+  z.object({ name: z.string().min(1), label: z.string().min(1), kind: z.literal("terminal") }),
+]);
+export type Ade = z.infer<typeof Ade>;
+export type PairAde = Extract<Ade, { kind: "pair" }>;
+export type TerminalAde = Extract<Ade, { kind: "terminal" }>;
+export const Ades = z.array(Ade);
 
-/** POST install-ade and pair-ade: the pairing link, which the app shows once. It is never stored or logged. */
+/** POST install-ade and pair-ade: the pairing link, which the app opens once. It is never stored or logged. */
 export const PairingLink = z.object({ link: z.string().min(1) });
 export type PairingLink = z.infer<typeof PairingLink>;
 export const Machines = z.array(Machine);

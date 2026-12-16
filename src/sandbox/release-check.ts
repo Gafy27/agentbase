@@ -11,6 +11,8 @@ import { z } from "zod";
 import { defaultIdleMinutes, KeyedProvider, type SandboxRecord } from "./record.ts";
 import { Config } from "../config.ts";
 import { AGENT_LIST } from "../agents/registry.ts";
+import { PAIR_ADES } from "../ades/registry.ts";
+import { settingsOf } from "../ades/core.ts";
 import { imageName, rootExec, type Driver } from "./adapter.ts";
 import { composeKey, driverFor, sandboxNamed } from "./index.ts";
 import { loadRecipe, Tool } from "./provision.ts";
@@ -56,18 +58,19 @@ const PROBES: Probe[] = [
 ];
 
 /**
- * A published port, checked end to end: a stand-in service runs behind it with T3's preload, and a request signed the way the desktop
+ * A published port, checked end to end: a stand-in service runs behind it with the paired app's preload, and a request signed the way the desktop
  * app signs one must reach it as the published address (the host and scheme a DPoP proof is checked against). The finding names the
  * headers the provider's edge sent, so a provider that forwards the host some new way shows up here, not as a failed pairing.
  */
 export interface PublishedCheck {
-  /** The port to publish: the one T3 serves on. */
+  /** The port to publish: the one the paired app serves on. */
   port: number;
+  /** The preload the paired app runs with, which reads the published address (src/ades/core.ts). */
+  preload: string;
   timeoutMs: number;
   pollMs: number;
 }
 
-const PRELOAD = readFileSync(new URL("../ades/t3/forwarded-host.cjs", import.meta.url), "utf8");
 const ECHO = readFileSync(new URL("./release-check/echo-server.cjs", import.meta.url), "utf8");
 const b64 = (s: string) => Buffer.from(s).toString("base64");
 
@@ -87,7 +90,7 @@ async function checkPublished(driver: Driver, id: string, published: PublishedCh
       id,
       [
         "d=$(mktemp -d)",
-        `printf %s '${b64(PRELOAD)}' | base64 -d > "$d/forwarded-host.cjs"`,
+        `printf %s '${b64(published.preload)}' | base64 -d > "$d/forwarded-host.cjs"`,
         `printf %s '${b64(ECHO)}' | base64 -d > "$d/echo-server.cjs"`,
         `AGENTBASE_PUBLIC_URL_FILE="$d/public-url" NODE_OPTIONS="--require=$d/forwarded-host.cjs" setsid nohup node "$d/echo-server.cjs" ${published.port} > "$d/log" 2>&1 < /dev/null &`,
         'echo "$d"',
@@ -169,6 +172,9 @@ function hiddenAnswer(question: string): Promise<string> {
   });
 }
 
+/** The paired app whose published port is checked: the first with a preload, which a DPoP proof is checked against (src/ades/core.ts). */
+const app = PAIR_ADES.find((a) => a.preload !== undefined)!;
+
 async function main(): Promise<number> {
   const cfg = Config.parse({});
   const recipe = loadRecipe();
@@ -197,7 +203,8 @@ async function main(): Promise<number> {
     const findings = await (async () => {
       if (driver.buildImage && !(await driver.hasImage(recipe.image))) await driver.buildImage(recipe.image, recipe.steps, console.log);
       return checkProvider(driver, spec, {
-        port: cfg.ades.t3.port,
+        port: settingsOf(app, cfg).port,
+        preload: app.preload?.script ?? "",
         timeoutMs: cfg.timeouts.providerCallSeconds * 1000,
         pollMs: cfg.timeouts.sandboxPollMs,
       });

@@ -12,7 +12,7 @@ import { Config } from "../../src/config.ts";
 import { driverFor } from "../../src/sandbox/index.ts";
 import { loadRecipe } from "../../src/sandbox/provision.ts";
 import { takeLockWait } from "./lock.ts";
-import { ADES, adeNamed } from "./ades.ts";
+import { TERMINAL_ADES, terminalAdeNamed } from "../../src/ades/registry.ts";
 import { adeDir, listMachines, machineNamed, providerKeyOf, type MachineRef } from "./state.ts";
 import { installAde, pauseSandbox, startSandbox } from "./ops.ts";
 import { openTerminal } from "./terminal.ts";
@@ -35,7 +35,7 @@ async function run(argv: string[]): Promise<void> {
   const [cmd, name] = positionals;
   switch (cmd) {
     case "ades":
-      for (const ade of ADES) console.log(ade.name);
+      for (const ade of TERMINAL_ADES) console.log(ade.name);
       return;
     case "machines":
       for (const m of listMachines()) console.log(`${m.name}\t${m.provider}\t${m.sandboxId}`);
@@ -54,7 +54,7 @@ async function run(argv: string[]): Promise<void> {
     }
     case "open": {
       if (!name || !values.ade) throw new Error(USAGE);
-      const ade = adeNamed(values.ade);
+      const ade = terminalAdeNamed(values.ade);
       const machine = machineNamed(name);
       const { driver, ttl } = driverOf(machine);
       const release = await takeLockWait(adeDir(), name);

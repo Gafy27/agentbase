@@ -1,19 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Config, type ServiceAde } from "../config.ts";
-import { AGENTBASE_PROBE_DIR, AdeBusyError, BUSY_MARK, PROBE_FAILED_MARK, compareVersions, installService, installScript, pairService, parseVersion, readServer, readStaged, rootScript, serviceSettings, setupId, stageScript, STAGED_MARK, startScript, Version, type AdeOps, type ServiceAdeDef, type Staged } from "./core.ts";
+import { Config } from "../config.ts";
+import { AGENTBASE_PROBE_DIR, AdeBusyError, BUSY_MARK, PROBE_FAILED_MARK, compareVersions, installService, installScript, pairService, parseVersion, readServer, readStaged, rootScript, serviceSettings, ServiceAdeSettingsSchema, setupId, stageScript, STAGED_MARK, startScript, Version, type AdeOps, type ServiceAde, type ServiceAdeDef, type Staged } from "./core.ts";
 import { asRoot } from "../sandbox/adapter.ts";
 import type { RelayFlow } from "./core.ts";
 
 const V = (v: string) => Version.parse(v);
-const svc: ServiceAde = { ...Config.parse({}).ades.t3, unit: "agentbase-demo", probeDir: AGENTBASE_PROBE_DIR };
+/** The defaults the demo starts from: T3 Code's own numbers, which is the shape the flows were written for. */
+const DEFAULTS = { prefix: "/opt/t3", bin: "/usr/local/bin/t3", port: 3774, releases: "https://github.com/pingdotgg/t3code/releases/download" };
+const svc: ServiceAde = { ...ServiceAdeSettingsSchema.parse(DEFAULTS), unit: "agentbase-demo", probeDir: AGENTBASE_PROBE_DIR };
 
 /** A definition with a fixed link and code, for the flows. */
 const def: ServiceAdeDef = {
+  kind: "pair",
   name: "demo",
   label: "Demo",
   removeFrom: "Settings",
-  settings: (cfg) => cfg.ades.t3,
+  defaults: DEFAULTS,
+  scheme: "demo",
   artifact: (v) => `demo-${v}.tar.gz`,
   binary: "demo",
   ready: "userdata/server-runtime.json",
@@ -323,7 +327,7 @@ test("a unit and probe directory left unset are agentbase's own, or the provider
   assert.equal(plain.unit, "agentbase-demo");
   assert.equal(plain.probeDir, AGENTBASE_PROBE_DIR);
   assert.equal(serviceSettings(def, cfg, { activityProbeDir: () => "/opt/guest/activity.d" }).probeDir, "/opt/guest/activity.d");
-  const set = serviceSettings(def, Config.parse({ ades: { t3: { unit: "mine", probeDir: "/srv/probes" } } }), { activityProbeDir: () => "/opt/guest/activity.d" });
+  const set = serviceSettings(def, Config.parse({ ades: { demo: { unit: "mine", probeDir: "/srv/probes" } } }), { activityProbeDir: () => "/opt/guest/activity.d" });
   assert.deepEqual([set.unit, set.probeDir], ["mine", "/srv/probes"]);
 });
 

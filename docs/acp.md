@@ -117,11 +117,18 @@ for authentication.
 `src/acp/core/` does not change: [`boundary.test.ts`](../src/acp/core/boundary.test.ts) fails if the core imports a
 profile or names a client.
 
-## Service ADEs
+## ADEs
 
-A service ADE is an app installed on a machine and paired with its desktop app (today: [T3 Code](https://github.com/pingdotgg/t3code)).
-The desktop app's `install-ade` and `pair-ade` actions install the pinned version under `ades.t3.prefix`, run it
-as a service, publish its port, and return a pairing link once. Settings: `ades.t3` in
-[configuration.md](configuration.md#service-ades-adest3). A new one is a folder in `src/ades/<name>/` and a line in
-`SERVICE_ADES` ([`src/ades/registry.ts`](../src/ades/registry.ts)). Only providers that publish ports can serve one:
-E2B, InstaBox, Agent37, boxd, Boat and Vercel.
+An ADE is an app that runs on a machine. There is one list of them, [`ADES` in `src/ades/registry.ts`](../src/ades/registry.ts),
+and `GET /ades` returns it, so the desktop app keeps no copy. Each entry has a `kind`, a zod enum:
+
+- **`pair`**: an app installed on the machine as a service and paired with its desktop app by a link (today: [T3 Code](https://github.com/pingdotgg/t3code)).
+  The desktop app's `install-ade` and `pair-ade` actions install the pinned version under its `prefix`, run it as a service,
+  publish its port, and return a pairing link once. Its settings are its defaults in its folder, with a person's `ades.<name>` block
+  over them ([configuration.md](configuration.md#service-ades-adesname)). Only providers that publish ports can serve one: E2B, InstaBox,
+  Agent37, boxd, Boat and Vercel.
+- **`terminal`**: an app that runs in the machine's terminal, opened from this computer by `apps/ade` (today: Herdr and Amp). Its
+  folder holds two shell commands: `install`, which runs before every open, and `launch`. See [`src/ades/terminal.ts`](../src/ades/terminal.ts).
+
+A new ADE is a folder in `src/ades/<name>/` and one line in `ADES`. Its definition is checked by its zod schema when it loads, and
+two ADEs with one name stop the server.
