@@ -111,8 +111,10 @@ const RelaySettings = z
     portBase: Positive.max(MAX_PORT).default(37800),
     /** The desktop app versions the relay is used with, unless `enabled` is "any". */
     testedVersions: z.array(z.string().regex(/^\d+\.\d+\.\d+$/)).min(1).default(["0.1.13"]),
-    /** The relay holds the sandbox this long after the last user action or agent event, then releases it. */
+    /** The relay holds the sandbox this long after the last user action or orchestration state change, then releases it unless an agent works. */
     idleMs: Positive.default(90000),
+    /** While an agent works, the relay checks again this long after the last check found one, before it releases the sandbox. */
+    busyRecheckMs: Positive.default(30000),
     /** How often a held upstream socket is pinged, and how often the relay checks whether to release. */
     pingMs: Positive.default(10000),
     /** Silence from a held upstream socket for this long means it is dead. Must be longer than pingMs. */

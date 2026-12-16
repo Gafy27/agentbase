@@ -121,7 +121,8 @@ T3 Code pairs with a relay on `127.0.0.1` instead of the sandbox's published por
 | `enabled` | `true` | `true`: the relay serves the `testedVersions` of T3 Code. `"any"`: every version. `false`: no relay. |
 | `portBase` | `37800` | The first port a sandbox's relay takes. A sandbox keeps its port, and no port is given to another sandbox, even after the sandbox is deleted. |
 | `testedVersions` | `["0.1.13"]` | The T3 Code versions the relay is used with. |
-| `idleMs` | `90000` | The relay holds the sandbox this long after the last user action or agent event. |
+| `idleMs` | `90000` | The relay holds the sandbox this long after the last user action or orchestration state change, then asks T3 whether an agent works. T3 Code's own calls (reports, background probes, subscriptions, reads) do not count. |
+| `busyRecheckMs` | `30000` | While an agent works, the relay checks again this long after the last check found one. The sandbox is held meanwhile. |
 | `pingMs` / `silenceMs` | `10000` / `30000` | How often a held socket is pinged, and how long silence means it is dead. `silenceMs` must be longer than `pingMs`. |
 | `renewBeforeMs` | `600000` | A DPoP token is renewed this long before it ends. |
 | `pairingTtlMinutes` | `5` | The lifetime of the pairing credential, and of the code T3 Code is given. |

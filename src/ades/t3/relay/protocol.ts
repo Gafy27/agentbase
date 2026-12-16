@@ -11,6 +11,8 @@ export const Paths = {
   session: "/api/auth/session",
   ticket: "/api/auth/websocket-ticket",
   socket: "/ws",
+  /** T3's shell: every thread and what it is doing. The relay reads it before it releases the sandbox. */
+  shell: "/api/orchestration/shell",
 } as const;
 
 /** `subject_token_type` of a pairing credential. */
@@ -23,6 +25,8 @@ export const TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
 
 /** The RPC protocol the relay asks T3 for, whatever protocol the client asked the relay for. */
 export const RPC_PROTOCOL = "2";
+/** The header that names the RPC protocol on T3's REST routes, as the socket's query parameter does on its route. */
+export const RPC_PROTOCOL_HEADER = "x-t3-orchestration-protocol";
 /** The client's query parameters the relay does not forward: its ticket, its proof, and its own protocol choices. */
 export const LOCAL_QUERY = ["wsTicket", "dpop", "orchestrationProtocol", "frameParts"] as const;
 
@@ -72,3 +76,28 @@ export const TokenForm = z.object({
 
 /** A JSON object T3 answers with: the environment descriptor and the session. The relay serves them as they are. */
 export const JsonObject = z.record(z.string(), z.unknown());
+
+/**
+ * The parts of T3's shell the relay reads to tell whether an agent works (classify.ts countWorking). Each field's type is what the
+ * rules compare; anything else in a thread passes through unread.
+ */
+export const Shell = z.looseObject({
+  threads: z.array(
+    z.looseObject({
+      status: z.string().nullish(),
+      activeRunId: z.unknown().optional(),
+      activityRunStatus: z.unknown().optional(),
+      pendingBackgroundTasks: z.array(z.looseObject({ taskId: z.string().nullish(), awaited: z.unknown().optional() })).nullish(),
+      pendingRuntimeRequest: z.looseObject({ blocking: z.unknown().optional(), kind: z.string().nullish(), userOnly: z.unknown().optional() }).nullish(),
+      delegatedFrom: z.unknown().optional(),
+      lineage: z.looseObject({ relationshipToParent: z.string().nullish() }).nullish(),
+    }),
+  ),
+});
+
+/**
+ * The answer T3 Code gets for a request the relay does not send on while the sandbox sleeps: a failure with a reason, so T3 Code does
+ * not wait for an answer that will not come.
+ */
+export const dieExit = (requestId: string | number, defect: string): string =>
+  JSON.stringify({ _tag: "Exit", requestId, exit: { _tag: "Failure", cause: [{ _tag: "Die", defect }] } });

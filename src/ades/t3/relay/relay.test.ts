@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { Config } from "../../../config.ts";
-import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, TOKEN_EXCHANGE } from "./protocol.ts";
+import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, RPC_PROTOCOL, RPC_PROTOCOL_HEADER, TOKEN_EXCHANGE } from "./protocol.ts";
 import { startRelay, type Relay, type RelayOps } from "./index.ts";
 import type { Credential } from "./relay.ts";
 
@@ -14,6 +14,7 @@ import type { Credential } from "./relay.ts";
 const IDLE_MS = 400;
 const PING_MS = 50;
 const SILENCE_MS = 1000;
+const BUSY_RECHECK_MS = 100;
 const WAIT_MS = 3000;
 const RESYNC_CLOSE = 1012;
 const config = Config.parse({});
@@ -37,6 +38,9 @@ async function fakeT3(options: { tokenSeconds?: number } = {}) {
   const sockets = new Set<WebSocket>();
   const exchanges: string[] = [];
   let requests = 0;
+  let shellReads = 0;
+  let shellStatus = 200;
+  let threads: unknown[] = [];
   let base = "";
 
   const bearer = (req: IncomingMessage): string | null => /^DPoP (\S+)$/.exec(req.headers.authorization ?? "")?.[1] ?? null;
@@ -87,6 +91,14 @@ async function fakeT3(options: { tokenSeconds?: number } = {}) {
       if (!live(token) || !proofOk(req, "/api/auth/session", token)) return json(res, 401, {});
       return json(res, 200, { scopes: ["orchestration:read"] });
     }
+    if (req.method === "GET" && pathname === "/api/orchestration/shell") {
+      const token = bearer(req);
+      if (!live(token) || !proofOk(req, "/api/orchestration/shell", token)) return json(res, 401, {});
+      if (req.headers[RPC_PROTOCOL_HEADER] !== RPC_PROTOCOL) return json(res, 400, {});
+      shellReads += 1;
+      if (shellStatus !== 200) return json(res, shellStatus, {});
+      return json(res, 200, { threads });
+    }
     return json(res, 404, {});
   });
   const wss = new WebSocketServer({ noServer: true });
@@ -102,7 +114,10 @@ async function fakeT3(options: { tokenSeconds?: number } = {}) {
       sockets.add(ws);
       ws.on("message", (data: RawData) => {
         const frame = JSON.parse(data.toString());
-        if (frame._tag === "Request") ws.send(JSON.stringify({ _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: frame.tag } }));
+        if (frame._tag !== "Request") return;
+        // The shell's subscription is answered with its snapshot. Its changes come by broadcast.
+        if (frame.tag === "orchestration.subscribeShell") ws.send(JSON.stringify({ _tag: "Chunk", requestId: frame.id, values: [] }));
+        else ws.send(JSON.stringify({ _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: frame.tag } }));
       });
       ws.on("close", () => sockets.delete(ws));
     });
@@ -116,8 +131,18 @@ async function fakeT3(options: { tokenSeconds?: number } = {}) {
     connections: () => sockets.size,
     /** Requests and upgrades that reached T3. */
     requests: () => requests,
+    /** Reads of the shell that reached T3. */
+    shellReads: () => shellReads,
     /** The subject token type of each exchange, in order. */
     exchanges: () => [...exchanges],
+    /** The threads T3's shell lists now. */
+    setThreads(list: unknown[]): void {
+      threads = list;
+    },
+    /** The status T3's shell answers with. */
+    setShellStatus(status: number): void {
+      shellStatus = status;
+    },
     /** Sends an agent event to every open socket. */
     broadcast: (frame: object) => sockets.forEach((ws) => ws.send(JSON.stringify(frame))),
     /** A pairing credential, as the pairing command prints it. */
@@ -144,7 +169,7 @@ async function freePort(): Promise<number> {
 
 /** The relay's settings, as the config schema reads them, with the timings the tests need. */
 function settings(relay: Record<string, unknown> = {}) {
-  return Config.parse({ ades: { t3: { relay: { idleMs: IDLE_MS, pingMs: PING_MS, silenceMs: SILENCE_MS, ...relay } } } }).ades.t3.relay;
+  return Config.parse({ ades: { t3: { relay: { idleMs: IDLE_MS, pingMs: PING_MS, silenceMs: SILENCE_MS, busyRecheckMs: BUSY_RECHECK_MS, ...relay } } } }).ades.t3.relay;
 }
 
 async function startAgainst(fake: Awaited<ReturnType<typeof fakeT3>>, relay: Record<string, unknown> = {}) {
@@ -194,19 +219,33 @@ async function connectT3Code(relay: Relay): Promise<{ socket: WebSocket; token: 
   return { socket: await openRpc(relay, token), token };
 }
 
-/** Sends one RPC request and resolves with the answer carrying its id. */
-function call(socket: WebSocket, id: string): Promise<{ exit: { value: string } }> {
-  return new Promise((resolve) => {
+/** An RPC request frame, as T3 Code sends one. */
+const request = (id: string, tag: string): string => JSON.stringify({ _tag: "Request", id, tag, payload: {}, headers: [] });
+
+/** The frame that answers a request: its exit, a success with a value or a failure with its cause. */
+interface Answer {
+  requestId: string;
+  exit: { _tag: string; value?: string; cause?: { _tag: string; defect?: string }[] };
+}
+
+/** Sends one RPC request and resolves with the frame that answers it, or rejects when none comes. */
+function ask(socket: WebSocket, id: string, tag = "ping"): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no answer to ${tag}`)), WAIT_MS);
     const onMessage = (data: RawData) => {
       const frame = JSON.parse(data.toString());
       if (frame.requestId !== id) return;
+      clearTimeout(timer);
       socket.off("message", onMessage);
       resolve(frame);
     };
     socket.on("message", onMessage);
-    socket.send(JSON.stringify({ _tag: "Request", id, tag: "ping", payload: {}, headers: [] }));
+    socket.send(request(id, tag));
   });
 }
+
+/** Sends one RPC request and resolves with the answer carrying its id. */
+const call = (socket: WebSocket, id: string): Promise<Answer> => ask(socket, id);
 
 test("T3 Code pairs with the relay, and its socket reaches T3 through the relay's own tokens", async () => {
   const fake = await fakeT3();
@@ -270,18 +309,92 @@ test("the first action after a release wakes the sandbox, reopens its socket, an
   }
 });
 
-test("agent events hold the sandbox past the idle window, and it releases once they stop", async () => {
+test("orchestration changes hold the sandbox past the idle window, and it releases once they stop", async () => {
   const fake = await fakeT3();
   const { relay } = await startAgainst(fake);
   try {
     const { socket } = await connectT3Code(relay);
     await until(() => fake.connections() === 1);
+    socket.send(request("shell", "orchestration.subscribeShell"));
+    await sleep(PING_MS);
     for (let i = 0; i < IDLE_MS / PING_MS + 4; i += 1) {
-      fake.broadcast({ _tag: "Chunk", requestId: "0", values: [] });
+      fake.broadcast({ _tag: "Chunk", requestId: "shell", values: [] });
       await sleep(PING_MS);
     }
-    assert.equal(fake.connections(), 1, "events within the idle window keep it held");
+    assert.equal(fake.connections(), 1, "changes in the orchestration stream within the idle window keep it held");
     await until(() => fake.connections() === 0);
+    socket.close();
+  } finally {
+    await relay.close();
+    await fake.close();
+  }
+});
+
+test("an upstream frame outside the orchestration streams does not hold the sandbox, and neither does a stream's snapshot", async () => {
+  const fake = await fakeT3();
+  const { relay } = await startAgainst(fake);
+  try {
+    const start = Date.now();
+    const { socket } = await connectT3Code(relay);
+    await until(() => fake.connections() === 1);
+    // The subscription is made late in the idle window. Its snapshot is the stream's first chunk, so it is not a change, and the
+    // release comes at the idle window's end from the connection, not later from the snapshot.
+    await sleep(IDLE_MS * 0.75);
+    socket.send(request("shell", "orchestration.subscribeShell"));
+    for (let i = 0; i < IDLE_MS / PING_MS && fake.connections() === 1; i += 1) {
+      fake.broadcast({ _tag: "Chunk", requestId: "not-orchestration", values: [] });
+      await sleep(PING_MS);
+    }
+    await until(() => fake.connections() === 0);
+    assert.ok(Date.now() - start < IDLE_MS * 1.5, "released on the idle window, not moved by the snapshot");
+    socket.close();
+  } finally {
+    await relay.close();
+    await fake.close();
+  }
+});
+
+test("T3 Code's own calls do not keep the sandbox awake, and do not wake it once it is released", async () => {
+  const fake = await fakeT3();
+  const { relay, calls } = await startAgainst(fake);
+  try {
+    const { socket } = await connectT3Code(relay);
+    await until(() => fake.connections() === 1);
+    // A report, background probes, a side-information call and a subscription: sent for longer than idleMs.
+    const own = ["server.reportClientActivity", "vcs.refreshStatus", "server.refreshProviders", "orchestration.getThreadLinkMetadata", "subscribeVcsStatus"];
+    for (let i = 0; i < (IDLE_MS * 3) / PING_MS && fake.connections() === 1; i += 1) {
+      socket.send(request(`own-${i}`, own[i % own.length]));
+      await sleep(PING_MS);
+    }
+    await until(() => fake.connections() === 0);
+
+    const seen = fake.requests();
+    const answer = await ask(socket, "after", "server.reportClientActivity");
+    assert.equal(answer.exit._tag, "Failure", "a released sandbox answers T3 Code's own call as offline");
+    assert.match(answer.exit.cause?.[0]?.defect ?? "", /Sandbox offline/);
+    assert.equal(calls.resumes, 0, "T3 Code's own calls do not wake the sandbox");
+    assert.equal(fake.requests(), seen, "nothing reaches the sandbox");
+    assert.equal(socket.readyState, WebSocket.OPEN);
+    socket.close();
+  } finally {
+    await relay.close();
+    await fake.close();
+  }
+});
+
+test("a request for work by a person keeps the sandbox held past the idle window", async () => {
+  const fake = await fakeT3();
+  const { relay, calls } = await startAgainst(fake);
+  try {
+    const { socket } = await connectT3Code(relay);
+    await until(() => fake.connections() === 1);
+    for (let i = 0; i < (IDLE_MS * 3) / PING_MS; i += 1) {
+      socket.send(request(`work-${i}`, "orchestration.dispatchCommand"));
+      await sleep(PING_MS);
+    }
+    assert.equal(fake.connections(), 1, "requests for work hold it");
+    await until(() => fake.connections() === 0);
+    assert.equal(calls.resumes, 0);
     socket.close();
   } finally {
     await relay.close();
@@ -297,6 +410,79 @@ test("the token is renewed while the sandbox is held, before it ends", async () 
     await until(() => fake.exchanges().includes(ACCESS_TOKEN_TYPE));
     assert.equal(fake.exchanges()[0], BOOTSTRAP_TOKEN_TYPE, "the first token is from the pairing credential");
     socket.close();
+  } finally {
+    await relay.close();
+    await fake.close();
+  }
+});
+
+test("a thread at work in T3's shell holds the sandbox, and it is released once the work ends", async () => {
+  const fake = await fakeT3();
+  const { relay, calls } = await startAgainst(fake);
+  try {
+    fake.setThreads([{ id: "t1", status: "running", activeRunId: "r1" }]);
+    const { socket } = await connectT3Code(relay);
+    // Checked while idle, then again after each busyRecheckMs the check found the thread at work.
+    await until(() => fake.shellReads() >= 2);
+    assert.equal(fake.connections(), 1, "held while a thread works");
+    fake.setThreads([{ id: "t1", status: "idle", activeRunId: null }]);
+    await until(() => fake.connections() === 0);
+    assert.equal(calls.resumes, 0, "the check did not wake the sandbox");
+    socket.close();
+  } finally {
+    await relay.close();
+    await fake.close();
+  }
+});
+
+test("the working-thread check never wakes a released sandbox", async () => {
+  const fake = await fakeT3();
+  const { relay, calls } = await startAgainst(fake);
+  try {
+    const { socket } = await connectT3Code(relay);
+    await until(() => fake.connections() === 1);
+    await until(() => fake.connections() === 0);
+    const seen = fake.requests();
+    const reads = fake.shellReads();
+    await sleep(BUSY_RECHECK_MS * 4);
+    assert.equal(fake.requests(), seen, "a released sandbox is not sent a check");
+    assert.equal(fake.shellReads(), reads);
+    assert.equal(calls.resumes, 0);
+    socket.close();
+  } finally {
+    await relay.close();
+    await fake.close();
+  }
+});
+
+test("a shell T3 cannot answer releases the sandbox, so a broken check does not hold it forever", async () => {
+  const fake = await fakeT3();
+  fake.setShellStatus(500);
+  const { relay } = await startAgainst(fake);
+  try {
+    const { socket } = await connectT3Code(relay);
+    await until(() => fake.shellReads() >= 1);
+    await until(() => fake.connections() === 0);
+    socket.close();
+  } finally {
+    await relay.close();
+    await fake.close();
+  }
+});
+
+test("with no upstream socket open the relay holds nothing, so it does not ask the sandbox for its shell", async () => {
+  const fake = await fakeT3();
+  const { relay } = await startAgainst(fake);
+  try {
+    const { socket } = await connectT3Code(relay);
+    await until(() => fake.connections() === 1);
+    socket.close();
+    await until(() => fake.connections() === 0);
+    const seen = fake.requests();
+    const reads = fake.shellReads();
+    await sleep(IDLE_MS * 2);
+    assert.equal(fake.requests(), seen, "the sandbox is not woken to be checked");
+    assert.equal(fake.shellReads(), reads);
   } finally {
     await relay.close();
     await fake.close();

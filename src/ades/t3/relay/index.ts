@@ -5,12 +5,15 @@
 // - Pairing: the relay asks the sandbox for a pairing credential (`t3 auth pairing create`) and trades it for a DPoP session. It keeps the
 //   session's key and token sealed in the agentbase store, one key per sandbox, and renews the token before it ends, while it holds the
 //   sandbox awake. T3 Code is given the relay's own tokens; the sandbox's token never leaves the relay.
-// - Holding: while T3 Code is connected and the user acted or the agent produced events within `idleMs`, the relay holds one upstream
-//   WebSocket per downstream one, passes frames both ways, and pings each one every `pingMs`. A socket silent for `silenceMs` is dead.
-// - Releasing: after `idleMs` with no user action and no agent event, the relay closes every upstream socket and keeps the downstream
+// - Holding: while T3 Code is connected and a person acted, or T3's orchestration state changed, within `idleMs`, the relay holds one
+//   upstream WebSocket per downstream one, passes frames both ways, and pings each one every `pingMs`. A socket silent for `silenceMs`
+//   is dead. T3 Code's own calls (reports, background probes, subscriptions, reads) and its pings do not count (classify.ts).
+// - Releasing: after `idleMs` with no user action and no orchestration change, the relay asks T3 for its shell and releases the sandbox
+//   unless a thread is at work (checked again after `busyRecheckMs`). Releasing closes every upstream socket and keeps the downstream
 //   ones open. Nothing is sent to the sandbox while it is released (no polling, heartbeats or probes), so the sandbox can pause.
-// - Waking: the next write from T3 Code, or a new WebSocket, calls the sandbox's `resume`, reopens the upstream sockets, and closes the
-//   downstream ones once their calls finish, so T3 Code reconnects and resyncs.
+// - Waking: a request for work from T3 Code, a write over HTTP, or a new WebSocket calls the sandbox's `resume`, reopens the upstream
+//   sockets, and closes the downstream ones once their calls finish, so T3 Code reconnects and resyncs. A call T3 Code makes on its own
+//   is answered as offline while the sandbox sleeps, and does not wake it.
 // - Reads while released are answered from what T3 said when the relay last held the sandbox (the descriptor and the session). Reads that
 //   need the sandbox, and any call while the sandbox cannot be resumed, answer "Sandbox offline" with what to do.
 //

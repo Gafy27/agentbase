@@ -8,7 +8,8 @@ import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
 import { RANDOM_BYTES, type RelaySettings } from "../../../config.ts";
 import { newKey, proof } from "./dpop.ts";
-import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, DEFAULT_TOKEN_SCOPE, JsonObject, LOCAL_QUERY, parsePairingOutput, Paths, Refusal, RPC_PROTOCOL, TOKEN_EXCHANGE, TokenAnswer, TokenForm } from "./protocol.ts";
+import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, DEFAULT_TOKEN_SCOPE, dieExit, JsonObject, LOCAL_QUERY, parsePairingOutput, Paths, Refusal, RPC_PROTOCOL, RPC_PROTOCOL_HEADER, Shell, TOKEN_EXCHANGE, TokenAnswer, TokenForm } from "./protocol.ts";
+import { countWorking, isOrchestrationStream, isUserAction } from "./classify.ts";
 
 const LOOPBACK = "127.0.0.1";
 /** The form field the relay names itself by in a token exchange. It is for T3's log, not a credential. */
@@ -67,6 +68,8 @@ interface Pipe {
   params: URLSearchParams;
   /** RPC requests sent upstream whose answers have not come back. */
   pending: Set<string>;
+  /** The orchestration streams open upstream, by request id, with the chunks each has had: its first chunk is the snapshot. */
+  streams: Map<string, number>;
   /** Set by a wake: the downstream socket closes once `pending` is empty, or at `deadline`, so T3 Code resyncs. */
   resync: boolean;
   deadline: number;
@@ -78,7 +81,7 @@ interface Pipe {
 
 const Id = z.union([z.string(), z.number()]);
 /** An RPC frame. Only the fields the relay reads are checked; the rest passes through as it came. */
-const Frame = z.looseObject({ _tag: z.string(), id: Id.optional(), requestId: Id.optional() });
+const Frame = z.looseObject({ _tag: z.string(), id: Id.optional(), requestId: Id.optional(), tag: z.string().optional(), payload: z.unknown().optional() });
 
 /** The RPC frames in one message: a single object, or a batch. A frame that does not parse is skipped, and so is binary. */
 function frames(data: RawData, binary: boolean): z.output<typeof Frame>[] {
@@ -148,9 +151,16 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   const tickets = new Map<string, number>();
   const pipes = new Set<Pipe>();
 
-  /** The last user action and the last agent event (an upstream message). Both count as activity: the relay releases after neither for idleMs. */
+  /**
+   * The last user action (a request for work from T3 Code, or a write over HTTP) and the last orchestration state change. Only these two
+   * reset the idle clock: T3 Code's own calls and its pings do not, so they cannot hold the sandbox awake.
+   */
   let lastUser = Date.now();
-  let lastAgent = Date.now();
+  let lastState = Date.now();
+  /** When the last check found an agent at work. The next check waits busyRecheckMs after it. */
+  let lastBusy: number | null = null;
+  /** The check in flight, if any: a tick does not start another. */
+  let checking: Promise<void> | null = null;
   let released = false;
   let ticker: NodeJS.Timeout | null = null;
 
@@ -234,12 +244,16 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     }
   }
 
-  /** Runs every pingMs while the sandbox is held. Releases it when idle; otherwise pings each held socket, drops a silent one, and renews the token when due. */
+  /**
+   * Runs every pingMs while the sandbox is held. Once idle, it asks T3 whether an agent works and releases the sandbox if none does. Either
+   * way it pings each held socket, drops a silent one, and renews the token when due, so a sandbox with an agent at work stays reachable.
+   */
   function tick(): void {
     const now = Date.now();
-    if (now - Math.max(lastUser, lastAgent) >= settings.idleMs) {
-      release();
-      return;
+    if (checking === null && now - Math.max(lastUser, lastState) >= settings.idleMs) {
+      checking = releaseWhenIdle().finally(() => {
+        checking = null;
+      });
     }
     for (const pipe of pipes) {
       if (pipe.up?.readyState !== WebSocket.OPEN) continue;
@@ -248,6 +262,43 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     }
     // A failed renewal is retried, and reported, by the next action that needs the token.
     authorize().catch(() => undefined);
+  }
+
+  /** T3's shell, read while the sandbox is held: the request T3 Code makes for its threads. */
+  async function readShell(): Promise<z.output<typeof Shell>> {
+    await authorize();
+    const url = upstream + Paths.shell;
+    const res = await fetch(url, { headers: { ...upstreamAuth("GET", url), [RPC_PROTOCOL_HEADER]: RPC_PROTOCOL }, signal: AbortSignal.timeout(callMs) });
+    if (!res.ok) throw new Error(`${Paths.shell}: HTTP ${res.status}`);
+    return Shell.parse(await res.json());
+  }
+
+  /**
+   * Releases the sandbox once no user action or state change came for idleMs and no agent works. The shell is read only while an upstream
+   * socket is open, so the sandbox is held and the read does not wake it; with none open, there is nothing held to release, and a read
+   * could wake a sandbox the provider has paused. Activity that arrives during the check cancels the release, as it is in use. A shell
+   * that cannot be read releases the sandbox, as InstaADE's does: a check that never answers must not hold it forever.
+   */
+  async function releaseWhenIdle(): Promise<void> {
+    const holding = [...pipes].some((pipe) => pipe.up?.readyState === WebSocket.OPEN);
+    if (holding && lastBusy !== null && Date.now() - lastBusy < settings.busyRecheckMs) return;
+    const mark = { user: lastUser, state: lastState };
+    let working = 0;
+    if (holding) {
+      try {
+        working = countWorking(await readShell());
+      } catch (err) {
+        console.log(`t3 relay on port ${port}: no check of T3's threads (${err instanceof Error ? err.message : String(err)}); releasing`);
+      }
+    }
+    if (working > 0) {
+      lastBusy = Date.now();
+      console.log(`t3 relay on port ${port}: held: ${working} threads working`);
+      return;
+    }
+    if (lastUser !== mark.user || lastState !== mark.state) return;
+    release();
+    console.log(`t3 relay on port ${port}: released`);
   }
 
   /** A user action while the sandbox is released: resumes it, reopens the upstream socket of every downstream one, and resyncs them. */
@@ -263,7 +314,6 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     await authorize();
     await refreshCache();
     released = false;
-    lastUser = Date.now();
     startTicker();
     for (const pipe of pipes) {
       if (pipe.down.readyState !== WebSocket.OPEN) continue;
@@ -310,12 +360,22 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     await opened;
   }
 
+  /** Forwards what T3 sends. Only a change in an orchestration stream holds the sandbox: its snapshot, and the answers, do not. */
   function fromUp(pipe: Pipe, data: RawData, binary: boolean): void {
     const now = Date.now();
-    lastAgent = now;
     pipe.heard = now;
     for (const frame of frames(data, binary)) {
-      if (frame._tag === "Exit" && frame.requestId !== undefined) pipe.pending.delete(String(frame.requestId));
+      if (frame.requestId === undefined) continue;
+      const id = String(frame.requestId);
+      if (frame._tag === "Exit") {
+        pipe.pending.delete(id);
+        pipe.streams.delete(id);
+      }
+      const seen = pipe.streams.get(id);
+      if (frame._tag === "Chunk" && seen !== undefined) {
+        if (seen > 0) lastState = now;
+        pipe.streams.set(id, seen + 1);
+      }
     }
     if (pipe.down.readyState === WebSocket.OPEN) pipe.down.send(data, { binary });
     maybeResync(pipe);
@@ -340,11 +400,26 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     up?.close(NORMAL_CLOSE);
   }
 
+  /**
+   * A message from T3 Code. A request for work by a person resets the idle clock and wakes a released sandbox. Anything else is forwarded
+   * while the sandbox runs. While it is released, it is answered as offline instead: T3 Code makes such calls on its own, and waking for
+   * them would hold the sandbox awake again at once.
+   */
   async function fromDown(pipe: Pipe, data: RawData, binary: boolean): Promise<void> {
-    lastUser = Date.now();
+    const sent = frames(data, binary);
+    const user = sent.some((frame) => isUserAction(frame));
+    if (user) lastUser = Date.now();
+    if (released && !user) {
+      if (pipe.down.readyState === WebSocket.OPEN) {
+        for (const frame of sent) if (frame._tag === "Request" && frame.id !== undefined) pipe.down.send(dieExit(frame.id, OFFLINE_REASON));
+      }
+      return;
+    }
     // Recorded before the send, so a resync waits for this request's answer.
-    for (const frame of frames(data, binary)) {
-      if (frame._tag === "Request" && frame.id !== undefined) pipe.pending.add(String(frame.id));
+    for (const frame of sent) {
+      if (frame._tag !== "Request" || frame.id === undefined) continue;
+      pipe.pending.add(String(frame.id));
+      if (isOrchestrationStream(frame)) pipe.streams.set(String(frame.id), 0);
     }
     if (released) await wake();
     if (pipe.up?.readyState !== WebSocket.OPEN) throw new Error("no upstream socket");
@@ -353,7 +428,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
 
   /** A downstream socket: its messages are relayed in order, once its upstream socket is open. */
   function attach(down: WebSocket, params: URLSearchParams): void {
-    const pipe: Pipe = { down, up: null, params, pending: new Set(), resync: false, deadline: 0, heard: Date.now(), queue: Promise.resolve() };
+    const pipe: Pipe = { down, up: null, params, pending: new Set(), streams: new Map(), resync: false, deadline: 0, heard: Date.now(), queue: Promise.resolve() };
     const run = (task: () => Promise<void>): void => {
       pipe.queue = pipe.queue.then(task).catch(() => closeOffline(down));
     };

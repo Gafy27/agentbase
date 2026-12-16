@@ -66,6 +66,7 @@
         "portBase": 37800,
         "testedVersions": ["0.1.13"],
         "idleMs": 90000,
+        "busyRecheckMs": 30000,
         "pingMs": 10000,
         "silenceMs": 30000,
         "renewBeforeMs": 600000,
