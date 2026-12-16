@@ -1,8 +1,8 @@
 // Bitbucket's hooks: the sandbox gets the API key and the API's address, and a connect may name a Data Center base URL and username
-// (directStore). The key is never sent through the gateway; git's helper is placed by the shared git assembly (src/connectors/git/).
+// (directStore). git's helper is placed by the shared git assembly (src/connectors/git/).
 
 import { z } from "zod";
-import type { Env, Hooks } from "../../gateway/definition.ts";
+import type { Env, Hooks } from "../definition.ts";
 import { bitbucketBaseUrl, bitbucketGitProvider, isBitbucketDataCenter } from "../git/bitbucket.ts";
 
 /** Bitbucket takes no options. */

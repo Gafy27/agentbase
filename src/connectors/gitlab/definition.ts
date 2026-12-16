@@ -1,16 +1,11 @@
-// GitLab as a connector: a sealed access token (personal, project, group, or OAuth), given to the sandbox like GitHub.
-// Optional base_url for a self-managed instance; default https://gitlab.com. Nothing goes through the gateway today.
+// GitLab as a connector: a sealed access token (personal, project, group, or OAuth), given to the sandbox for git. Optional base_url for a
+// self-managed instance; default https://gitlab.com. Tool access to GitLab is Composio's, not this connector's.
 
-import { defineConnector } from "../../gateway/definition.ts";
+import { defineConnector } from "../definition.ts";
 import { GitLabOptions, gitlabHooks } from "./hooks.ts";
 
 export default defineConnector({
   name: "gitlab",
-  upstreams: {},
-  routes: [],
-  credential: "direct",
-  refusal: { body: { message: "{message}" }, types: {} },
-  messages: { missing: "the GitLab connection is missing or broken", unreachable: "gitlab could not be reached" },
   env: {},
   connect: "secret",
   fields: [

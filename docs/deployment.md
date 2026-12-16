@@ -1,7 +1,7 @@
 # Deployment
 
 agentbase is meant to run on the computer you work from, next to the CLI. "Deploying" it means building it, keeping
-`agentbase serve` running, and, if you use gateway connectors from cloud sandboxes, exposing the gateway.
+`agentbase serve` running, and, if you use tools from Composio, its key in the environment (see the Composio section).
 
 ## Build and install
 
@@ -73,39 +73,17 @@ launchctl load ~/Library/LaunchAgents/dev.agentbase.serve.plist
 The server stops cleanly on SIGTERM: it finishes in-flight requests and closes the database. Headless turns that were
 running continue when it starts again.
 
-## Exposing the gateway
+## The Composio key
 
-Git forges and agent logins reach sandboxes directly and need nothing exposed. The **Firecrawl** and **MCP**
-connectors work through the gateway, so a cloud sandbox must be able to reach it. Their default addresses
-(`http://firecrawl.localhost:3001`, `http://mcp.localhost:3001`) only resolve on your computer.
+Tools come from Composio, and the control plane calls it. Give the server its key in the environment it starts with:
 
-To use them from cloud sandboxes:
+```bash
+COMPOSIO_API_KEY=… agentbase serve
+```
 
-1. Give each connector a public hostname that forwards to the gateway port, keeping the `Host` header: the
-   gateway picks the connector by host. With [Caddy](https://caddyserver.com) on a server that reaches your computer
-   (or on it, with a tunnel such as Cloudflare Tunnel or Tailscale Funnel in front):
-
-   ```
-   firecrawl.gw.example.com, mcp.gw.example.com {
-     reverse_proxy 127.0.0.1:3001
-   }
-   ```
-
-2. Set the public URLs in `config.json` and restart:
-
-   ```json
-   {
-     "connectors": {
-       "AGENTBASE_FIRECRAWL_URL": "https://firecrawl.gw.example.com",
-       "AGENTBASE_MCP_URL": "https://mcp.gw.example.com"
-     }
-   }
-   ```
-
-Expose **only the gateway**, never the API port: the gateway accepts only per-session placeholders on the routes each
-connector allows, while the API accepts the master token. If the reverse proxy runs on another host, set `host` to an
-address it can reach (for example a Tailscale IP) rather than `0.0.0.0`, and note that `host` applies to both ports;
-firewall the API port.
+The key is read from the environment only. It is not in `config.json`, not on a command line a sandbox sees, and not in a
+sandbox. Sandboxes reach Composio through their session's MCP URL, so nothing needs to be exposed for tools. See
+[composio.md](composio.md).
 
 ## Upgrading
 

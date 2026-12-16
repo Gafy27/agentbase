@@ -23,9 +23,9 @@ agentbase is pre-1.0. Only the latest commit on `main` gets security fixes.
 - **Sandboxes are the isolation boundary.** Agents run with whatever the sandbox allows. Git forge tokens are
   placed inside the sandbox (owner-only files) so `git` and `gh` work; an agent in that sandbox can read them.
   Use tokens scoped to the repositories the agent needs.
-- **Gateway connectors (Firecrawl, MCP)** never put the real key in the sandbox: the sandbox gets a placeholder
-  that the gateway swaps for the sealed key. The gateway refuses private, loopback and metadata addresses
-  (see `ssrf` in docs/configuration.md).
+- **Tools (Composio)** never put the Composio key in the sandbox. The control plane reads `COMPOSIO_API_KEY` from its
+  environment. A sandbox gets one MCP entry: the session's URL and the headers that carry its expiring credential
+  (see docs/composio.md).
 - **Device machines are not isolated.** A device runs commands as the OS user running the daemon. Use a
   dedicated user.
 

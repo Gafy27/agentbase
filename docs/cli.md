@@ -9,7 +9,7 @@ agentbase --version
 Every command except `init`, `serve` and `daemon` talks to a running `agentbase serve` at `http://<host>:<port>`
 from `config.json`, with its token. The data directory is `$AGENTBASE_HOME` or `~/.agentbase`.
 
-Secrets (provider keys, tokens, MCP header values) are always typed hidden at a prompt. They are never read from
+Secrets (provider keys and tokens) are always typed hidden at a prompt. They are never read from
 flags, arguments or pipes, so they do not land in shell history.
 
 ## Setup
@@ -17,7 +17,7 @@ flags, arguments or pipes, so they do not land in shell history.
 | Command | What it does |
 |---|---|
 | `agentbase init` | Creates the data directory, `config.json` (mode 0600, with a random token and sealing key) and the database. Runs once; refuses to overwrite. |
-| `agentbase serve` | Runs the API and the connector gateway in this terminal. Ctrl-C stops both. |
+| `agentbase serve` | Runs the API in this terminal. Ctrl-C stops it. |
 
 ## Sandbox provider keys
 
@@ -66,7 +66,7 @@ worktree. `--resume` takes a session id from `sessions`.
 
 | Command | What it does |
 |---|---|
-| `agentbase connect <connector>` | Connects `github`, `gitlab`, `bitbucket`, `firecrawl` or `mcp`, asking for the fields the server lists. |
+| `agentbase connect <connector>` | Connects `github`, `gitlab` or `bitbucket`, asking for the fields the server lists. Tools are enabled through the API ([composio.md](composio.md)). |
 | `agentbase connect list` | Lists connections. |
 | `agentbase disconnect <connector> [--account A]` | Removes a connection; `--account` picks one when there are several. |
 

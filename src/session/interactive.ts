@@ -18,17 +18,21 @@ import type { MachineRow } from "../storage/entities.ts";
 import { addAgentSession, clearMachineSandbox, connectionKey, ConflictError, getAgentSession, getMachine, listAgentSessions, listMachines, runningTurnOf, setMachinePaused, setMachineRunning, type Db } from "../storage/store.ts";
 import { SandboxGoneError, type Adapters, type SandboxAdapter } from "../ports.ts";
 import { AttachKind } from "../sandbox/attach.ts";
-import { envFile, placeFiles, planLaunch, type LaunchConfig } from "./launch.ts";
+import { envFile, placeFiles, planLaunch } from "./launch.ts";
 import { placeFile } from "../agents/files.ts";
-import { endSession } from "../gateway/sessions.ts";
+import { boxTools, type ComposioSettings } from "../composio/box.ts";
+import type { ToolRouter } from "../composio/port.ts";
 
 /** The file, in the session's folder, that holds the connector environment. It is sourced in the session's shell. */
 export const ENV_FILE = "env.sh";
 
+/** What a session reads from the control plane for its tools: the connector env, the Composio router (null without a key) and its settings. */
+export interface ToolsDeps { env: Record<string, unknown>; router: ToolRouter | null; composio: ComposioSettings }
+
 export interface SessionDeps {
   /** The key that seals the user's secrets (VaultKey). */
   secret: Buffer;
-  tools: LaunchConfig["tools"];
+  tools: ToolsDeps;
   /** The provider adapters, built from a key opened for one call. */
   sandbox: Adapters["sandbox"];
   /** The agent a session runs when it names none (src/agents/registry.ts). */
@@ -181,6 +185,8 @@ export async function startAgentSession(db: Db, deps: SessionDeps, user: string,
   if (chosen === undefined || !agent.models.some((m) => m.id === chosen)) throw new ConflictError(`${options.model ?? "no model"} is not a model ${agent.name} runs`);
   const login = loginFor(db, deps.secret, user, agent);
   if (!login) throw new ConflictError(`no ${agent.name} login: run login ${agent.name} first`);
+  // The box's tools are decided before the box starts. A tool the person has not connected returns its link, and no box is started.
+  const tools = await boxTools({ db, router: deps.tools.router, settings: deps.tools.composio, user, machine, agentTakesTools: agent.mcpFile !== undefined, agentLabel: agent.label });
 
   const sandbox = adapterOf(db, deps, user, machine);
   const sandboxId = await runningSandbox(db, deps, sandbox, user, machine);
@@ -204,11 +210,14 @@ export async function startAgentSession(db: Db, deps: SessionDeps, user: string,
   }
   const dir = sessionDir(agent.dir, session);
   // The plan comes first: its helper files go into the sandbox with the workspace and the login.
-  const plan = await planLaunch(db, { tools: deps.tools, secret: deps.secret }, { user, machine: machine.id, session, agent: agent.name, model: chosen, config_dir: dir });
+  const plan = await planLaunch(db, { tools: { env: deps.tools.env }, secret: deps.secret }, { user, machine: machine.id, session, agent: agent.name, model: chosen, config_dir: dir }, tools);
   // The files come before the setup, which seeds the GitHub token with the helpers it runs; the setup comes before the agent starts.
   // The seed goes into the config dir, once: a start later keeps the files the session already has.
   // The connector values go into the session's env file, written here rather than typed into the terminal (ENV_FILE).
-  const placement = [workspaceCommand(session, repo), placeFile(sessionRoot(session), ENV_FILE, envFile(plan)), seedCommand(agent.templates, dir), placeLogin(agent, live, dir), placeFiles(plan.files)]
+  const placement = [
+    workspaceCommand(session, repo), placeFile(sessionRoot(session), ENV_FILE, envFile(plan)), seedCommand(agent.templates, dir), placeLogin(agent, live, dir),
+    placeFiles(plan.files), ...plan.configFiles.map((file) => placeFile(dir, file.name, file.content)),
+  ]
     .filter(Boolean)
     .join(" && ");
   let target = sandboxId;
@@ -248,12 +257,7 @@ export async function startAgentSession(db: Db, deps: SessionDeps, user: string,
  * A read-back that fails keeps the stored login as it was; the session has already ended, so this returns false rather than throwing.
  */
 export async function endAgentSession(db: Db, deps: SessionDeps, user: string, name: string, session: string): Promise<boolean> {
-  try {
-    return await readBackLogin(db, deps, user, name, session);
-  } finally {
-    // The session's placeholders go, so its sandbox can no longer reach a connector (gateway/sessions.ts).
-    await endSession(db, session);
-  }
+  return readBackLogin(db, deps, user, name, session);
 }
 
 async function readBackLogin(db: Db, deps: SessionDeps, user: string, name: string, session: string): Promise<boolean> {

@@ -7,12 +7,12 @@ your data directory and go only to your sandboxes and to the providers you confi
 
 | Component | Where | Talks to |
 |---|---|---|
-| `agentbase serve` (API + gateway) | Your computer | Sandbox provider APIs (outbound HTTPS), sandboxes, connector upstreams |
+| `agentbase serve` (API) | Your computer | Sandbox provider APIs (outbound HTTPS), sandboxes, Composio |
 | CLI, ACP adapter, desktop app | Your computer | The API on `127.0.0.1` |
-| Sandboxes | Your provider accounts | Model APIs (with your login), git forges, the gateway (if exposed) |
+| Sandboxes | Your provider accounts | Model APIs (with your login), git forges, Composio's MCP endpoint |
 
 The server needs outbound HTTPS to the providers you use and to `api.github.com` and similar only if the agents use them.
-It needs no inbound access unless you expose the gateway or run devices on other computers.
+It needs no inbound access unless you run devices on other computers.
 
 ## The data directory
 

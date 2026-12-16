@@ -1,0 +1,69 @@
+# Tools come from Composio
+
+agentbase no longer runs a tool gateway. The gateway swapped per-session placeholders for real keys on the way to Firecrawl and to
+remote MCP servers, and it guarded user-supplied MCP addresses against SSRF. It is deleted, with its placeholder table, its route
+compiler, its streaming relay and its SSRF guard. Tools now come from [Composio](https://composio.dev), through one MCP server entry per box.
+
+## Why
+
+- Each tool's API, auth flow and token refresh is Composio's to maintain, not ours. The gateway had to know each upstream's shape.
+- A box's agent gets one MCP server, so its config has one entry to write, check and rewrite.
+- The only thing a box holds is that entry: the session's MCP URL and the headers that carry the session's credential. The Composio API
+  key never leaves the control plane.
+
+## How it works
+
+- **One session per box.** The first launch on a machine creates a Composio session for the person's enabled tools
+  (`src/composio/box.ts`). Its id, MCP URL, estimated end and toolkits are stored on the machine's row.
+- **Resume and renewal.** Each launch resumes the stored session while it is before its renewal margin and its toolkits are unchanged.
+  Otherwise it creates a new one. A session Composio no longer has is replaced the same way.
+- **Headers are asserted.** A session whose MCP endpoint has no headers fails the launch with an error naming the MCP origin and the
+  Composio API origin. The box is never started with an unauthenticated entry.
+- **Connect before start.** An enabled tool the person has not connected returns its connect link, and the box is not started. A turn
+  fails with the same link.
+- **The entry reaches the agent as a file, not a command.** Claude Code reads `mcp.json` in its config dir (`--mcp-config`). Codex reads
+  `config.toml` in its home (`CODEX_HOME`), as an `mcp_servers` table. The credential is in that file only; the command line names the
+  path.
+- **Identity.** A person's Composio user id is an opaque id in `composio_identities`. No other table references it; every other table
+  keys on the agentbase user id.
+- **Tools** are the ids in `composio.tools` (config), each mapped to a Composio toolkit slug. A person enables them through the API
+  (`GET /tools`, `PUT /tools/:id`, `DELETE /tools/:id`, `POST /tools/:id/connect`).
+
+## What stayed on this side
+
+Git forges are not Composio tools, and a config that names one stops the server. GitHub, GitLab and Bitbucket keep their sealed
+tokens, which git and `gh` use in the sandbox. GitHub is on a personal token for now; a GitHub App path exists in
+`src/connectors/github/app.ts` (installation tokens scoped to the selected repositories) but no launch uses it yet.
+
+## Configuration
+
+| Key | Default | Meaning |
+|---|---|---|
+| `composio.baseUrl` | `https://backend.composio.dev` | The Composio API. The session's MCP endpoint must share its origin or Composio issues no credential. |
+| `composio.sessionLifetimeSeconds` | `3600` | The estimated life of a session credential. See the open question below. |
+| `composio.renewMarginSeconds` | `300` | A session this close to its estimated end is replaced before a launch uses it. |
+| `composio.serverName` | `composio` | The name of the box's one MCP server entry. |
+| `composio.sessionPreset` | `meta` | `meta` or `direct_tools`; see below. |
+| `composio.tools` | `{}` | Tool id to Composio toolkit slug. Set the small set you want here. |
+| `composio.defaultTools` | `[]` | The tool ids a person has enabled until they change them. |
+
+The control plane reads `COMPOSIO_API_KEY` from its environment. It is never in `config.json`, never on a command line, and never in a
+sandbox. Without it, a person with enabled tools gets an error that says so; everything else still works.
+
+## Choices
+
+**Session preset.** `meta` exposes Composio's search and execute tools, so the schema the agent carries stays the same size as the
+toolkits grow. `direct_tools` exposes every tool of every enabled toolkit with its own schema, so the schema grows with each toolkit. We
+use `meta` by default and leave `direct_tools` as a config choice for a small set where a direct call is worth the context. I did not
+measure the token cost of either against a live session.
+
+**Tools off by default.** `composio.tools` is empty in the example config. An operator names the small set they want, so a fresh install
+does not expose the whole catalog.
+
+## Open questions
+
+- **Session lifetime.** The SDK reports no expiry for a session or its MCP credential. `sessionLifetimeSeconds` is our estimate, and the
+  renewal depends on it. If Composio's real lifetime is shorter, the box's MCP calls fail before a renewal happens. Check it against the
+  live service before relying on renewal.
+- **Live path.** The tests run against a fake tool router. The real SDK calls (`sessions.create`, `sessions.use`, `session.toolkits`,
+  `session.authorize`) are written against the SDK's type declarations (`@composio/core` 0.32.0) and have not been run against the service.

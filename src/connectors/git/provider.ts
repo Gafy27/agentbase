@@ -1,9 +1,8 @@
-// The git provider interface: hosts, HTTPS credential shape, proxy auth, CLI, and how a connection's secret is stored.
-// Sandbox credential injection and any proxied route auth go through this interface; shared code names no host.
+// The git provider interface: hosts, HTTPS credential shape, CLI, and how a connection's secret is stored.
+// Sandbox credential injection goes through this interface; shared code names no host.
 
 import { z } from "zod";
-import type { Auth } from "../../gateway/definition.ts";
-import { UserUrl } from "../../gateway/ssrf.ts";
+import { UserUrl } from "../url.ts";
 
 /** How git over HTTPS presents a credential (username + password/token). */
 export interface GitHttpsCredential {
@@ -33,8 +32,7 @@ export interface GitCacheEntry {
 
 /**
  * A git forge provider. Implementations live beside their connectors; the registry is the only shared lookup.
- * `credential` for the connector stays `direct` today: the sealed token is opened at launch and placed in the sandbox cache.
- * `proxyAuth` is what a proxied route would inject when that connector serves through the gateway.
+ * The sealed token is opened at launch and placed in the sandbox cache.
  */
 export interface GitProvider {
   /** Matches the connector name (github, gitlab). */
@@ -43,8 +41,6 @@ export interface GitProvider {
   hosts(details?: unknown): string[];
   /** HTTPS git username/password shape for a real token (or placeholder). */
   httpsCredential(token: string): GitHttpsCredential;
-  /** Auth the gateway injects for a proxied git or API request. */
-  proxyAuth(kind: "git" | "api"): Auth;
   /** Optional forge CLI wrapper. */
   readonly cli?: GitCliIntegration;
   /**

@@ -1,13 +1,13 @@
 // The store for one user's SQLite file. Every query names its user_id, and every row read passes a zod schema in entities.ts.
 // The calls are synchronous: node:sqlite is synchronous, so no other request can run between a transaction's statements.
 
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { defaultIdleMinutes, Slug, type SandboxRecord } from "../sandbox/record.ts";
 import {
-  AgentSessionRow, Caller, ConnectionAccess, ConnectorName, EventRow, MachineRow, pairedAdesOf, ProviderConnection, SandboxKey, SubscriptionSealed, ToolConnection,
+  AgentSessionRow, ConnectionAccess, ConnectorName, EventRow, Json, MachineRow, pairedAdesOf, ProviderConnection, SandboxKey, SubscriptionSealed, ToolConnection,
   SubscriptionView, ToolConnectionView, TurnRow, UserRow,
 } from "./entities.ts";
 import { type NewEvent, EventKind, StoredEvent, TurnState } from "../agent/events.ts";
@@ -79,7 +79,10 @@ const LEGACY_AGENT = "claude-code";
 
 /** CREATE TABLE IF NOT EXISTS does not add a column to a table an earlier start made, so each column added after a release is added here. */
 const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
-  ["placeholders", "session", "TEXT"],
+  ["machines", "composio_session_id", "TEXT"],
+  ["machines", "composio_mcp_url", "TEXT"],
+  ["machines", "composio_expires_at", "TEXT"],
+  ["machines", "composio_toolkits", "TEXT"],
   ["machines", "device_token_hash", "TEXT"],
   ["machines", "paired_ades", "TEXT"],
   ["agent_sessions", "model", "TEXT"],
@@ -99,6 +102,8 @@ export function migrate(db: Db): void {
     const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table'") as { name: string }[]).map((t) => t.name);
     if (tables.includes("claude_sessions") && !tables.includes("agent_sessions")) db.exec("ALTER TABLE claude_sessions RENAME TO agent_sessions");
     db.exec(readFileSync(SCHEMA, "utf8"));
+    // The placeholder table of the removed gateway is dropped: its rows named credentials nothing checks any more.
+    db.exec("DROP TABLE IF EXISTS placeholders");
     // Every session recorded before the agent column was a Claude Code session.
     const sessionColumns = db.query("PRAGMA table_info(agent_sessions)") as { name: string }[];
     if (!sessionColumns.some((c) => c.name === "agent")) db.exec(`ALTER TABLE agent_sessions ADD COLUMN agent TEXT NOT NULL DEFAULT '${LEGACY_AGENT}'`);
@@ -175,12 +180,9 @@ export function deviceByToken(db: Db, tokenHash: string): { id: string; user_id:
   return row ?? null;
 }
 
-/** Marks the machine destroyed and deletes its placeholders, so a copy taken from its sandbox stops working at once. */
+/** Marks the machine destroyed. Its Composio session is left to expire: nothing of the box is kept after it. */
 export function destroyMachine(db: Db, user: string, name: string): void {
-  db.transaction(() => {
-    const { id } = one(db, z.object({ id: z.uuid() }), `UPDATE machines SET state = 'destroyed' WHERE user_id = ? AND name = ? AND ${LIVE} RETURNING id`, [user, name]);
-    db.query("DELETE FROM placeholders WHERE machine_id = ?", [id]);
-  });
+  one(db, z.object({ id: z.uuid() }), `UPDATE machines SET state = 'destroyed' WHERE user_id = ? AND name = ? AND ${LIVE} RETURNING id`, [user, name]);
 }
 
 // --- Agent sessions on a machine. A session is resumed by its id; its directories follow from the id (src/agents/paths.ts). ---
@@ -309,31 +311,6 @@ export const eventsAfter = (db: Db, user: string, session: string, after: number
     turn === undefined ? [user, session, after] : [user, session, after, turn])
     .map((row) => StoredEvent.parse({ id: row.id, ...(row.payload as object) }));
 
-const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
-
-/** Mints a placeholder for one machine and connector. Returns the placeholder; only its hash is stored. */
-export function mintPlaceholder(db: Db, user: string, machine: string, connector: string, connection: string | null, scope: unknown = null, session: string | null = null): string {
-  const placeholder = `agb_${randomBytes(32).toString("base64url")}`;
-  db.query("INSERT INTO placeholders (hash, user_id, machine_id, connector, connection_id, scope, session) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    [sha256(placeholder), user, machine, connector, connection, scope === null ? null : JSON.stringify(scope), session]);
-  return placeholder;
-}
-
-/** Deletes the placeholders minted for one session, so the session's sandbox can no longer reach any connector (its session ended). */
-export function deleteSessionPlaceholders(db: Db, session: string): void {
-  db.query("DELETE FROM placeholders WHERE session = ?", [session]);
-}
-
-/** The caller a placeholder names, or null. A destroyed machine, or a broken connection, is seen on the next request. */
-export function placeholderCaller(db: Db, placeholder: string): Caller | null {
-  const [row] = many(db, Caller, `SELECT p.machine_id, p.user_id, p.connector, p.connection_id, c.sealed AS connection_sealed, c.details, p.scope, p.session
-    FROM placeholders p
-      JOIN machines m ON m.id = p.machine_id AND ${LIVE}
-      LEFT JOIN connections c ON c.id = p.connection_id AND c.broken IS NULL
-    WHERE p.hash = ?`, [sha256(placeholder)]);
-  return row ?? null;
-}
-
 /** the harness conversation id that --continue resumes. Null clears it. */
 export function setHarnessSession(db: Db, user: string, name: string, harnessSessionId: string | null): void {
   one(db, z.object({ id: z.uuid() }),
@@ -457,3 +434,43 @@ export function breakToolConnection(db: Db, user: string, id: string, reason: st
 export const usableToolConnections = (db: Db, user: string, connector: string) =>
   many(db, ToolConnection, "SELECT id, account, sealed, details, access FROM connections WHERE user_id = ? AND connector = ? AND broken IS NULL ORDER BY account",
     [user, connector]);
+
+// --- Tools (Composio). A person's Composio identity is one opaque id, made once. Enabled tools are ids from the config's composio.tools. ---
+
+/** The person's Composio user id, made on first use. A new identity starts with the config's default tools enabled. */
+export function ensureToolIdentity(db: Db, user: string, defaults: readonly string[]): string {
+  const Id = z.object({ composio_user_id: z.string().min(1) });
+  const read = () => many(db, Id, "SELECT composio_user_id FROM composio_identities WHERE user_id = ?", [user])[0];
+  const found = read();
+  if (found) return found.composio_user_id;
+  db.transaction(() => {
+    db.query("INSERT OR IGNORE INTO composio_identities (user_id, composio_user_id) VALUES (?, ?)", [user, randomUUID()]);
+    for (const tool of defaults) db.query("INSERT OR IGNORE INTO enabled_tools (user_id, tool) VALUES (?, ?)", [user, ConnectorName.parse(tool)]);
+  });
+  return one(db, Id, "SELECT composio_user_id FROM composio_identities WHERE user_id = ?", [user]).composio_user_id;
+}
+
+/** The tool ids a person has enabled, in order. Call ensureToolIdentity first so the defaults are there. */
+export const enabledToolIds = (db: Db, user: string): string[] =>
+  many(db, z.object({ tool: z.string() }), "SELECT tool FROM enabled_tools WHERE user_id = ? ORDER BY tool", [user]).map((row) => row.tool);
+
+export function setToolEnabled(db: Db, user: string, tool: string, enabled: boolean): void {
+  if (enabled) db.query("INSERT OR IGNORE INTO enabled_tools (user_id, tool) VALUES (?, ?)", [user, tool]);
+  else db.query("DELETE FROM enabled_tools WHERE user_id = ? AND tool = ?", [user, tool]);
+}
+
+/** The Composio session a machine's box has: its id, its MCP URL, when it is estimated to end, and the toolkits it was made with. */
+export interface MachineToolSession { session_id: string; mcp_url: string; expires_at: string; toolkits: string[] }
+export function machineToolSession(db: Db, user: string, machine: string): MachineToolSession | null {
+  const Row = z.object({
+    composio_session_id: z.string().nullable(), composio_mcp_url: z.string().nullable(), composio_expires_at: z.string().nullable(), composio_toolkits: Json.nullable(),
+  });
+  const [row] = many(db, Row, "SELECT composio_session_id, composio_mcp_url, composio_expires_at, composio_toolkits FROM machines WHERE user_id = ? AND id = ?", [user, machine]);
+  if (!row || row.composio_session_id === null || row.composio_mcp_url === null || row.composio_expires_at === null || row.composio_toolkits === null) return null;
+  return { session_id: row.composio_session_id, mcp_url: row.composio_mcp_url, expires_at: row.composio_expires_at, toolkits: z.array(z.string()).parse(row.composio_toolkits) };
+}
+
+export function setMachineToolSession(db: Db, user: string, machine: string, session: MachineToolSession): void {
+  db.query("UPDATE machines SET composio_session_id = ?, composio_mcp_url = ?, composio_expires_at = ?, composio_toolkits = ? WHERE user_id = ? AND id = ?",
+    [session.session_id, session.mcp_url, session.expires_at, JSON.stringify(session.toolkits), user, machine]);
+}

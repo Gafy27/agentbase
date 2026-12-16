@@ -13,9 +13,9 @@ It runs on your own computer or server as one Node.js process with a SQLite data
  agentbase CLI ─┐                       ┌──────────── agentbase serve ────────────┐
  editor (ACP) ──┼── HTTP + bearer ────► │ API ── SQLite (machines, sessions,      │
  desktop app ───┘     token             │         events, sealed secrets)         │
-                                        │ connector gateway (Firecrawl, MCP)      │
+                                        │ tools via Composio, one MCP entry      │
                                         └───────┬───────────────────────▲─────────┘
-                                                │ provider SDK / API    │ placeholder → real key
+                                                │ provider SDK / API    │ MCP, session credential
                                                 ▼                       │
                           sandbox (E2B, Daytona, InstaBox, Freestyle, Agent37, boxd, Boat, Vercel)
                             └─ agent: Claude Code | Codex | Grok, with git credentials for
@@ -34,8 +34,8 @@ It runs on your own computer or server as one Node.js process with a SQLite data
   with the session, minus secret files.
 - **Git forges**: GitHub, GitLab (gitlab.com or self-managed) and Bitbucket, behind a git provider registry. One
   credential helper serves every connected forge, and `gh` works for GitHub.
-- **Connector gateway** for Firecrawl and remote MCP servers: the sandbox only ever sees a placeholder, and the
-  gateway swaps in the real key.
+- **Tools from Composio**: each sandbox gets one MCP server entry, with a session credential that expires and is renewed.
+  The Composio key stays in the control plane. See [docs/composio.md](docs/composio.md).
 - **Secrets sealed at rest** with AES-256-GCM. Keys are typed hidden and never printed.
 - **Desktop app** (Tauri) for machines, agent logins, repositories and provider keys, with T3 Code pairing.
 
@@ -51,7 +51,7 @@ npm run build
 npm link                     # puts the agentbase command on your PATH
 
 agentbase init               # creates ~/.agentbase: config.json (token, sealing key) and the database
-agentbase serve              # API on 127.0.0.1:3000, gateway on 127.0.0.1:3001; leave it running
+agentbase serve              # API on 127.0.0.1:3000; leave it running
 ```
 
 In a second terminal:
@@ -76,13 +76,13 @@ The full walkthrough, with every provider, is in [docs/getting-started.md](docs/
 
 ```
 agentbase init                                   create the data dir, config and database (once)
-agentbase serve                                  run the API and the connector gateway
+agentbase serve                                  run the API
 agentbase provider add|list|remove <provider>    sandbox provider keys
 agentbase machines create|list|delete            machines (a sandbox, or a device)
 agentbase login claude|codex|grok                store an agent login
 agentbase claude|codex|grok <machine>            an interactive agent session
 agentbase sessions <machine>                     sessions on a machine, to --resume
-agentbase connect <connector> | connect list     GitHub, GitLab, Bitbucket, Firecrawl, MCP
+agentbase connect <connector> | connect list     GitHub, GitLab, Bitbucket
 agentbase disconnect <connector>
 agentbase acp --machine <name>                   an ACP agent on stdio, for editors
 agentbase daemon --token <token>                 the daemon for a device machine
@@ -112,12 +112,11 @@ the token and the sealing key; every other setting has a default, listed in
 | Setting | Default | What it does |
 |---|---|---|
 | `host`, `port` | `127.0.0.1`, `3000` | where the API listens |
-| `gatewayPort` | `3001` | where the connector gateway listens |
 | `defaultAgent` | `claude-code` | the agent a session runs when it names none |
 | `sandbox.sizes`, `agents.*.models`, `image.args` | providers' and agents' own | override provider sizes, agent models and pinned CLI versions |
-| `connectors.*` | gateway hosts, public API URLs | Firecrawl, MCP and Bitbucket addresses |
+| `connectors.*`, `composio.*` | API addresses | Bitbucket's API, and the Composio tools |
 | `<provider>.*` | per provider | API endpoints, templates, regions |
-| `timeouts.*`, `limits.*`, `ssrf.*` | see the example | waits, retries and the gateway's address guard |
+| `timeouts.*`, `limits.*` | see the example | waits and retries |
 
 Environment variables: only `AGENTBASE_HOME` and `AGENTBASE_DEVICE_TOKEN` (see [.env.example](.env.example)).
 Full reference: [docs/configuration.md](docs/configuration.md).
@@ -140,15 +139,15 @@ Full reference: [docs/configuration.md](docs/configuration.md).
 
 ```
 src/
-  api/          HTTP API (serve.ts starts it with the gateway), device endpoints
+  api/          HTTP API (serve.ts starts it), device endpoints
   cli/          the agentbase command
   acp/          ACP adapter: core protocol, client profiles (generic, T3 Code, Zed)
   agent/        headless turns, approvals, events and failure causes
   agents/       agent registry: claude-code/, codex/, grok/
   sandbox/      sandbox provider registry and one folder per provider
   session/      interactive sessions: launch plan, workspace, terminal
-  connectors/   connector definitions (github, gitlab, bitbucket, firecrawl, mcp) and git/ (forge registry)
-  gateway/      connector gateway: routing, credential swap, SSRF guard
+  connectors/   git connector definitions (github, gitlab, bitbucket) and git/ (forge registry)
+  composio/     tools: one Composio session per box, its MCP entry, connect links
   credentials/  sealing and secret scanning
   ades/         service ADEs installed in a sandbox (T3 Code)
   storage/      SQLite schema and store

@@ -28,18 +28,41 @@ export const Protocol = {
   maxPatchBytes: 1024 * 1024,
   routes: { sessions: "/agent-sessions" },
   httpsBase: "https://",
+  /** GitHub's rules for an App's JWT (src/connectors/github/app.ts): the longest it may last, and how far back its issue time is set. */
+  githubAppJwt: { maxSeconds: 600, skewSeconds: 60 },
 } as const;
 
-/**
- * The connector settings, named as the connector definitions name them (src/connectors/*\/definition.ts). A host left unset turns its
- * connector off, except firecrawl and mcp, whose hosts default to the gateway.
- */
+/** The connector settings, named as the connector definitions name them (src/connectors/*\/definition.ts). */
 const Connectors = z.object({
-  AGENTBASE_FIRECRAWL_URL: z.url().optional(),
-  AGENTBASE_FIRECRAWL_UPSTREAM: z.url().default("https://api.firecrawl.dev"),
-  AGENTBASE_MCP_URL: z.url().optional(),
   AGENTBASE_BITBUCKET_API: z.url().default("https://api.bitbucket.org/2.0"),
 });
+
+/** A tool id a config names: lowercase, as the enabled tools in the database name it. */
+const ToolId = z.string().regex(/^[a-z][a-z0-9-]{0,30}$/);
+
+/**
+ * Composio (src/composio/): the tools a box gets through one MCP entry. The control plane's key is COMPOSIO_API_KEY, in its env only,
+ * never in this file.
+ */
+const ComposioSettings = z.object({
+  /** The Composio API. A session's MCP endpoint must share its origin, or Composio issues no credential (the SDK refuses). */
+  baseUrl: z.url().default("https://backend.composio.dev"),
+  /**
+   * How long a session credential is taken to last. The Composio SDK reports no expiry, so this is the estimate the renewal uses.
+   * Verify it against the live service before relying on it (docs/composio.md).
+   */
+  sessionLifetimeSeconds: Positive.default(3600),
+  /** A session this close to its estimated end is replaced before a launch uses it. */
+  renewMarginSeconds: Positive.default(300),
+  /** The name of a box's one MCP server entry, in the agent's config. */
+  serverName: z.string().regex(/^[a-z][a-z0-9-]{0,30}$/).default("composio"),
+  /** `meta`: Composio's search and execute tools, a fixed small schema. `direct_tools`: each tool of the enabled toolkits, with its own schema. */
+  sessionPreset: z.enum(["meta", "direct_tools"]).default("meta"),
+  /** Tool ids to Composio toolkit slugs. Git forges are not here: they stay on this side (src/connectors/git/). */
+  tools: z.record(ToolId, z.string().regex(/^[a-z0-9_-]+$/)).default({}),
+  /** The tools a person has enabled until they change them. Each must be in `tools`. */
+  defaultTools: z.array(ToolId).default([]),
+}).prefault({});
 
 /** One service ADE's settings: where it lives on the sandbox, its unit and port, the releases it is downloaded from, and its pairing label. */
 export const ServiceAde = z.object({
@@ -80,13 +103,12 @@ export const Config = z
     dbFile: z.string().min(1).optional(),
     host: z.string().min(1).default("127.0.0.1"),
     port: z.number().int().min(1).max(65535).default(3000),
-    /** The gateway (connector proxy) listens here, in the same process as the API. */
-    gatewayPort: z.number().int().min(1).max(65535).default(3001),
     /** The local token the CLI sends. `init` generates it. */
     token: z.string().min(1).optional(),
     /** The key that seals stored secrets. `init` generates it. */
     sealKey: z.string().min(1).optional(),
     connectors: Connectors.prefault({}),
+    composio: ComposioSettings,
     /** Settings every sandbox provider shares (src/sandbox/adapter.ts). */
     sandbox: z
       .object({
@@ -168,12 +190,6 @@ export const Config = z
      * A changed value is a new image name, so each provider account builds it once.
      */
     image: z.object({ args: z.record(z.string().regex(/^[A-Z][A-Z0-9_]*$/), z.string().regex(/^[A-Za-z0-9._-]+$/)).default({}) }).prefault({}),
-    ssrf: z
-      .object({
-        names: z.array(z.string().min(1)).default(["localhost", "metadata", "metadata.google.internal"]),
-        suffixes: z.array(z.string().startsWith(".")).default([".localhost", ".internal"]),
-      })
-      .prefault({}),
     timeouts: z
       .object({
         safetyNetMinutes: Positive.default(60),
@@ -183,7 +199,6 @@ export const Config = z
         providerCallSeconds: Positive.default(120),
         /** How often a driver looks again at a sandbox it waits on to start or wake (src/sandbox/wait.ts). */
         sandboxPollMs: Positive.default(1000),
-        proxyRequestMs: Positive.default(600_000),
         /** How long the one-hour SSH certificate the CLI asks for lasts (the session's length, not more). */
         sshCertificateSeconds: Positive.default(3600),
         /** How long a device daemon's poll waits for a command before it is answered with none (src/api/device.ts). */
@@ -220,7 +235,6 @@ export const Config = z
       .prefault({}),
     limits: z
       .object({
-        inFlight: Positive.default(8),
         retryAfterSeconds: Positive.default(1),
         /** How long a stored agent login stays usable. Its access token expires sooner; the refresh token keeps it current. */
         loginDays: Positive.default(365),
@@ -232,11 +246,6 @@ export const Config = z
   .transform((c) => ({
     ...c,
     dbFile: c.dbFile ?? join(c.dataDir, "agentbase.db"),
-    connectors: {
-      ...c.connectors,
-      AGENTBASE_FIRECRAWL_URL: c.connectors.AGENTBASE_FIRECRAWL_URL ?? `http://firecrawl.localhost:${c.gatewayPort}`,
-      AGENTBASE_MCP_URL: c.connectors.AGENTBASE_MCP_URL ?? `http://mcp.localhost:${c.gatewayPort}`,
-    },
   }));
 export type Config = z.output<typeof Config>;
 

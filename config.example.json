@@ -1,12 +1,17 @@
 {
   "host": "127.0.0.1",
   "port": 3000,
-  "gatewayPort": 3001,
   "connectors": {
-    "AGENTBASE_FIRECRAWL_UPSTREAM": "https://api.firecrawl.dev",
-    "AGENTBASE_BITBUCKET_API": "https://api.bitbucket.org/2.0",
-    "AGENTBASE_FIRECRAWL_URL": "http://firecrawl.localhost:3001",
-    "AGENTBASE_MCP_URL": "http://mcp.localhost:3001"
+    "AGENTBASE_BITBUCKET_API": "https://api.bitbucket.org/2.0"
+  },
+  "composio": {
+    "baseUrl": "https://backend.composio.dev",
+    "sessionLifetimeSeconds": 3600,
+    "renewMarginSeconds": 300,
+    "serverName": "composio",
+    "sessionPreset": "meta",
+    "tools": {},
+    "defaultTools": []
   },
   "sandbox": {
     "pollChunkBytes": 262144,
@@ -57,17 +62,6 @@
   "image": {
     "args": {}
   },
-  "ssrf": {
-    "names": [
-      "localhost",
-      "metadata",
-      "metadata.google.internal"
-    ],
-    "suffixes": [
-      ".localhost",
-      ".internal"
-    ]
-  },
   "timeouts": {
     "safetyNetMinutes": 60,
     "imageBuildMinutes": 30,
@@ -75,7 +69,6 @@
     "imagePollSeconds": 15,
     "providerCallSeconds": 120,
     "sandboxPollMs": 1000,
-    "proxyRequestMs": 600000,
     "sshCertificateSeconds": 3600,
     "devicePollSeconds": 25,
     "deviceCommandSeconds": 600,
@@ -95,7 +88,6 @@
     "streamReconnectAttempts": 30
   },
   "limits": {
-    "inFlight": 8,
     "retryAfterSeconds": 1,
     "loginDays": 365
   }

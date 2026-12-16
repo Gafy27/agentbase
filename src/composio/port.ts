@@ -1,0 +1,25 @@
+// The Composio tool router as the control plane uses it. The SDK sits behind these interfaces (sdk.ts), so the box logic and its tests run
+// without a network. Nothing here is a credential a sandbox may hold, except the MCP headers of a session, which go into one box's config.
+
+/** A session's MCP endpoint: its URL, and the headers that carry the session's credential. */
+export interface McpEndpoint {
+  url: string;
+  headers: Record<string, string>;
+}
+
+/** One Composio session. `mcp` is null for a session made without MCP. */
+export interface ToolSession {
+  readonly id: string;
+  readonly mcp: McpEndpoint | null;
+  /** For each toolkit, whether the user has an active connection to it (or it needs none). */
+  connections(toolkits: readonly string[]): Promise<Record<string, boolean>>;
+  /** The link the person opens to connect a toolkit. */
+  connectLink(toolkit: string): Promise<string>;
+}
+
+export interface ToolRouter {
+  /** A new session for a Composio user with these toolkits. `mcp` asks for the MCP endpoint; `directTools` exposes each tool itself. */
+  create(userId: string, options: { toolkits: readonly string[]; mcp: boolean; directTools: boolean }): Promise<ToolSession>;
+  /** An existing session by id. Its MCP endpoint comes back with its current headers. */
+  resume(sessionId: string): Promise<ToolSession>;
+}

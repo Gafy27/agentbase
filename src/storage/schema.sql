@@ -111,16 +111,18 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_by_session ON events (session, id);
 
--- A placeholder the sandbox presents to the gateway. Only its SHA-256 is stored. It is bound to one machine and, for a
--- connector with a key, to one connection, and it is deleted with its machine (destroyMachine) or its session (endSession). scope is the JSON the connector minted it with.
--- session is the agent session the placeholder was minted for (null for a placeholder minted before sessions were recorded).
-CREATE TABLE IF NOT EXISTS placeholders (
-  hash          TEXT PRIMARY KEY,
-  user_id       TEXT NOT NULL REFERENCES users,
-  machine_id    TEXT NOT NULL REFERENCES machines ON DELETE CASCADE,
-  connector     TEXT NOT NULL,
-  connection_id TEXT REFERENCES connections ON DELETE CASCADE,
-  scope         TEXT,
-  session       TEXT,
-  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+-- The Composio user a person's tools run as (src/composio/box.ts). The id is opaque and is never a key of another table: every other table keys
+-- on user_id, so this id is not a foreign key anywhere.
+CREATE TABLE IF NOT EXISTS composio_identities (
+  user_id          TEXT PRIMARY KEY REFERENCES users,
+  composio_user_id TEXT NOT NULL UNIQUE,
+  created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+-- The tools a person has enabled, by tool id (the config's composio.tools names them). Seeded with composio.defaultTools when the identity is made.
+CREATE TABLE IF NOT EXISTS enabled_tools (
+  user_id    TEXT NOT NULL REFERENCES users,
+  tool       TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  PRIMARY KEY (user_id, tool)
 );

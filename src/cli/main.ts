@@ -318,7 +318,7 @@ const providerNames = () => [...SandboxProviderName.options, "device"].join("|")
 /** Every command, in the order `--help` lists them. One command per agent, named as its binary is: `claude <machine>`, `login claude`. */
 const commands = new Map<string, CommandEntry>([
   ["init", { run: init, args: "", help: "create the data dir, config.json (token, sealing key) and the database; runs once" }],
-  ["serve", { run: serve, args: "", help: "run the API and the connector gateway in this terminal (Ctrl-C stops them)" }],
+  ["serve", { run: serve, args: "", help: "run the API in this terminal (Ctrl-C stops it)" }],
   ["provider add", { run: providerAdd, args: "<provider> [name]", help: "save a sandbox provider key (typed hidden)" }],
   ["provider list", { run: providerList, args: "", help: "list saved sandbox provider keys" }],
   ["provider remove", { run: providerRemove, args: "<provider> [name]", help: "remove a sandbox provider key" }],

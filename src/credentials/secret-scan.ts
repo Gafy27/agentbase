@@ -1,6 +1,6 @@
 // Credential detection for memory notes and anything a person pastes into a bot. A connector adds the token shapes it
 // issues. The scan reports the kind of match, never the value.
-import { registry } from "../gateway/registry.ts";
+import { registry } from "../connectors/registry.ts";
 
 // A connector's token shapes come first, so a specific kind is named rather than the generic bearer rule.
 const PATTERNS: readonly { kind: string; re: RegExp }[] = [

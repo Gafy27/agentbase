@@ -20,7 +20,7 @@ const spec = HarnessSpec.parse({
     deny: [{ tool: "bash", match: "rm -rf *" }, { tool: "bash", match: "git push --force*" }],
   },
 });
-const asCodex = { ...spec, run: { agent: "codex", model: { id: "gpt-6.1-terra" } }, permissions: { allow: [], deny: [] } };
+const asCodex = { ...spec, run: { agent: "codex", model: { id: "gpt-6.1-terra" } }, mcp_servers: [], permissions: { allow: [], deny: [] } };
 const evil = `it's "quoted" $(touch pwned) \`id\` $HOME`;
 
 /** Runs a command string through sh with `claude` and `codex` replaced by a stub that prints its arguments, one per line. */
@@ -50,7 +50,9 @@ test("claude code interactive: no print mode and no prompt; the connectors and p
   assert.equal(after(fresh, "--model"), "claude-sonnet-5-5");
   assert.equal(after(fresh, "--permission-mode"), "acceptEdits");
   assert.match(after(fresh, "--append-system-prompt")!, /You triage support tickets/);
-  assert.deepEqual(JSON.parse(after(fresh, "--mcp-config")!), { mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${LINEAR_TOKEN}" } } } });
+  // The servers are read from the file the launch places in the config dir, so the path is on the command line and no header is.
+  assert.ok(after(fresh, "--mcp-config")!.endsWith("/claude/mcp.json"));
+  assert.deepEqual(JSON.parse(claudeCode.mcpFile!(spec.mcp_servers).content), { mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${LINEAR_TOKEN}" } } } });
   // The login file is denied in every launch, whatever the spec says.
   assert.deepEqual(JSON.parse(after(fresh, "--settings")!).permissions, {
     allow: ["Read", "Grep"],
@@ -58,15 +60,30 @@ test("claude code interactive: no print mode and no prompt; the connectors and p
   });
 });
 
-test("codex: instructions file in a private home, MCP servers as overrides, headers filled from the environment", () => {
+test("codex: instructions file in a private home; a prompt run takes no MCP servers from agentbase", () => {
   const withServer = { ...asCodex, instructions: [{ content: { text: evil } }], mcp_servers: spec.mcp_servers };
-  const { args, config, dir } = run(codex.command(withServer, { mode: "turn", prompt: "go", resumeId: null }), { LINEAR_TOKEN: "tok-en" });
+  assert.throws(() => codex.command(withServer, { mode: "turn", prompt: "go", resumeId: null }), /take no MCP servers/);
+  const { args, config, dir } = run(codex.command({ ...withServer, mcp_servers: [] }, { mode: "turn", prompt: "go", resumeId: null }), { LINEAR_TOKEN: "tok-en" });
   assert.equal(config, join(dir, ".agentbase/native/codex"));
   assert.equal(readFileSync(join(config, "AGENTS.md"), "utf8"), evil);
   assert.deepEqual(args.slice(0, 2), ["exec", "--json"]);
-  assert.equal(after(args, "-c"), 'mcp_servers.linear={url="https://mcp.linear.app/mcp",http_headers={"Authorization"="Bearer tok-en"}}');
   assert.equal(args.at(-1), "go");
   assert.throws(() => readFileSync(join(dir, "pwned")));
+});
+
+test("codex: its MCP servers are tables in config.toml, with each header as given, and an empty list is an empty file", () => {
+  const file = codex.mcpFile!(spec.mcp_servers);
+  assert.equal(file.name, "config.toml");
+  assert.equal(file.content, '[mcp_servers.linear]\nurl = "https://mcp.linear.app/mcp"\nhttp_headers = { "Authorization" = "Bearer ${LINEAR_TOKEN}" }\n');
+  const quoted = codex.mcpFile!([{ name: "box", url: "https://x.example/mcp", headers: { Authorization: 'Bearer a"b\\c' } }]).content;
+  assert.ok(quoted.includes('"Authorization" = "Bearer a\\"b\\\\c"'), quoted);
+  assert.equal(codex.mcpFile!([]).content, "");
+});
+
+test("codex interactive: the MCP file is its config, so no override is on the command line", () => {
+  const command = codex.command({ ...asCodex, mcp_servers: spec.mcp_servers }, { mode: "interactive", harnessSession: { id: "s-5", resume: false }, configDir: '"$HOME/x/codex"' });
+  assert.ok(!command.includes("mcp_servers"), command);
+  assert.ok(command.includes('CODEX_HOME="$HOME/x/codex" codex'), command);
 });
 
 test("codex resumes with the exec resume subcommand", () => {

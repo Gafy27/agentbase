@@ -9,7 +9,7 @@ adapter for editors, an optional desktop app, and a sandbox per machine at the p
 │ agentbase CLI ─┐                             │          │ sandbox for machine "dev"        │
 │ ACP adapter ───┼─HTTP──► agentbase serve     │  SDK /   │  ┌────────────────────────────┐  │
 │ desktop app ───┘         ├─ API     :3000 ───┼──exec──► │  │ tmux: claude / codex / grok│  │
-│                          ├─ gateway :3001 ◄──┼──────────┼──│ git credential helper      │  │
+│                          │                   │──────────┼──│ git credential helper      │  │
 │                          └─ SQLite + sealKey │ (opt.)   │  │ approval hook (headless)   │  │
 │                                              │          │  └────────────────────────────┘  │
 └──────────────────────────────────────────────┘          └──────────────────────────────────┘
@@ -17,13 +17,13 @@ adapter for editors, an optional desktop app, and a sandbox per machine at the p
 
 ## The server
 
-`agentbase serve` ([`src/api/serve.ts`](../src/api/serve.ts)) starts two HTTP servers in one Node process, over one
-SQLite handle:
+`agentbase serve` ([`src/api/serve.ts`](../src/api/serve.ts)) starts the HTTP API in one Node process, over one SQLite
+handle:
 
 - **The API** ([`src/api/server.ts`](../src/api/server.ts)): machines, provider keys, agent logins, connections and agent
   sessions. Every call carries the bearer token from `config.json`. See [api.md](api.md).
-- **The connector gateway** ([`src/gateway/core.ts`](../src/gateway/core.ts)): a reverse proxy that lets a sandbox use a
-  connector (Firecrawl, an MCP server) with a per-session placeholder instead of the real key.
+Tools (Firecrawl, GitHub's API, and the rest) are not served here. They come from Composio, through one MCP server entry per
+box; see [composio.md](composio.md).
 
 The server is single-user: there are no accounts, and everything belongs to the one local user that `init` creates.
 
@@ -32,7 +32,7 @@ The server is single-user: there are no accounts, and everything belongs to the 
 | Store | What it holds |
 |---|---|
 | `config.json` (0600) | The API token, the sealing key and settings ([configuration.md](configuration.md)). |
-| `agentbase.db` (SQLite, [`src/storage/schema.sql`](../src/storage/schema.sql)) | Machines, provider keys, agent logins, connections, agent sessions, turns and their events, device tokens (hashed), gateway placeholders. |
+| `agentbase.db` (SQLite, [`src/storage/schema.sql`](../src/storage/schema.sql)) | Machines, provider keys, agent logins, connections, agent sessions, turns and their events, device tokens (hashed), enabled tools and each box's Composio session. |
 
 Every secret in the database (provider keys, agent logins, forge and connector tokens) is sealed with AES-256-GCM under
 `sealKey` ([`src/credentials/vault.ts`](../src/credentials/vault.ts)). Nothing returns a secret through the API.
@@ -47,7 +47,7 @@ client.
 | Sandbox providers | `SANDBOX_LIST` in [`src/sandbox/index.ts`](../src/sandbox/index.ts) | `src/sandbox/<name>/` | [sandbox-providers.md](sandbox-providers.md) |
 | Agents | `AGENT_LIST` in [`src/agents/registry.ts`](../src/agents/registry.ts) | `src/agents/<name>/` | [agents.md](agents.md) |
 | Git forges | `gitProviders` in [`src/connectors/git/registry.ts`](../src/connectors/git/registry.ts) | `src/connectors/git/<name>.ts` | [connectors.md](connectors.md#adding-a-git-provider) |
-| Connectors | `registry` in [`src/gateway/registry.ts`](../src/gateway/registry.ts) | `src/connectors/<name>/` | [connectors.md](connectors.md#adding-a-connector) |
+| Connectors | `registry` in [`src/connectors/registry.ts`](../src/connectors/registry.ts) | `src/connectors/<name>/` | [connectors.md](connectors.md#adding-a-git-connector) |
 | ACP client profiles | `profiles` in [`src/acp/profiles/index.ts`](../src/acp/profiles/index.ts) | `src/acp/profiles/<id>.ts` | [acp.md](acp.md#adding-a-client) |
 | Service ADEs | `SERVICE_ADES` in [`src/ades/registry.ts`](../src/ades/registry.ts) | `src/ades/<name>/` | [acp.md](acp.md#service-ades) |
 
@@ -83,8 +83,9 @@ steps on the others), once, with a lock so concurrent sessions wait for one buil
    per session on its own branch; without, an empty directory.
 2. It opens the stored agent login and writes it into the session's own config directory in the sandbox
    ([`src/agents/login.ts`](../src/agents/login.ts)). The login never goes back to the CLI.
-3. It places the git credential helper and token cache for your connected forges, and the gateway placeholders for
-   other connectors ([`src/session/launch.ts`](../src/session/launch.ts)).
+3. It places the git credential helper and token cache for your connected forges, and the box's one MCP entry for your
+   enabled tools, in the agent's own config ([`src/session/launch.ts`](../src/session/launch.ts)). Before any of that, it
+   checks that every enabled tool is connected, and returns the link for any that is not ([`src/composio/box.ts`](../src/composio/box.ts)).
 4. It returns the command to run: the agent in a named `tmux` session.
 5. The CLI attaches its terminal ([`src/session/terminal.ts`](../src/session/terminal.ts)). Providers with a pty API (E2B,
    Daytona, boxd) get a websocket the server relays; InstaBox gets short-lived SSH credentials for a key the CLI generates
@@ -111,18 +112,13 @@ adapter ([`src/acp/`](../src/acp/)) turns ACP calls into API calls:
 
 Headless turns are implemented for Claude Code. Codex and Grok run as interactive sessions.
 
-## Connectors and the gateway
+## Connectors and tools
 
-There are two ways a sandbox gets a credential:
-
-- **Direct** (git forges): the sealed token is opened at launch and written to an owner-only token cache in the
-  sandbox, read by a git credential helper ([`src/connectors/git/sandbox.ts`](../src/connectors/git/sandbox.ts)). A `gh`
-  wrapper reads the same cache.
-- **Through the gateway** (Firecrawl, MCP servers): the sandbox gets a placeholder minted for the session and the
-  gateway's address. The gateway matches the request's host to a connector definition, checks the placeholder and the
-  route, swaps in the real credential and relays the request. Ending the session deletes its placeholders.
-
-Details: [connectors.md](connectors.md).
+- **Git forges** (GitHub, GitLab, Bitbucket): the sealed token is opened at launch and written to an owner-only token
+  cache in the sandbox, read by a git credential helper ([`src/connectors/git/sandbox.ts`](../src/connectors/git/sandbox.ts)).
+  A `gh` wrapper reads the same cache. Details: [connectors.md](connectors.md).
+- **Tools** (everything else): Composio. The box gets one MCP server entry, with a session credential that expires; the
+  control plane renews it. Details: [composio.md](composio.md).
 
 ## Desktop app
 
@@ -141,9 +137,8 @@ agentbase is built for one person on their own computer.
 - **The sandbox is the trust boundary.** Whatever the agent can do in its sandbox, it can do: it can read the agent
   login and forge tokens placed there. Use tokens with the narrowest scope that works (for example a fine-grained
   GitHub token limited to the repositories you need).
-- **Gateway connectors never place the real key in the sandbox.** A placeholder only works through the gateway,
-  only for its session, and only on the routes the connector definition allows. User-supplied upstream URLs are
-  refused when they resolve to private, loopback or link-local addresses or match `ssrf.names` / `ssrf.suffixes`.
+- **The Composio API key stays in the control plane.** It is read from `COMPOSIO_API_KEY` in the control plane's
+  environment. A box gets only its session's MCP URL and the headers that carry the session's credential.
 - **Uncommitted local files are filtered** before they reach a sandbox: secret-named files and changes that look like
   credentials are left out, and the client is told which.
 - **Approvals are a convenience, not a sandbox.** An agent that can write files in its sandbox can write its own

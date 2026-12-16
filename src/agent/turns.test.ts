@@ -115,7 +115,7 @@ function setup(t: TestContext) {
   connectSubscription(db, db.user, "anthropic", seal(SECRET, CREDS), new Date(Date.now() + 86_400_000));
   const fake = scriptedRunner();
   // The connector settings are the parsed config's, as the server passes them: their defaults are part of the config, not of the test.
-  const deps = { secret: SECRET, tools: { env: Config.parse({}).connectors }, sandbox: () => fakeSandbox().adapter, defaultAgent: "claude-code", buildLock: memoryBuildLock() };
+  const deps = { secret: SECRET, tools: { env: Config.parse({}).connectors, router: null, composio: Config.parse({}).composio }, sandbox: () => fakeSandbox().adapter, defaultAgent: "claude-code", buildLock: memoryBuildLock() };
   const agent = createAgent({ db, session: deps, timing: TIMING, runnerFor: () => fake.runner });
   const session = agent.create(db.user, "dev", {}).id;
   return { db, agent, fake, user: db.user, session };

@@ -17,21 +17,20 @@ import type { Adapters } from "../ports.ts";
 import { SandboxGoneError } from "../ports.ts";
 import { ProviderTimeoutError } from "../sandbox/adapter.ts";
 import { ConnectionName, DEFAULT_CONNECTION, KeyedProvider, ProviderName, SandboxId, SandboxRecordSchema } from "../sandbox/record.ts";
-import { envOf } from "../gateway/config.ts";
-import { ConnectorRefused, UserHostStored, type Definition, type Env } from "../gateway/definition.ts";
-import { guard, systemResolver, type Resolver } from "../gateway/ssrf.ts";
-import { registry } from "../gateway/registry.ts";
+import { envOf, type Definition, type Env } from "../connectors/definition.ts";
+import { registry } from "../connectors/registry.ts";
+import type { ToolRouter } from "../composio/port.ts";
 import { ConnectorName } from "../storage/entities.ts";
 import {
-  ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, getMachine, init, listAgentSessions, markPaired,
-  listConnections, listMachines, listSubscriptions, listToolConnections, NotFoundError, putConnection, removeConnection, removeToolConnection, saveToolConnection, sessionById, turnById, type Db,
+  ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, enabledToolIds, ensureToolIdentity, getMachine, init,
+  listAgentSessions, listConnections, listMachines, listSubscriptions, listToolConnections, markPaired, NotFoundError, putConnection, removeConnection,
+  removeToolConnection, saveToolConnection, sessionById, setToolEnabled, turnById, type Db,
 } from "../storage/store.ts";
 import { machineView, pairedAdesOf } from "../storage/entities.ts";
 import { endAgentSession, pauseMachine, resumeMachine, startAgentSession, syncMachineStates, type SessionDeps } from "../session/interactive.ts";
 import { createAgent, ModelRefusedError, type Agent } from "../agent/turns.ts";
 import { ApprovalBody, PermissionMode } from "../agent/approvals.ts";
 import { Cause, CauseError } from "../agent/failures.ts";
-import { endSession } from "../gateway/sessions.ts";
 import { serveTerminal, sshAttach } from "../session/terminal.ts";
 import { RepoUrl } from "../session/workspace.ts";
 import { dockerfileText, memoryBuildLock } from "../sandbox/provision.ts";
@@ -85,13 +84,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 type Probe = typeof checkKey;
 type Reply = [status: number, body: unknown];
 
-/** an address the guard refuses when a connection is added. The message names the class, never the address. */
-class AddressRefusedError extends Error {}
 /** the provider refused the key. The message is the provider's, with the key removed from it. */
 class KeyRefusedError extends Error {}
 
 interface Ctx {
-  db: Db; user: string; probe: Probe; env: Env; resolve: Resolver; session: SessionDeps; config: Config;
+  db: Db; user: string; probe: Probe; env: Env; session: SessionDeps; config: Config;
   req: IncomingMessage; res: ServerResponse; url: URL; id: string;
   /** The start command of each session this process started (src/session/terminal.ts). */
   commands: Map<string, string>; sshSeconds: number;
@@ -134,9 +131,6 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     return [created ? 201 : 200, machineView(machine)];
   },
   "DELETE /machines/:id": async (c) => {
-    // Each session on the machine ends first: its tokens are revoked and its placeholders go (gateway/sessions.ts).
-    const machine = getMachine(c.db, c.user, c.id);
-    for (const session of listAgentSessions(c.db, c.user, machine.id)) await endSession(c.db, session.id);
     destroyMachine(c.db, c.user, c.id);
     return [204, undefined];
   },
@@ -272,10 +266,24 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   "GET /connectors": async () => [200, registry.filter((d) => d.connect !== "none").map((d) => ({ name: d.name, connect: d.connect, fields: d.fields, git: isGitProvider(d.name) }))],
   "POST /connections": async (c) => {
     const { connector, ...fields } = await body(c, ConnectionAdd);
-    const def = registry.find((d) => d.name === connector && (d.connect === "secret" || d.connect === "upstream"));
-    if (!def) throw new NotFoundError(`no connector named ${connector} takes a key or an address`);
-    if (def.connect === "upstream") return addUpstream(c, def, fields);
+    const def = registry.find((d) => d.name === connector && d.connect === "secret");
+    if (!def) throw new NotFoundError(`no connector named ${connector} takes a key`);
     return addSecret(c, def, fields);
+  },
+  // Tools (Composio, src/composio/). A tool is enabled by its id from the config's composio.tools; connecting it opens Composio's link.
+  "GET /tools": async (c) => {
+    ensureToolIdentity(c.db, c.user, c.session.tools.composio.defaultTools);
+    const enabled = new Set(enabledToolIds(c.db, c.user));
+    return [200, Object.entries(c.session.tools.composio.tools).map(([id, toolkit]) => ({ id, toolkit, enabled: enabled.has(id) }))];
+  },
+  "PUT /tools/:id": async (c) => setTool(c, true),
+  "DELETE /tools/:id": async (c) => setTool(c, false),
+  "POST /tools/:id/connect": async (c) => {
+    const toolkit = toolOf(c, c.id);
+    const router = c.session.tools.router;
+    if (!router) throw new ConflictError("the tools run on Composio, which this control plane has no key for: set COMPOSIO_API_KEY");
+    const session = await router.create(ensureToolIdentity(c.db, c.user, c.session.tools.composio.defaultTools), { toolkits: [toolkit], mcp: false, directTools: false });
+    return [200, { url: await session.connectLink(toolkit) }];
   },
   "DELETE /connections/:id": async (c) => {
     removeToolConnection(c.db, c.user, c.id);
@@ -331,6 +339,21 @@ function deviceMachine(c: Ctx, name: string): Reply {
   return [201, { ...machineView(machine), token }];
 }
 
+/** Enables or disables a configured tool for the person. The tool must be one the config names. */
+function setTool(c: Ctx, enabled: boolean): Reply {
+  const toolkit = toolOf(c, c.id);
+  ensureToolIdentity(c.db, c.user, c.session.tools.composio.defaultTools);
+  setToolEnabled(c.db, c.user, c.id, enabled);
+  return [200, { id: c.id, toolkit, enabled }];
+}
+
+/** The Composio toolkit a configured tool id names. A tool the config does not name is not found. */
+function toolOf(c: Ctx, id: string): string {
+  const toolkit = c.session.tools.composio.tools[id];
+  if (toolkit === undefined) throw new NotFoundError(`no tool named ${id} is configured`);
+  return toolkit;
+}
+
 /** A secret connection: seal the key (or a connector-specific plaintext from directStore), never return it. */
 function addSecret(c: Ctx, def: Definition, fields: Record<string, unknown>): Reply {
   const hooks = def.hooks(envOf(def, c.env));
@@ -352,20 +375,6 @@ function addSecret(c: Ctx, def: Definition, fields: Record<string, unknown>): Re
   return reply;
 }
 
-/** an upstream connection is checked by the guard at add time, sealed as one blob, and returned with its host. */
-async function addUpstream(c: Ctx, def: Definition, fields: Record<string, unknown>): Promise<Reply> {
-  const made = def.hooks(envOf(def, c.env)).store!(def.input!.parse(fields));
-  const stored = UserHostStored.parse(made.stored);
-  const verdict = await guard.pin(new URL(stored.url).hostname, c.resolve);
-  if (!verdict.ok) {
-    const why = { name: "it names a host that is refused", address: "it resolves to a private, loopback, link-local or metadata address", unresolved: "it does not resolve" }[verdict.reason];
-    throw new AddressRefusedError(`the address is not allowed: ${why}`);
-  }
-  const host = String(made.details.host);
-  const id = saveToolConnection(c.db, c.user, { connector: def.name, account: made.account, sealed: seal(c.session.secret, JSON.stringify(stored)), details: made.details });
-  return [201, { id, connector: def.name, account: made.account, host }];
-}
-
 const send = (res: ServerResponse, status: number, payload: unknown) =>
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(payload));
 
@@ -375,8 +384,6 @@ function statusOf(err: unknown): number {
   if (err instanceof ConflictError) return 409;
   if (err instanceof KeyRefusedError || err instanceof ModelRefusedError) return 422;
   if (err instanceof SandboxGoneError) return 410;
-  if (err instanceof AddressRefusedError) return 400;
-  if (err instanceof ConnectorRefused) return err.status;
   return 500;
 }
 
@@ -409,6 +416,13 @@ function checkNames(config: Config): void {
   unknown.push(...agents.filter((name) => !AgentChoice.safeParse(name).success).map((name) => `agent ${name}`));
   if (unknown.length > 0) throw new Error(`config.json names no such ${unknown.join(", ")}`);
   dockerfileText(config.image.args); // throws on an ARG image/Dockerfile does not declare
+  // Git forges stay on this side (src/connectors/git): neither a tool id nor a Composio toolkit may be one.
+  for (const [id, toolkit] of Object.entries(config.composio.tools)) {
+    if (isGitProvider(id) || isGitProvider(toolkit)) throw new Error(`composio.tools names ${id} as ${toolkit}: git forges are not Composio tools`);
+  }
+  for (const id of config.composio.defaultTools) {
+    if (!(id in config.composio.tools)) throw new Error(`composio.defaultTools names ${id}, which composio.tools does not configure`);
+  }
 }
 
 /** The config's token must be presented as the bearer. Without one in the config (before `init`), nothing is let in. */
@@ -419,13 +433,13 @@ const tokenMatches = (given: string, token: string | undefined): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
-export function createServer(db: Db, { config, secret, probe = checkKey, resolve = systemResolver, sandbox = sandboxAdapters(config), hub = new DeviceHub() }:
-  { config: Config; secret: Buffer; probe?: Probe; fetch?: typeof fetch; resolve?: Resolver; sandbox?: Adapters["sandbox"]; hub?: DeviceHub }): Server {
+export function createServer(db: Db, { config, secret, probe = checkKey, router = null, sandbox = sandboxAdapters(config), hub = new DeviceHub() }:
+  { config: Config; secret: Buffer; probe?: Probe; router?: ToolRouter | null; sandbox?: Adapters["sandbox"]; hub?: DeviceHub }): Server {
   checkNames(config);
   setRuntimeConfig(config);
   const user = init(db);
   const session: SessionDeps = {
-    secret, tools: { env: config.connectors }, sandbox, defaultAgent: config.defaultAgent ?? DEFAULT_AGENT, buildLock: memoryBuildLock(),
+    secret, tools: { env: config.connectors, router, composio: config.composio }, sandbox, defaultAgent: config.defaultAgent ?? DEFAULT_AGENT, buildLock: memoryBuildLock(),
     machineSyncMs: config.timeouts.machineSyncSeconds * 1000,
   };
   const commands = new Map<string, string>();
@@ -452,7 +466,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, resolve
       if (!matched) return void send(res, 404, { error: "not found" });
 
       const reply = await matched.handler({
-        db, user, probe, env: config.connectors, resolve, session, config, req, res, url, id: matched.id,
+        db, user, probe, env: config.connectors, session, config, req, res, url, id: matched.id,
         commands, sshSeconds: config.timeouts.sshCertificateSeconds,
         device: device?.id ?? null, hub, pollMs: config.timeouts.devicePollSeconds * 1000, agent,
       });

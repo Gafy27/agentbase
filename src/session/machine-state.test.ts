@@ -64,7 +64,7 @@ function setup(t: { after: (fn: () => void) => void }) {
   const fake = providerFake();
   const deps: SessionDeps = {
     secret: KEY,
-    tools: { env: Config.parse({}).connectors },
+    tools: { env: Config.parse({}).connectors, router: null, composio: Config.parse({}).composio },
     sandbox: () => fake.adapter,
     defaultAgent: "claude-code",
     buildLock: memoryBuildLock(),

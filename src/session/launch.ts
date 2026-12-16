@@ -1,26 +1,27 @@
-// The launch planner, for one user's machine. It wires the user's tool connections into the harness: a placeholder per connection
-// (minted for the session, so the gateway knows the caller and which session it serves), the gateway addresses, and the permissions. The model login is not here:
-// it is placed in the sandbox by src/agents/login.ts, and the launch only names where the agent finds it.
+// The launch planner, for one user's machine. It wires the user's git and connector settings into the harness, and the box's tools as one
+// MCP server entry (src/composio/box.ts, decided by the caller before the box starts). The model login is not here: it is placed in the
+// sandbox by src/agents/login.ts, and the launch only names where the agent finds it.
 
 import { z } from "zod";
-import type { Hooks, SandboxFile, ToolConnection, ToolServer } from "../gateway/definition.ts";
+import { envOf, type Hooks, type SandboxFile, type ToolConnection } from "../connectors/definition.ts";
 import { open } from "../credentials/vault.ts";
-import { envOf } from "../gateway/config.ts";
-import { registry } from "../gateway/registry.ts";
+import { registry } from "../connectors/registry.ts";
 import { assembleGitSandbox, type GitBinding } from "../connectors/git/sandbox.ts";
 import { gitProvider, isGitProvider } from "../connectors/git/registry.ts";
 import { quote } from "../sandbox/adapter.ts";
-import type { AgentProvider, HarnessSpec, Launch } from "../agents/agent.ts";
-import { mintPlaceholder, usableToolConnections, type Db } from "../storage/store.ts";
+import { agentNamed } from "../agents/registry.ts";
+import type { AgentConfigFile, HarnessSpec } from "../agents/agent.ts";
+import type { McpServerEntry } from "../composio/box.ts";
+import { usableToolConnections, type Db } from "../storage/store.ts";
 import { DEFAULT_PERMISSIONS } from "./defaults.ts";
 
-/** The settings the planner reads: the connector settings (the gateway addresses), as the gateway config names them. */
+/** The settings the planner reads: the connector env (the addresses the hooks may read), and the key the vault seals with. */
 export interface LaunchConfig { tools: { env: Record<string, unknown> }; secret: Buffer }
 
 export const LaunchInput = z.object({
   user: z.uuid(),
   machine: z.uuid(),
-  /** The agent session the launch is for. Its placeholders are deleted when it ends (gateway/sessions.ts). */
+  /** The agent session the launch is for. */
   session: z.uuid(),
   /** The agent the launch runs (src/agents/registry.ts). */
   agent: z.string().min(1),
@@ -31,41 +32,39 @@ export const LaunchInput = z.object({
 export type LaunchInput = z.infer<typeof LaunchInput>;
 
 export interface LaunchPlan {
-  /** Connector placeholders and gateway addresses. Never a credential. */
+  /** Connector env: never a credential. */
   env: Record<string, string>;
   spec: HarnessSpec;
-  /** Files the sandbox needs before the harness runs (the GitHub helpers and token file), and the directories to put first on its PATH. */
+  /** Files the sandbox needs before the harness runs (the git helpers and token cache), and the directories to put first on its PATH. */
   files: SandboxFile[];
   path: string[];
   /** Files in the sandbox's system (/etc, /usr/local/bin), placed as root; a sandbox without root keeps going without them. */
   systemFiles: SandboxFile[];
+  /** The agent's own config files (its MCP servers), placed in the session's config dir (the shell word, not a path). */
+  configFiles: AgentConfigFile[];
   /** What was wired and what was skipped, for the CLI to show. */
   notices: string[];
 }
 
+interface Planned { name: string; connection: ToolConnection; scope: unknown; hooks: Hooks; key?: string }
+
 /**
- * The connections the user's machine uses: each connector with a default, each with a usable connection the definition covers. A connector
- * whose definition says `one` uses one connection; any other is named as skipped. A connector not enabled on this service is skipped and named.
+ * The connections the user's machine uses: each connector with a default, and each usable connection the definition covers. A connector
+ * whose definition says `one` uses one connection; any other is named as skipped.
  */
-async function planTools(db: Db, cfg: LaunchConfig, user: string) {
-  const planned: { name: string; address: string; connection: ToolConnection; scope: unknown; hooks: Hooks; key?: string }[] = [];
+function planConnectors(db: Db, cfg: LaunchConfig, user: string) {
+  const planned: Planned[] = [];
   const notices: string[] = [];
   for (const def of registry) {
     if (!def.options || def.defaults === undefined) continue;
-    // A connector with no host is given directly (no gateway address), so it is always enabled.
-    const address = def.host === undefined ? "" : cfg.tools.env[def.host];
-    if (typeof address !== "string") {
-      notices.push(`${def.name}: skipped, not enabled on this service`);
-      continue;
-    }
     const hooks = def.hooks(envOf(def, cfg.tools.env));
     const canonical = hooks.options!(def.defaults);
     const candidates = usableToolConnections(db, user, def.name);
     const reasons: string[] = [];
     const covering: { connection: ToolConnection; scope: unknown }[] = [];
     for (const connection of candidates) {
-      // A direct connector's key goes to the sandbox, so a connection with none (one made before it was direct) cannot be used.
-      if (def.credential === "direct" && !connection.sealed) {
+      // A key the sandbox is given must be sealed; a connection without one cannot be used.
+      if (!connection.sealed) {
         reasons.push(`${connection.account} has no key; connect it again`);
         continue;
       }
@@ -79,35 +78,32 @@ async function planTools(db: Db, cfg: LaunchConfig, user: string) {
       continue;
     }
     for (const c of chosen) {
-      // A direct connector's key is opened here, for the sandbox only; the gateway never sees it.
-      const key = def.credential === "direct" && c.connection.sealed ? open(cfg.secret, Buffer.from(c.connection.sealed)) : undefined;
-      planned.push({ name: def.name, address, connection: c.connection, scope: c.scope, hooks, key });
+      planned.push({ name: def.name, connection: c.connection, scope: c.scope, hooks, key: open(cfg.secret, Buffer.from(c.connection.sealed!)) });
     }
     notices.push(`${def.name}: connected, ${chosen.length} ${def.unit ?? "connection"}${chosen.length === 1 ? "" : "s"}`);
   }
   return { planned, notices };
 }
 
-/** Plans one launch for the user's machine. Each connection gets its own placeholder, bound to the machine. */
-export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput): Promise<LaunchPlan> {
-  const { planned, notices } = await planTools(db, cfg, input.user);
+/**
+ * Plans one launch for the user's machine. Each git connection's token is placed for git and gh; a connector's hook may add env and files.
+ * `tools` is the box's one MCP entry (McpServerEntry) when the person has enabled tools, or null. The agent gets its config file for it.
+ */
+export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput, tools: McpServerEntry | null): Promise<LaunchPlan> {
+  const { planned, notices } = planConnectors(db, cfg, input.user);
   const env: Record<string, string> = {};
   const files: SandboxFile[] = [];
   const path: string[] = [];
   const systemFiles: SandboxFile[] = [];
-  const servers: ToolServer[] = [];
   const gitBindings: GitBinding[] = [];
   for (const tool of planned) {
-    const placeholder = mintPlaceholder(db, input.user, input.machine, tool.name, tool.connection.id, tool.scope, input.session);
-    const given = { address: tool.address, placeholder, connection: tool.connection, scope: tool.scope, session: input.session, key: tool.key };
+    const given = { connection: tool.connection, scope: tool.scope, session: input.session, key: tool.key };
     // Git forges share one helper and one gitconfig, assembled once below for every forge, so hosts never overwrite each other.
     // A forge's own environment (Bitbucket's API key and URL) still comes from its hooks.
     if (isGitProvider(tool.name)) {
       if (tool.key === undefined) throw new Error(`${tool.name}: the connection's token was not opened`);
-      const provider = gitProvider(tool.name)!;
-      gitBindings.push({ provider, token: tool.key, details: tool.connection.details });
+      gitBindings.push({ provider: gitProvider(tool.name)!, token: tool.key, details: tool.connection.details });
       Object.assign(env, tool.hooks.sandbox?.(given) ?? {});
-      servers.push(...(tool.hooks.servers?.({ address: tool.address, placeholder, connection: tool.connection }) ?? []));
       continue;
     }
     Object.assign(env, tool.hooks.sandbox?.(given) ?? {});
@@ -117,7 +113,6 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
       path.push(...extra.path);
     }
     systemFiles.push(...(tool.hooks.systemFiles?.(given) ?? []));
-    servers.push(...(tool.hooks.servers?.({ address: tool.address, placeholder, connection: tool.connection }) ?? []));
   }
   if (gitBindings.length > 0) {
     const git = assembleGitSandbox(gitBindings);
@@ -126,19 +121,21 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput):
     path.push(...git.path);
     systemFiles.push(...git.systemFiles);
   }
-  const base: HarnessSpec = {
+  const servers = tools ? [tools] : [];
+  if (tools) notices.push(`${tools.name}: connected, one MCP server`);
+  const agent = agentNamed(input.agent);
+  const configFiles = agent.mcpFile ? [agent.mcpFile(servers)] : [];
+  const spec: HarnessSpec = {
     run: { agent: input.agent, model: { id: input.model } },
     instructions: [],
-    mcp_servers: [],
-    permissions: DEFAULT_PERMISSIONS,
-  };
-  // The servers are wired in, and each one's tools are allowed. The spec's deny rules still apply.
-  const spec: HarnessSpec = {
-    ...base,
     mcp_servers: servers,
-    permissions: { ...base.permissions, allow: [...base.permissions.allow, ...servers.map((s) => ({ tool: `mcp__${s.name}`, match: null }))] },
+    // The server's tools are allowed. The spec's deny rules still apply.
+    permissions: {
+      ...DEFAULT_PERMISSIONS,
+      allow: [...DEFAULT_PERMISSIONS.allow, ...servers.map((s) => ({ tool: `mcp__${s.name}`, match: null }))],
+    },
   };
-  return { env, spec, files, path, systemFiles, notices };
+  return { env, spec, files, path, systemFiles, configFiles, notices };
 }
 
 /**

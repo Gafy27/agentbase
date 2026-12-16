@@ -2,7 +2,6 @@
 // uses username `x-token-auth` and the token as the password; a connection may name a Bitbucket Data Center base URL and the username
 // its token belongs to.
 
-import type { Auth } from "../../gateway/definition.ts";
 import { forgeBase, forgeDetails, forgeHost, storeForge, type GitHttpsCredential, type GitProvider } from "./provider.ts";
 
 /** Bitbucket Cloud. A connection with no base URL of its own uses it. */
@@ -22,9 +21,6 @@ export const bitbucketGitProvider: GitProvider = {
   hosts: (details) => [forgeHost(bitbucketBaseUrl(details))],
   httpsCredential(token: string): GitHttpsCredential {
     return { username: TOKEN_USER, password: token };
-  },
-  proxyAuth(kind: "git" | "api"): Auth {
-    return kind === "git" ? { basic: TOKEN_USER } : "bearer";
   },
   store: (input) => storeForge("bitbucket", BITBUCKET_DEFAULT_BASE, input, { username: true, publicAccount: "" }),
   cacheEntry(token, details) {

@@ -12,9 +12,9 @@ const probe = async (_provider: string, key: string) => { if (key !== "e2b-good-
 const CREDENTIALS = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-subscription-token", refreshToken: "sk-ant-ort01-refresh", expiresAt: Date.now() + 3_600_000 } });
 
 /** One server over a temporary SQLite file, listening on a free port. Closed when the test ends. `db` and `hub` are the server's own. */
-async function setupWith(t: { after: (fn: () => void) => void }, timeouts: Record<string, number> = {}) {
+async function setupWith(t: { after: (fn: () => void) => void }, timeouts: Record<string, number> = {}, composio: Record<string, unknown> = {}) {
   const db = tempDb();
-  const config = Config.parse({ dataDir: db.dir, token: TOKEN, sealKey: randomBytes(32).toString("base64"), timeouts });
+  const config = Config.parse({ dataDir: db.dir, token: TOKEN, sealKey: randomBytes(32).toString("base64"), timeouts, composio });
   const hub = new DeviceHub();
   const server = createServer(db, { config, secret: Buffer.alloc(32, 1), probe, hub }).listen(0);
   t.after(() => {
@@ -96,22 +96,36 @@ test("a subscription is stored only when it is a Claude Code login, and its toke
   assert.deepEqual(sizes.body.find((p: { name: string }) => p.name === "e2b").sizes, { pairs: [[2, 4], [4, 8]] });
 });
 
-test("a connection's key is sealed on arrival and never returned; a private address is refused for an upstream connector", async (t) => {
+test("a connection's key is sealed on arrival and never returned; the connectors that were gateway routes are not connectors any more", async (t) => {
   const call = await setup(t);
-  const key = await call("POST", "/connections", { connector: "firecrawl", key: "fc-secret-key" });
+  const key = await call("POST", "/connections", { connector: "github", key: "tok-secret-value" });
   assert.equal(key.status, 201);
-  assert.ok(!(await call("GET", "/connections")).text.includes("fc-secret-key"));
-
-  const private_ = await call("POST", "/connections", { connector: "mcp", name: "docs", url: "https://127.0.0.1/mcp", header: "X-Api-Key", value: "v" });
-  assert.equal(private_.status, 400);
-  assert.match(private_.body.error, /not allowed/);
-  assert.equal((await call("GET", "/connections")).body.length, 1);
+  assert.ok(!(await call("GET", "/connections")).text.includes("tok-secret-value"));
+  assert.equal((await call("POST", "/connections", { connector: "firecrawl", key: "fc-key" })).status, 404, "firecrawl is a Composio tool now");
+  assert.equal((await call("POST", "/connections", { connector: "mcp", key: "mcp-key" })).status, 404, "MCP servers are Composio tools now");
 });
 
 test("GitHub is a token connection like Bitbucket; the connector list names the kinds", async (t) => {
   const call = await setup(t);
   const kinds = (await call("GET", "/connectors")).body.map((c: { name: string; connect: string }) => [c.name, c.connect]);
-  assert.deepEqual(kinds, [["firecrawl", "secret"], ["github", "secret"], ["gitlab", "secret"], ["mcp", "upstream"], ["bitbucket", "secret"]]);
+  assert.deepEqual(kinds, [["github", "secret"], ["gitlab", "secret"], ["bitbucket", "secret"]]);
+});
+
+test("tools: a configured tool is enabled and disabled by its id; an id the config does not name is not found; connecting needs Composio's key", async (t) => {
+  const { call } = await setupWith(t, {}, { tools: { gmail: "gmail" }, defaultTools: ["gmail"] });
+  assert.deepEqual((await call("GET", "/tools")).body, [{ id: "gmail", toolkit: "gmail", enabled: true }]);
+  assert.equal((await call("DELETE", "/tools/gmail")).body.enabled, false);
+  assert.deepEqual((await call("GET", "/tools")).body, [{ id: "gmail", toolkit: "gmail", enabled: false }]);
+  assert.equal((await call("PUT", "/tools/gmail")).body.enabled, true);
+  assert.equal((await call("PUT", "/tools/notion")).status, 404);
+  assert.equal((await call("POST", "/tools/gmail/connect")).status, 409, "no Composio key here, so no connect link");
+});
+
+test("git forges are never Composio tools: a config that names one stops the server", (t) => {
+  const db = tempDb();
+  t.after(db.close);
+  const config = Config.parse({ dataDir: db.dir, composio: { tools: { github: "github" } } });
+  assert.throws(() => createServer(db, { config, secret: Buffer.alloc(32, 1) }), /git forges are not Composio tools/);
 });
 
 test("a session needs an InstaBox machine that is running; ending a session with no login changes nothing", async (t) => {

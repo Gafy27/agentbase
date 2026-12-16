@@ -9,6 +9,8 @@ import { connectSubscription, ConflictError, createMachine, getMachine, markPair
 import { tempDb } from "../test-db.ts";
 import { startAgentSession, type SessionDeps } from "./interactive.ts";
 import { fakeSandbox } from "./fake-sandbox.ts";
+import { ConnectRequired } from "../composio/box.ts";
+import type { ToolRouter, ToolSession } from "../composio/port.ts";
 
 const KEY = randomBytes(32);
 const SANDBOX: SandboxRecord = { provider: "instabox", cpu: 4, memory_gib: 8, timeout_minutes: 10, image: null, connection: null };
@@ -25,7 +27,7 @@ function setup(t: { after: (fn: () => void) => void }) {
   const fake = fakeSandbox();
   const deps: SessionDeps = {
     secret: KEY,
-    tools: { env: Config.parse({}).connectors },
+    tools: { env: Config.parse({}).connectors, router: null, composio: Config.parse({}).composio },
     sandbox: () => fake.adapter,
     defaultAgent: "claude-code",
     buildLock: memoryBuildLock(),
@@ -143,4 +145,40 @@ test("on a machine paired with an ADE, the ADE agents' logins are synced before 
   assert.match(fake.commands[0]!, /agentbase-ade-login/, "the read comes first");
   assert.match(fake.commands[1]!, /"\$HOME\/\.claude"/, "the stored Claude login goes to Claude's own home");
   assert.match(fake.commands[2]!, /\.agentbase\/sessions\//, "then the session's own placement");
+});
+
+/** A tool router with one session that the test can see the connections of. Nothing is stored in it: the box logic is what is tested. */
+function toolRouter(connected: string[]): ToolRouter {
+  const session = (id: string): ToolSession => ({
+    id,
+    mcp: { url: `https://backend.composio.dev/tool_router/${id}/mcp`, headers: { Authorization: `Bearer ${id}-credential` } },
+    async connections(toolkits) { return Object.fromEntries(toolkits.map((t) => [t, connected.includes(t)])); },
+    async connectLink(toolkit) { return `https://connect.example/${toolkit}`; },
+  });
+  return { async create() { return session("s-1"); }, async resume(id) { return session(id); } };
+}
+
+test("a tool the person has not connected returns its link, and no box is created or started", async (t) => {
+  const { db, user, deps, fake } = setup(t);
+  const composio = Config.parse({ composio: { tools: { gmail: "gmail" }, defaultTools: ["gmail"] } }).composio;
+  deps.tools = { ...deps.tools, router: toolRouter([]), composio };
+  await assert.rejects(startAgentSession(db, deps, user, "dev"), (err: unknown) => err instanceof ConnectRequired && err.links[0]!.url === "https://connect.example/gmail");
+  assert.deepEqual(fake.calls, [], "the sandbox was never touched: nothing is created, built or placed");
+  assert.equal(getMachine(db, user, "dev").state, null);
+});
+
+test("with the tool connected, Claude Code's MCP file is placed in its config dir before the agent starts, and the command names it", async (t) => {
+  const { db, user, deps, fake } = setup(t);
+  const composio = Config.parse({ composio: { tools: { gmail: "gmail" }, defaultTools: ["gmail"] } }).composio;
+  deps.tools = { ...deps.tools, router: toolRouter(["gmail"]), composio };
+  const started = await startAgentSession(db, deps, user, "dev");
+  const placed = fake.commands.find((c) => c.includes("/mcp.json"));
+  assert.ok(placed, "the MCP file is written with the session's files");
+  assert.ok(started.command.includes("--mcp-config"), "the command reads it from the config dir");
+  assert.ok(!started.command.includes("Bearer"), "the agent's command carries no credential");
+  assert.ok(!placed.includes("s-1-credential"), "the file's credential is base64 in the placing command, never plain text");
+  // The blob that precedes the mcp.json path is that file's content (placeFile writes the content, then names the file).
+  const blob = [...placed.slice(0, placed.indexOf("/mcp.json")).matchAll(/printf %s '([A-Za-z0-9+/=]+)'/g)].at(-1)![1]!;
+  const file = Buffer.from(blob, "base64").toString("utf8");
+  assert.ok(file.includes("Bearer s-1-credential"), "decoded, the file carries the header for the box's agent");
 });

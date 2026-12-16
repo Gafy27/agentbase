@@ -1,7 +1,7 @@
 // Shared sandbox credential injection for every git provider. Builds one helper, one cache dir, git config, and optional CLI wrappers.
 // No provider-specific host or username appears here; those come from GitProvider.
 
-import type { SandboxFile } from "../../gateway/definition.ts";
+import type { SandboxFile } from "../definition.ts";
 import type { GitCacheEntry, GitProvider } from "./provider.ts";
 
 export const HELPER_DIR = "/tmp/agentbase/bin";

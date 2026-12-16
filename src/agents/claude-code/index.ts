@@ -41,6 +41,9 @@ const OutputFormat = z.enum(["stream-json"]);
 const LoginTool = z.enum(["Read", "Edit", "Write"]);
 const LOGIN_DENY = LoginTool.options.map((tool) => `${tool}(**/${CREDENTIALS_FILE})`);
 
+/** The file Claude Code reads its MCP servers from, in its config dir (`--mcp-config`). */
+export const MCP_FILE = "mcp.json";
+
 /** Spec tool names are lowercase (`bash`); Claude Code's are capitalized (`Bash`), except MCP tools. */
 const toolName = (tool: string) => (tool.startsWith("mcp__") ? tool : tool[0]!.toUpperCase() + tool.slice(1));
 const rules = (list: HarnessSpec["permissions"]["allow"]) => list.map((r) => `${toolName(r.tool)}${r.match ? `(${r.match})` : ""}`);
@@ -58,6 +61,10 @@ export const claudeCode: AgentProvider = {
   ],
   headless: HEADLESS,
   templates: new URL("./templates/", import.meta.url),
+  mcpFile: (servers) => ({
+    name: MCP_FILE,
+    content: `${JSON.stringify({ mcpServers: Object.fromEntries(servers.map(({ name, url, headers }) => [name, { type: "http", url, headers }])) }, null, 2)}\n`,
+  }),
   login: {
     provider: "anthropic",
     file: CREDENTIALS_FILE,
@@ -70,7 +77,6 @@ export const claudeCode: AgentProvider = {
   },
   command(spec: HarnessSpec, launch: Launch) {
     if (launch.mode === "turn") throw new Error("claude-code has no turn launch: its prompts are headless runs");
-    const mcpServers = Object.fromEntries(spec.mcp_servers.map(({ name, url, headers }) => [name, { type: "http", url, headers }]));
     const headless = launch.mode === "headless" ? launch : undefined;
     // A headless session allows what its policy allows; any other tool goes to the hook. `all` allows the spec's list (bypass mode).
     const allowed = headless && HEADLESS.allowedWithoutAsking(headless.policy);
@@ -82,10 +88,13 @@ export const claudeCode: AgentProvider = {
     };
     // the flags are the session's own. The login is in launch.configDir, placed there before the command runs (src/agents/login.ts).
     const mode = headless ? CLAUDE_MODE[headless.policy] : BASELINE_MODE;
+    // The MCP servers are read from the file the launch placed in the config dir: its path is a shell word, so no credential is on the command line.
+    const mcp = spec.mcp_servers.length > 0 ? `--mcp-config ${launch.configDir}/${MCP_FILE}` : null;
     const flags = [
       `--model ${quote(spec.run.model.id)} --permission-mode ${mode}`,
       `--append-system-prompt ${quote(spec.instructions.map((i) => i.content.text).join("\n\n"))}`,
-      `--mcp-config ${quote(JSON.stringify({ mcpServers }))} --settings ${quote(JSON.stringify(settings))}`,
+      ...(mcp ? [mcp] : []),
+      `--settings ${quote(JSON.stringify(settings))}`,
     ];
     const { id, resume } = launch.harnessSession;
     const conversation = resume ? `--resume ${quote(id)}` : `--session-id ${quote(id)}`;

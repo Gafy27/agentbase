@@ -100,23 +100,6 @@ export const ConnectionRow = z.object({
 });
 export type ConnectionRow = z.infer<typeof ConnectionRow>;
 
-/** A placeholder as the sandbox presents it: `agb_` and 43 URL-safe characters (32 random bytes). */
-export const Placeholder = z.string().regex(/^agb_[A-Za-z0-9_-]{43}$/);
-
-/** What the gateway learns from a placeholder on each request. Read on every request, so a destroyed machine stops at once. */
-export const Caller = z.object({
-  machine_id: Id,
-  user_id: Id,
-  connector: ConnectorName,
-  connection_id: Id.nullable(),
-  connection_sealed: Sealed.nullable(),
-  details: Json.nullable(),
-  scope: Json.nullable(),
-  /** The agent session the placeholder was minted for, or null. */
-  session: z.string().nullable(),
-});
-export type Caller = z.infer<typeof Caller>;
-
 /** What the API shows for a connection: its kind and account, never its key. */
 export const ToolConnectionView = ConnectionRow.pick({ id: true, connector: true, account: true, access: true, broken: true, created_at: true });
 export const ToolConnection = ConnectionRow.pick({ id: true, account: true, sealed: true, details: true, access: true });

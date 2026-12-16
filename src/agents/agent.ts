@@ -52,6 +52,9 @@ export type Launch =
 /** The conversation a launch runs in: its id, and whether it resumes an existing conversation rather than starting one. */
 export interface HarnessSession { id: string; resume: boolean }
 
+/** A file an agent reads its own config from, placed in the session's config dir before the launch. */
+export interface AgentConfigFile { name: string; content: string }
+
 /** The model login an agent runs on. It is stored sealed under `provider`, and placed in the agent's config dir as `file`. */
 export interface AgentLogin {
   /** The provider the login is stored under (the subscriptions table, and the local store's model credential). */
@@ -108,6 +111,11 @@ export interface AgentProvider {
   readonly login: AgentLogin;
   /** Files a new session's config dir starts from, copied in when absent (src/agents/seed.ts). */
   readonly templates?: URL;
+  /**
+   * The file that carries the box's MCP servers into the agent, written into the session's config dir before the launch. The credential is
+   * in this file and never on a command line. Absent: the agent takes no MCP servers from agentbase (a launch with tools then says so).
+   */
+  mcpFile?(servers: HarnessSpec["mcp_servers"]): AgentConfigFile;
   /** The shell command for one launch (src/session/launch.ts). */
   command(spec: HarnessSpec, launch: Launch): string;
 }

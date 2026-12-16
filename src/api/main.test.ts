@@ -30,7 +30,7 @@ test("one process: authorised request answered, unauthorised refused, SIGTERM ex
     const port = await freePort();
     const gatewayPort = await freePort();
     const token = randomBytes(32).toString("base64url");
-    writeFileSync(join(dataDir, "config.json"), JSON.stringify({ token, sealKey: randomBytes(32).toString("base64"), port, gatewayPort }), { mode: 0o600 });
+    writeFileSync(join(dataDir, "config.json"), JSON.stringify({ token, sealKey: randomBytes(32).toString("base64"), port }), { mode: 0o600 });
 
     const child = spawn(process.execPath, [MAIN], { env: { ...process.env, HOME: home, AGENTBASE_HOME: dataDir }, stdio: ["ignore", "pipe", "pipe"] });
     const exited = once(child, "exit");

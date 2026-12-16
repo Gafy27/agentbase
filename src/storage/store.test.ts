@@ -9,8 +9,9 @@ import { machineView, pairedAdesOf } from "./entities.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  connectSubscription, createMachine, getMachine, init, listConnections, listMachines, listToolConnections, many, markPaired, migrate, mintPlaceholder, open,
-  NotFoundError, placeholderCaller, putConnection, saveToolConnection, setHarnessSession, subscriptionSealed,
+  connectSubscription, createMachine, enabledToolIds, ensureToolIdentity, getMachine, init, listConnections, listMachines, listToolConnections, machineToolSession, many,
+  markPaired, migrate, open, setMachineToolSession, setToolEnabled,
+  NotFoundError, putConnection, saveToolConnection, setHarnessSession, subscriptionSealed,
 } from "./store.ts";
 
 const SANDBOX = { provider: "e2b", cpu: 2, memory_gib: 4, timeout_minutes: 10, image: null, connection: null } as const;
@@ -88,12 +89,30 @@ for (const { table, write, names } of scoped) {
   });
 }
 
-test("placeholders: the caller names the user who minted it", (t) => {
+test("tools: a new identity starts with the defaults, is one opaque id per user, and a tool is enabled or disabled for its user only", (t) => {
+  const db = tempDb();
+  t.after(db.close);
+  const other = randomUser(db);
+  const id = ensureToolIdentity(db, db.user, ["gmail"]);
+  assert.equal(ensureToolIdentity(db, db.user, ["slack"]), id, "a second call keeps the identity and its tools");
+  assert.notEqual(id, db.user, "the Composio user id is not our user id");
+  assert.deepEqual(enabledToolIds(db, db.user), ["gmail"]);
+  setToolEnabled(db, db.user, "slack", true);
+  setToolEnabled(db, db.user, "gmail", false);
+  assert.deepEqual(enabledToolIds(db, db.user), ["slack"]);
+  assert.deepEqual(enabledToolIds(db, other), [], "another user's tools are not read");
+  assert.notEqual(ensureToolIdentity(db, other, []), id, "each user has a Composio id of their own");
+});
+
+test("tools: a machine keeps its one Composio session: id, MCP URL, estimated end and toolkits", (t) => {
   const db = tempDb();
   t.after(db.close);
   const machine = createMachine(db, db.user, "dev", SANDBOX).machine.id;
-  const placeholder = mintPlaceholder(db, db.user, machine, "firecrawl", null);
-  assert.equal(placeholderCaller(db, placeholder)?.user_id, db.user);
+  assert.equal(machineToolSession(db, db.user, machine), null);
+  const session = { session_id: "s-1", mcp_url: "https://backend.composio.dev/tool_router/x/mcp", expires_at: "2030-01-01T00:00:00.000Z", toolkits: ["gmail"] };
+  setMachineToolSession(db, db.user, machine, session);
+  assert.deepEqual(machineToolSession(db, db.user, machine), session);
+  assert.equal(machineToolSession(db, randomUser(db), machine), null, "another user's machine has no session of this one");
 });
 
 /** A second user as a row, so a query that forgot its user_id filter would return its data. */

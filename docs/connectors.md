@@ -14,8 +14,9 @@ agentbase disconnect github
 | `github` | `git` over HTTPS and `gh` for github.com | A token | Direct: git credential helper and `gh` wrapper |
 | `gitlab` | `git` over HTTPS for gitlab.com or a self-managed GitLab | Optional base URL, then a token | Direct: git credential helper |
 | `bitbucket` | `git` over HTTPS for bitbucket.org, and `BITBUCKET_API_KEY` / `BITBUCKET_API_URL` | A token | Direct: git credential helper and environment |
-| `firecrawl` | `FIRECRAWL_API_KEY` / `FIRECRAWL_API_URL` for web scraping | An API key | Through the gateway, with a placeholder |
-| `mcp` | A remote MCP server, given to the agent's MCP config | Name, https URL, header name, header value | Through the gateway, with a placeholder |
+
+Tools such as Firecrawl and MCP servers are not connectors any more. They come from Composio, through one MCP server entry
+per sandbox ([composio.md](composio.md)).
 
 `GET /connectors` lists them and the fields each asks for; the CLI and the desktop app read that list.
 
@@ -40,63 +41,18 @@ A token placed in the sandbox can be read by the agent. Scope it to what the age
 removes it from agentbase; sandboxes that already received it keep it until the session ends, so revoke the token at
 the forge if it may have leaked.
 
-## Gateway connectors
+## Adding a git connector
 
-Firecrawl and MCP never put your key in the sandbox. The sandbox gets the gateway's address and a placeholder minted
-for the session. The gateway ([`src/gateway/core.ts`](../src/gateway/core.ts)):
+A git connector is one folder and one line. The core does not change.
 
-1. picks the connector from the request's host (`firecrawl.localhost`, `mcp.localhost`);
-2. checks the placeholder belongs to a live session and to this connector;
-3. matches the route against the definition (anything else is refused), and runs the route's check;
-4. replaces the placeholder with the real credential and relays the request to the upstream;
-5. limits concurrent requests per credential (`limits.inFlight`).
+1. **Write a git provider** in `src/connectors/git/<name>.ts`: its hosts, the HTTPS credential shape, its CLI if it has one,
+   and how its secret is stored (`store`), all through the `GitProvider` interface (`src/connectors/git/provider.ts`).
+   Register it in `src/connectors/git/registry.ts`.
+2. **Write the definition** in `src/connectors/<name>/definition.ts` with `defineConnector` (`src/connectors/definition.ts`):
+   its name, how it connects (`secret` for a pasted key, `none` otherwise), its fields, its options and defaults, and
+   its `secretPatterns` for the scanner. Its hooks give the sandbox its environment and files, if any.
+3. **Register it** in `src/connectors/registry.ts`.
+4. **Test** it the way `src/connectors/git/provider.test.ts` does: the credential helper answers for its hosts, and a token is
+   never in the environment or the repository.
 
-Ending a session deletes its placeholders. The gateway must be reachable from the sandbox: with a cloud sandbox, that
-means exposing it (see [deployment.md](deployment.md#exposing-the-gateway)). Point `AGENTBASE_FIRECRAWL_UPSTREAM` at a
-self-hosted Firecrawl if you run one.
-
-MCP server URLs are checked before they are stored: https only, no credentials in the URL, and no private, loopback
-or link-local address (see `ssrf` in [configuration.md](configuration.md#gateway-safety-ssrf)).
-
-## Adding a git provider
-
-A git provider is one file in `src/connectors/git/`, one line in the git registry, and a connector definition.
-
-1. **Implement `GitProvider`** ([`src/connectors/git/provider.ts`](../src/connectors/git/provider.ts)) in
-   `src/connectors/git/<name>.ts`:
-   - `id`: the connector name.
-   - `hosts(details)`: the hostnames it serves, from the connection's stored details for self-managed instances.
-   - `httpsCredential(token)`: the username and password git sends.
-   - `proxyAuth(kind)`: the auth the gateway would inject for git or API requests.
-   - `cacheEntry(token, details)`: the entry written into the sandbox's token cache.
-   - Optional `cli` (a CLI wrapper like `gh`) and `store(input)` (extra connect fields, like GitLab's base URL).
-2. **Register it** in `gitProviders` ([`src/connectors/git/registry.ts`](../src/connectors/git/registry.ts)).
-3. **Add a connector definition**, `src/connectors/<name>/definition.ts` and `hooks.ts`, with `credential: "direct"`,
-   `connect: "secret"`, any `fields`, and `secretPatterns` for its token format (so a token never leaks into a
-   patch). Copy `src/connectors/gitlab/`.
-4. **Register the definition** in `registry` ([`src/gateway/registry.ts`](../src/gateway/registry.ts)).
-5. **Test** in [`src/connectors/git/provider.test.ts`](../src/connectors/git/provider.test.ts): hosts, credential shape and
-   cache entry. `src/connectors/github/direct.test.ts` runs real git against the credential helper.
-
-## Adding a connector
-
-A gateway connector is one folder and one line. The gateway core never names a connector.
-
-1. **Write the definition**, `src/connectors/<name>/definition.ts`, with `defineConnector`
-   ([`src/gateway/definition.ts`](../src/gateway/definition.ts)). The fields that matter most:
-   - `host`: the env key holding the address a sandbox reaches the connector at (add it to `connectors` in
-     [`src/config.ts`](../src/config.ts)).
-   - `upstreams`: upstream names to the env keys holding their addresses.
-   - `routes`: method, path pattern, upstream, auth (`"bearer"`, `{ basic }` or `{ header }`) and an optional
-     body check. Anything not listed is refused.
-   - `deny`: paths refused before routing, such as ones that mint or manage credentials.
-   - `credential`: `"sealed"` for gateway connectors.
-   - `connect`: `"secret"` (one hidden key) or `"upstream"` (fields the person types, with `kind: "user-host"`).
-   - `refusal` and `messages`: the error shapes the agent sees.
-   - `secretPatterns`: the key's format, for the credential scanner.
-2. **Write the hooks**, `hooks.ts`: at least `sandbox()`, which returns the environment a session gets (address and
-   placeholder, never the key), or `servers()` for an MCP-style tool server.
-3. **Register it** in `registry` ([`src/gateway/registry.ts`](../src/gateway/registry.ts)). Each definition is
-   checked when the server starts, so a bad route stops the process instead of a request.
-4. **Test** it like [`src/connectors/mcp/gateway.test.ts`](../src/connectors/mcp/gateway.test.ts): a fake upstream, a
-   placeholder, and the requests that must pass and be refused.
+A tool (an API a person wants the agent to call) is not a connector: it goes through Composio. See [composio.md](composio.md).

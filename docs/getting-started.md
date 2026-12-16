@@ -42,8 +42,8 @@ agentbase serve
   token from here; the server refuses a config file anyone else can read.
 - `agentbase.db`: the SQLite database.
 
-`init` runs once and refuses to overwrite an existing config. `serve` starts the API on `127.0.0.1:3000` and
-the connector gateway on `127.0.0.1:3001`. Keep it running (see [deployment.md](deployment.md) to run it as a
+`init` runs once and refuses to overwrite an existing config. `serve` starts the API on `127.0.0.1:3000`.
+Keep it running (see [deployment.md](deployment.md) to run it as a
 service). Use a second terminal for the rest.
 
 ## 4. Add a sandbox provider key

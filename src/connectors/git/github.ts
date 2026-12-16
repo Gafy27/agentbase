@@ -1,7 +1,6 @@
 // GitHub as a git provider: personal token, username x-access-token, gh CLI wrapper. github.com by default; a connection may name a
 // GitHub Enterprise Server base URL, which git's helper answers for and gh is pointed at (GH_HOST, GH_ENTERPRISE_TOKEN).
 
-import type { Auth } from "../../gateway/definition.ts";
 import { forgeBase, forgeHost, storeForge, type GitCliIntegration, type GitHttpsCredential, type GitProvider } from "./provider.ts";
 
 /** GitHub's public site. A connection with no base URL of its own uses it. */
@@ -45,9 +44,6 @@ export const githubGitProvider: GitProvider = {
   hosts: githubHosts,
   httpsCredential(token: string): GitHttpsCredential {
     return { username: "x-access-token", password: token };
-  },
-  proxyAuth(kind: "git" | "api"): Auth {
-    return kind === "git" ? { basic: "x-access-token" } : "bearer";
   },
   cli,
   store: (input) => storeForge("github", GITHUB_DEFAULT_BASE, input, { publicAccount: "" }),

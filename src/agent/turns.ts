@@ -18,6 +18,7 @@ import { seedCommand } from "../agents/seed.ts";
 import { bundlePath, bundleUpload, bundleWorkspaceCommand, patchApplyCommand, patchPath, patchUpload, workspaceCommand } from "../session/workspace.ts";
 import { adapterOf, endAgentSession, ENV_FILE, runningSandbox, type SessionDeps } from "../session/interactive.ts";
 import { envFile, placeFiles, planLaunch } from "../session/launch.ts";
+import { boxTools } from "../composio/box.ts";
 import { ProviderTimeoutError } from "../sandbox/adapter.ts";
 import { Cause, CauseError, type Finding } from "./failures.ts";
 import { SandboxGoneError } from "../ports.ts";
@@ -199,7 +200,7 @@ export function createAgent(d: AgentDeps) {
     return { machine: { name, kind, state }, findings };
   }
 
-  /** Ends the session: its running turn is cancelled, its login is read back, and its placeholders are released (src/session/interactive.ts). */
+  /** Ends the session: its running turn is cancelled, and its login is read back (src/session/interactive.ts). */
   async function end(user: string, sessionId: string): Promise<void> {
     await cancel(user, sessionId);
     const session = sessionById(db, user, sessionId);
@@ -361,6 +362,8 @@ export function createAgent(d: AgentDeps) {
     if (!loginFor(db, deps.secret, user, agent)) throw noLogin(agent);
     const headless = headlessOf(agent.name);
     if (session.model === null) throw new ConflictError("this session has no model");
+    // The box's tools are decided before the box starts: a tool the person has not connected fails the turn with its link, and no box starts.
+    const tools = await boxTools({ db, router: deps.tools.router, settings: deps.tools.composio, user, machine, agentTakesTools: agent.mcpFile !== undefined, agentLabel: agent.label });
     const sandbox = await runner.ensure();
     // A login an ADE's agent refreshed on the machine is stored before this turn's copy is made, so the turn gets the live one (src/ades/logins.ts).
     await keepAdeLogins(
@@ -371,7 +374,7 @@ export function createAgent(d: AgentDeps) {
     const login = loginFor(db, deps.secret, user, agent);
     if (!login) throw noLogin(agent);
     const dir = sessionDir(agent.dir, session.id);
-    const plan = await planLaunch(db, { tools: deps.tools, secret: deps.secret }, { user, machine: machine.id, session: session.id, agent: agent.name, model: session.model, config_dir: dir });
+    const plan = await planLaunch(db, { tools: { env: deps.tools.env }, secret: deps.secret }, { user, machine: machine.id, session: session.id, agent: agent.name, model: session.model, config_dir: dir }, tools);
     const promptName = `prompt-${turn.id}.txt`;
     const allowed = headless.allowedWithoutAsking(session.policy);
     const asks = allowed !== null;
@@ -390,7 +393,7 @@ export function createAgent(d: AgentDeps) {
       bundle ? bundleWorkspaceCommand(session.id, bundle.base_sha) : workspaceCommand(session.id, session.repo),
       ...(patch ? [patchApplyCommand(session.id)] : []),
       placeFile(sessionRoot(session.id), ENV_FILE, envFile(plan)), seedCommand(agent.templates, dir),
-      placeLogin(agent, login, dir), placeFiles(plan.files), placeFile(dir, promptName, turn.prompt),
+      placeLogin(agent, login, dir), placeFiles(plan.files), ...plan.configFiles.map((file) => placeFile(dir, file.name, file.content)), placeFile(dir, promptName, turn.prompt),
       ...(asks ? [placeApprovals(turn.id)] : []),
     ].join(" && ");
     await runner.run(sandbox, placement);

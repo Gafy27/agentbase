@@ -15,8 +15,7 @@ default; a test keeps the two in sync.
 | Per-machine state of the desktop ADE launcher | `<data dir>/ade/` |
 
 The CLI, the server and the desktop app all resolve the data directory the same way, so one `AGENTBASE_HOME` serves
-all three. To run a second, separate instance, give it its own `AGENTBASE_HOME` and its own `port` and
-`gatewayPort`.
+all three. To run a second, separate instance, give it its own `AGENTBASE_HOME` and its own `port`.
 
 Changes take effect when `agentbase serve` restarts.
 
@@ -35,9 +34,8 @@ the two variables above.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `host` | `127.0.0.1` | The address the API and the gateway listen on. |
+| `host` | `127.0.0.1` | The address the API listens on. |
 | `port` | `3000` | The API port. The CLI and the desktop app call `http://<host>:<port>`. |
-| `gatewayPort` | `3001` | The connector gateway port, in the same process. |
 | `token` | written by `init` | The bearer token every API call carries. 32 random bytes. |
 | `sealKey` | written by `init` | The AES-256-GCM key that seals stored secrets. Losing it makes every stored secret unreadable. |
 | `dataDir` | see above | Overrides the data directory from inside the file. Rarely useful. |
@@ -50,15 +48,23 @@ the two variables above.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `AGENTBASE_FIRECRAWL_URL` | `http://firecrawl.localhost:<gatewayPort>` | The URL a sandbox uses to reach the Firecrawl connector through the gateway. |
-| `AGENTBASE_FIRECRAWL_UPSTREAM` | `https://api.firecrawl.dev` | Where the gateway forwards Firecrawl calls. Point it at a self-hosted Firecrawl. |
-| `AGENTBASE_MCP_URL` | `http://mcp.localhost:<gatewayPort>` | The URL a sandbox uses to reach the MCP connector through the gateway. |
 | `AGENTBASE_BITBUCKET_API` | `https://api.bitbucket.org/2.0` | The Bitbucket API base. |
 
-The `*.localhost` defaults only resolve on this computer. A cloud sandbox cannot reach them; to use the Firecrawl
-or MCP connectors from a cloud sandbox, expose the gateway and set these URLs to the public names (see
-[deployment.md](deployment.md#exposing-the-gateway)). Git forges do not need the gateway: their tokens reach the
-sandbox through a git credential helper.
+Tools come from Composio, not from a setting here: the `composio` block below, and `COMPOSIO_API_KEY` in the control
+plane's environment ([composio.md](composio.md)). Git forges need no setting: their tokens reach the sandbox through a
+git credential helper.
+
+### Composio (`composio`)
+
+| Key | Default | What it does |
+|---|---|---|
+| `composio.baseUrl` | `https://backend.composio.dev` | The Composio API. The session's MCP endpoint must share its origin. |
+| `composio.sessionLifetimeSeconds` | `3600` | The estimated life of a session credential (the SDK reports none). |
+| `composio.renewMarginSeconds` | `300` | A session this close to its estimated end is replaced before a launch. |
+| `composio.serverName` | `"composio"` | The name of the box's one MCP server entry. |
+| `composio.sessionPreset` | `"meta"` | `meta`, or `direct_tools` to expose each tool with its own schema. |
+| `composio.tools` | `{}` | Tool ids to Composio toolkit slugs, for example `{"gmail": "gmail"}`. Git forges are not allowed here. |
+| `composio.defaultTools` | `[]` | The tool ids a person has enabled until they change them. |
 
 ## Sandbox providers
 
@@ -103,16 +109,6 @@ Settings for the T3 Code server that the desktop app can install on a machine (s
 | `pairLabel` | `agentbase` | The label a pairing link carries. |
 | `versionSeconds` / `startSeconds` | `5` / `60` | How long a version check and a start may take. |
 
-## Gateway safety (`ssrf`)
-
-URLs that come from users, such as an MCP server URL or a self-managed GitLab base URL, are refused when they point at
-a private, loopback or link-local address, or at one of these names.
-
-| Key | Default |
-|---|---|
-| `ssrf.names` | `["localhost", "metadata", "metadata.google.internal"]` |
-| `ssrf.suffixes` | `[".localhost", ".internal"]` |
-
 ## Timeouts (`timeouts`)
 
 | Key | Default | Meaning |
@@ -123,7 +119,6 @@ a private, loopback or link-local address, or at one of these names.
 | `imagePollSeconds` | `15` | How often a build's status is checked. |
 | `providerCallSeconds` | `120` | The deadline for one provider call (start, exec). |
 | `sandboxPollMs` | `1000` | How often a starting or waking sandbox is checked. |
-| `proxyRequestMs` | `600000` | The deadline for one request through the gateway. |
 | `sshCertificateSeconds` | `3600` | The lifetime of the SSH certificate the CLI gets for a session. |
 | `devicePollSeconds` / `deviceCommandSeconds` | `25` / `600` | A device daemon's long poll, and how long a command sent to a device may take. |
 | `turnPollMs`, `turnPollMaxMs`, `turnPollGrowth` | `250`, `5000`, `2` | The backoff of the loop that reads a headless turn's output. |
@@ -138,23 +133,21 @@ a private, loopback or link-local address, or at one of these names.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `inFlight` | `8` | Concurrent gateway requests on one stored credential before new ones get a 429. |
 | `loginDays` | `365` | How long a stored agent login is kept. |
 | `retryAfterSeconds` | `1` | The `Retry-After` a 429 carries, and Agent37's retry wait. |
 
 ## Example
 
-A server reachable on a private network, with a self-hosted Firecrawl:
+A server reachable on a private network, with a small set of Composio tools enabled by default:
 
 ```json
 {
   "host": "0.0.0.0",
   "token": "…written by init…",
   "sealKey": "…written by init…",
-  "connectors": {
-    "AGENTBASE_FIRECRAWL_UPSTREAM": "https://firecrawl.internal.example.com",
-    "AGENTBASE_FIRECRAWL_URL": "https://firecrawl.gw.example.com",
-    "AGENTBASE_MCP_URL": "https://mcp.gw.example.com"
+  "composio": {
+    "tools": { "gmail": "gmail", "firecrawl": "firecrawl" },
+    "defaultTools": ["gmail"]
   },
   "defaultAgent": "codex"
 }

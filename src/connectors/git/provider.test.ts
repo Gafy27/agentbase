@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { bitbucketGitProvider } from "./bitbucket.ts";
 import { githubGitProvider } from "./github.ts";
-import { gitlabGitProvider, gitlabApiBearerAuth } from "./gitlab.ts";
-import { gitProvider, gitProviderForHost, gitProviders, isGitProvider, proxyAuthFor } from "./registry.ts";
+import { gitlabGitProvider } from "./gitlab.ts";
+import { gitProvider, gitProviderForHost, gitProviders, isGitProvider } from "./registry.ts";
 import { bitbucketHooks } from "../bitbucket/hooks.ts";
 import { CACHE_DIR, GIT_HELPER, GIT_HELPER_SOURCE, assembleGitSandbox, sandboxEnv, sandboxFiles } from "./sandbox.ts";
 
@@ -45,17 +45,6 @@ test("HTTPS credential shapes: GitHub x-access-token, GitLab oauth2, Bitbucket x
   assert.deepEqual(githubGitProvider.httpsCredential("tok"), { username: "x-access-token", password: "tok" });
   assert.deepEqual(gitlabGitProvider.httpsCredential("tok"), { username: "oauth2", password: "tok" });
   assert.deepEqual(bitbucketGitProvider.httpsCredential("tok"), { username: "x-token-auth", password: "tok" });
-});
-
-test("proxy auth: GitHub basic/bearer, GitLab oauth2 / PRIVATE-TOKEN, Bitbucket x-token-auth / bearer", () => {
-  assert.deepEqual(proxyAuthFor("github", "git"), { basic: "x-access-token" });
-  assert.equal(proxyAuthFor("github", "api"), "bearer");
-  assert.deepEqual(proxyAuthFor("gitlab", "git"), { basic: "oauth2" });
-  assert.deepEqual(proxyAuthFor("gitlab", "api"), { header: "PRIVATE-TOKEN" });
-  assert.deepEqual(proxyAuthFor("bitbucket", "git"), { basic: "x-token-auth" });
-  assert.equal(proxyAuthFor("bitbucket", "api"), "bearer");
-  assert.equal(gitlabApiBearerAuth(), "bearer");
-  assert.throws(() => proxyAuthFor("nope", "git"), /no git provider/);
 });
 
 test("GitLab store seals the token and records provider + base_url; default host is gitlab.com", () => {

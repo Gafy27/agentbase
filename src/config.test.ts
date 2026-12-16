@@ -23,8 +23,8 @@ test("an empty object parses to the defaults", () => {
   assert.equal(cfg.port, 3000);
   assert.equal(cfg.dbFile, join(cfg.dataDir, "agentbase.db"));
   assert.equal(cfg.token, undefined);
-  assert.equal(cfg.connectors.AGENTBASE_FIRECRAWL_URL, "http://firecrawl.localhost:3001", "firecrawl is served by the gateway by default");
-  assert.deepEqual(cfg.ssrf.suffixes, [".localhost", ".internal"]);
+  assert.equal(cfg.composio.baseUrl, "https://backend.composio.dev", "the Composio API is the SDK's own by default");
+  assert.deepEqual(cfg.composio.defaultTools, [], "no tool is enabled by default unless the config says so");
   assert.equal(cfg.defaultAgent, undefined, "unset: the server uses the agents registry's default");
 });
 
@@ -75,7 +75,7 @@ test("no hardcoded value outside the config schema and the code that owns it (do
   const { SANDBOX_LIST } = await import("./sandbox/index.ts");
   const { AGENT_LIST } = await import("./agents/registry.ts");
   const { gitProviders } = await import("./connectors/git/registry.ts");
-  const { registry } = await import("./gateway/registry.ts");
+  const { registry } = await import("./connectors/registry.ts");
   const { SERVICE_ADES } = await import("./ades/registry.ts");
   const { profiles, DEFAULT_PROFILE } = await import("./acp/profiles/index.ts");
   // Every name a registry holds. Only its own folder (src/sandbox/<name>/, src/agents/<name>/, ...) or its registry may quote it.
@@ -83,7 +83,7 @@ test("no hardcoded value outside the config schema and the code that owns it (do
     ...SANDBOX_LIST.map((p) => p.name), ...AGENT_LIST.map((a) => a.name), ...gitProviders.map((p) => p.id), ...registry.map((d) => d.name),
     ...SERVICE_ADES.map((d) => d.name), ...profiles.map((p) => p.id).filter((id) => id !== DEFAULT_PROFILE),
   ]);
-  const registries = new Set(["sandbox/index.ts", "agents/registry.ts", "connectors/git/registry.ts", "gateway/registry.ts", "ades/registry.ts", "acp/profiles/index.ts"]);
+  const registries = new Set(["sandbox/index.ts", "agents/registry.ts", "connectors/git/registry.ts", "connectors/registry.ts", "ades/registry.ts", "acp/profiles/index.ts"]);
   const owns = (file: string, name: string) => file.split("/").some((part) => part === name || part === `${name}.ts`);
   // A service's own folder holds its addresses and limits; config.ts holds every default a person may change.
   const ownerFile = (file: string) => file === "config.ts" || [...names].some((n) => owns(file, n));
