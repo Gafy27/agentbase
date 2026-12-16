@@ -13,6 +13,30 @@ cd src-tauri && cargo check
 Needs the agentbase server set up and running (`agentbase init`, `agentbase serve`), Node 22.18+, and the Tauri prerequisites for your
 OS. The app reads `config.json` from the same data directory as the CLI: `$AGENTBASE_HOME`, else `~/.agentbase`.
 
+## Installers
+
+`npx tauri build` (in this folder) builds the installers for the OS it runs on, under
+`src-tauri/target/release/bundle/`. Each OS builds only its own, so the
+[Desktop installers](../../.github/workflows/desktop-installers.yml) workflow builds all of them on GitHub's runners and
+keeps them as artifacts. It runs by hand and on pull requests that touch the app; it publishes no release.
+
+| OS | Built | Notes |
+|----|-------|-------|
+| Linux x64 | `.deb`, `.rpm`, `.AppImage` | The `.deb` needs `libwebkit2gtk-4.1-0`, `libgtk-3-0` and `libayatana-appindicator3-1` |
+| macOS Apple Silicon | `.app`, `.dmg` (`--target aarch64-apple-darwin`) | Unsigned and not notarized: Gatekeeper blocks the first open. Right-click > Open, or `xattr -dr com.apple.quarantine /Applications/agentbase.app` |
+| macOS Intel | `.app`, `.dmg` (`--target x86_64-apple-darwin`) | Same as above |
+| Windows x64 | `.msi`, NSIS `-setup.exe` | Unsigned: SmartScreen warns until you choose More info > Run anyway. Needs WebView2, which Windows 10 and 11 have; the setup.exe installs it if missing |
+
+To build on your own computer you need, besides Node 22.18+:
+
+- Rust 1.92 or newer (`rustup`); the locked Tauri crates need it.
+- The root package's dependencies (`npm ci --ignore-scripts` at the repository root), because the views import `apps/ade`.
+- Linux: `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
+  (add `rpm` for the `.rpm`).
+- macOS: the Xcode command line tools. Windows: the Visual Studio C++ build tools.
+
+The icons in `src-tauri/icons` are made from `icon.png` with `npx tauri icon`.
+
 ## Screens
 
 - **Machines**: the list, with each one's provider logo and status (Running or Paused), with Pause and Resume on its page. Open one for its status, its ADEs, or Delete. New
@@ -62,4 +86,4 @@ Adding an app: a folder with its artifact, probe, launch and pairing commands an
 - T3 Code's local proxy (keeps a sandbox with T3 Code open asleep): not built. With T3 Code open, InstaBox counts the open connection as
   use, so the sandbox does not sleep until it closes.
 - The T3 Code ACP card: removed from the app; `agentbase acp` still works from the CLI.
-- Packaged installers: `tauri build` produces them, not yet checked.
+- Signed installers and auto-update: the installers are unsigned, and the app does not update itself.

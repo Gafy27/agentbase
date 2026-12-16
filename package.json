@@ -24,9 +24,42 @@
     "cli"
   ],
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./server": {
+      "types": "./dist/api/server.d.ts",
+      "default": "./dist/api/server.js"
+    },
+    "./serve": {
+      "types": "./dist/api/serve.d.ts",
+      "default": "./dist/api/serve.js"
+    },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "default": "./dist/config.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "default": "./dist/runtime.js"
+    },
+    "./store": {
+      "types": "./dist/storage/store.d.ts",
+      "default": "./dist/storage/store.js"
+    },
+    "./vault": {
+      "types": "./dist/credentials/vault.d.ts",
+      "default": "./dist/credentials/vault.js"
+    },
+    "./package.json": "./package.json"
+  },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
-    "prepack": "npm run build",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
+    "prepare": "npm run build",
     "start": "node src/api/main.ts",
     "cli": "node src/cli/bin.ts",
     "test": "node --test \"src/**/*.test.ts\" \"apps/ade/*.test.ts\"",

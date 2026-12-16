@@ -6,7 +6,7 @@
     "outDir": "dist",
     "rewriteRelativeImportExtensions": true,
     "jsx": "react-jsx",
-    "declaration": false,
+    "declaration": true,
     "sourceMap": false
   },
   "include": ["src"],

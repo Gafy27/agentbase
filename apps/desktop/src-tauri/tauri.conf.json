@@ -27,8 +27,22 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "Gabriel Varela",
+    "copyright": "Copyright 2026 Gabriel Varela. Apache-2.0.",
+    "category": "DeveloperTool",
+    "shortDescription": "Menu-bar app for agentbase",
+    "longDescription": "A menu-bar client for a local agentbase server: machines, agent logins, repositories and sandbox provider keys.",
+    "license": "Apache-2.0",
     "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
       "icons/icon.png"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "10.15"
+    }
   }
 }
