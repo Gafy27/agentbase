@@ -46,8 +46,7 @@ You need Node.js 22.18 or newer, git, and an account with one sandbox provider.
 ```bash
 git clone https://github.com/Gafy27/agentbase.git
 cd agentbase
-npm ci
-npm run build
+npm ci                       # installs and builds dist/ (the prepare step)
 npm link                     # puts the agentbase command on your PATH
 
 agentbase init               # creates ~/.agentbase: config.json (token, sealing key) and the database
@@ -71,6 +70,39 @@ agentbase claude dev --repo https://github.com/you/project.git
 ```
 
 The full walkthrough, with every provider, is in [docs/getting-started.md](docs/getting-started.md).
+
+## Desktop app
+
+The desktop app is a menu-bar client of the server above, so it needs `agentbase init` and `agentbase serve` first.
+Installers are built by the [Desktop installers](.github/workflows/desktop-installers.yml) workflow (Actions >
+Desktop installers > Run workflow); each run keeps them as artifacts. They are not signed yet.
+
+| OS | Installer | Install |
+|----|-----------|---------|
+| Linux (x64) | `.deb`, `.rpm`, `.AppImage` | `sudo apt install ./agentbase_<version>_amd64.deb`, `sudo dnf install ./agentbase-<version>-1.x86_64.rpm`, or `chmod +x` the AppImage and run it |
+| macOS, Apple Silicon | `agentbase_<version>_aarch64.dmg` | Open the dmg and drag agentbase to Applications. Unsigned: macOS blocks the first open; right-click the app and choose Open, or run `xattr -dr com.apple.quarantine /Applications/agentbase.app` |
+| macOS, Intel | `agentbase_<version>_x64.dmg` | As above |
+| Windows (x64) | `.msi`, or the `-setup.exe` | Run it. Unsigned: SmartScreen says "Windows protected your PC"; choose More info, then Run anyway |
+
+To build one yourself, see [apps/desktop/README.md](apps/desktop/README.md#installers).
+
+## Using agentbase as a library
+
+The package builds itself when it is installed from git or from a packed tarball (`npm pack`), so another project
+can depend on a pinned commit:
+
+```bash
+npm install "github:Gafy27/agentbase#<commit>"
+```
+
+```ts
+import { createServer, openStore, initStore, Config, VaultKey } from "agentbase";
+```
+
+Entry points, with type declarations: `agentbase` (the parts a host uses to build the server), `agentbase/server`,
+`agentbase/serve`, `agentbase/config`, `agentbase/runtime`, `agentbase/store` and `agentbase/vault`. The list is in
+[src/index.ts](src/index.ts). The server is built for one local user today: startup, authentication, sealing and the
+route table are not yet replaceable from outside.
 
 ## CLI
 
