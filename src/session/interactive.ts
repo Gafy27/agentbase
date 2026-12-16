@@ -21,7 +21,7 @@ import { AttachKind } from "../sandbox/attach.ts";
 import { holdMachine } from "./hold.ts";
 import { envFile, placeFiles, planLaunch } from "./launch.ts";
 import { placeFile } from "../agents/files.ts";
-import { boxTools, type ComposioSettings } from "../composio/box.ts";
+import { boxToolsReport, unconnectedNotice, type ComposioSettings } from "../composio/box.ts";
 import type { ToolRouter } from "../composio/port.ts";
 
 /** The file, in the session's folder, that holds the connector environment. It is sourced in the session's shell. */
@@ -202,10 +202,12 @@ async function startHeld(db: Db, deps: SessionDeps, user: string, name: string, 
   if (chosen === undefined || !agent.models.some((m) => m.id === chosen)) throw new ConflictError(`${options.model ?? "no model"} is not a model ${agent.name} runs`);
   const login = loginFor(db, deps.secret, user, agent);
   if (!login) throw new ConflictError(`no ${agent.name} login: run login ${agent.name} first`);
-  // The box's tools are decided before the box starts. A tool the person has not connected returns its link, and no box is started.
-  const tools = await boxTools({ db, router: deps.tools.router, settings: deps.tools.composio, user, machine, agentTakesTools: agent.mcpFile !== undefined, agentLabel: agent.label });
+  // The box's tools are decided before the box starts. A tool the person has not connected is left out, and the session says so.
+  const { entry: tools, unconnected } = await boxToolsReport({ db, router: deps.tools.router, settings: deps.tools.composio, user, machine, agentTakesTools: agent.mcpFile !== undefined, agentLabel: agent.label });
 
   const sandbox = adapterOf(db, deps, user, machine);
+  // A provider with no terminal path is refused before any sandbox starts, so no session is left running that the CLI cannot attach to.
+  if (sandbox.attach === undefined) throw new ConflictError(`${machine.provider} has no terminal path yet (it runs headless only), so ${name} cannot start a terminal session`);
   const sandboxId = await runningSandbox(db, deps, sandbox, user, machine);
   // A login an ADE's agent refreshed on the machine is stored before this session's copy is made (src/ades/logins.ts).
   await keepAdeLogins(
@@ -228,6 +230,7 @@ async function startHeld(db: Db, deps: SessionDeps, user: string, name: string, 
   const dir = sessionDir(agent.dir, session);
   // The plan comes first: its helper files go into the sandbox with the workspace and the login.
   const plan = await planLaunch(db, { tools: { env: deps.tools.env }, secret: deps.secret }, { user, machine: machine.id, session, agent: agent.name, model: chosen, config_dir: dir }, tools);
+  if (unconnected.length > 0) plan.notices.push(unconnectedNotice(unconnected));
   // The files come before the setup, which seeds the GitHub token with the helpers it runs; the setup comes before the agent starts.
   // The seed goes into the config dir, once: a start later keeps the files the session already has.
   // The connector values go into the session's env file, written here rather than typed into the terminal (ENV_FILE).

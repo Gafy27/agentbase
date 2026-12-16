@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Config } from "../config.ts";
 import { createMachine, ConflictError, ensureToolIdentity, setToolEnabled } from "../storage/store.ts";
 import { tempDb } from "../test-db.ts";
-import { boxTools, ComposioHeadersError, ConnectRequired, toolkitsOf, type ComposioSettings } from "./box.ts";
+import { boxTools, boxToolsReport, ComposioHeadersError, toolkitsOf, type ComposioSettings } from "./box.ts";
 import type { McpEndpoint, ToolRouter, ToolSession } from "./port.ts";
 
 const SANDBOX = { provider: "e2b", cpu: 2, memory_gib: 4, timeout_minutes: 10, image: null, connection: null } as const;
@@ -104,19 +104,34 @@ test("empty headers: the session is refused and names both origins; no unauthent
   assert.equal(stored[0]!.composio_session_id, null, "nothing is stored for a session that gave no credential");
 });
 
-test("connect required: an enabled tool with no connection returns its link, and no MCP entry is made", async (t) => {
+test("an enabled tool the person has not connected is left out: the box gets the connected ones, and the launch names the rest", async (t) => {
   const { db, user, machine } = setup(t);
   const router = fakeRouter();
   router.connected.delete("gmail");
-  await assert.rejects(
-    boxTools({ db, router, settings: settings(), user, machine, agentTakesTools: true, agentLabel: "Claude Code" }),
-    (err: unknown) => err instanceof ConnectRequired && err instanceof ConflictError
-      && err.links.length === 1 && err.links[0]!.tool === "gmail" && err.links[0]!.url === "https://connect.example/gmail"
-      && /connect gmail first/.test(err.message),
-  );
+  const report = await boxToolsReport({ db, router, settings: settings(), user, machine, agentTakesTools: true, agentLabel: "Claude Code" });
+  assert.deepEqual(report.unconnected, ["gmail"]);
+  assert.equal(report.entry, null, "no connected tool, so no MCP entry");
+  assert.deepEqual(router.creates, [], "no session is created for tools nobody connected");
+});
+
+test("once the tool is connected, the box gets its MCP entry on the session that is made for it", async (t) => {
+  const { db, user, machine } = setup(t);
+  const router = fakeRouter();
+  router.connected.delete("gmail");
+  assert.equal(await boxTools({ db, router, settings: settings(), user, machine, agentTakesTools: true, agentLabel: "Claude Code" }), null);
   router.connected.add("gmail");
   const ok = await boxTools({ db, router, settings: settings(), user, machine, agentTakesTools: true, agentLabel: "Claude Code" });
-  assert.equal(ok?.url, `${API}/tool_router/s-1/mcp`, "the same session is used once the tool is connected");
+  assert.equal(ok?.url, `${API}/tool_router/s-1/mcp`, "the session is made once the tool is connected");
+});
+
+test("a connected tool and an unconnected one: the session holds only the connected tool", async (t) => {
+  const { db, user, machine } = setup(t);
+  const router = fakeRouter();
+  setToolEnabled(db, user, "slack", true);
+  const report = await boxToolsReport({ db, router, settings: settings(), user, machine, agentTakesTools: true, agentLabel: "Claude Code" });
+  assert.deepEqual(report.unconnected, ["slack"]);
+  assert.ok(report.entry, "gmail is connected, so the box gets its MCP entry");
+  assert.deepEqual(router.creates.at(-1)?.toolkits, ["gmail"], "the session is for the connected toolkit only");
 });
 
 test("resume after expiry: a session past its renewal margin is replaced, and the box gets the new endpoint", async (t) => {

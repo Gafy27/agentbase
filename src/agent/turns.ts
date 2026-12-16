@@ -18,7 +18,7 @@ import { seedCommand } from "../agents/seed.ts";
 import { bundlePath, bundleUpload, bundleWorkspaceCommand, patchApplyCommand, patchPath, patchUpload, workspaceCommand } from "../session/workspace.ts";
 import { adapterOf, endAgentSession, ENV_FILE, runningSandbox, type SessionDeps } from "../session/interactive.ts";
 import { envFile, placeFiles, planLaunch } from "../session/launch.ts";
-import { boxTools } from "../composio/box.ts";
+import { boxToolsReport, unconnectedNotice } from "../composio/box.ts";
 import { ProviderTimeoutError } from "../sandbox/adapter.ts";
 import { Cause, CauseError, type Finding } from "./failures.ts";
 import { SandboxGoneError } from "../ports.ts";
@@ -362,8 +362,9 @@ export function createAgent(d: AgentDeps) {
     if (!loginFor(db, deps.secret, user, agent)) throw noLogin(agent);
     const headless = headlessOf(agent.name);
     if (session.model === null) throw new ConflictError("this session has no model");
-    // The box's tools are decided before the box starts: a tool the person has not connected fails the turn with its link, and no box starts.
-    const tools = await boxTools({ db, router: deps.tools.router, settings: deps.tools.composio, user, machine, agentTakesTools: agent.mcpFile !== undefined, agentLabel: agent.label });
+    // The box's tools are decided before the box starts. A tool the person has not connected is left out, and the turn's stream says so.
+    const { entry: tools, unconnected } = await boxToolsReport({ db, router: deps.tools.router, settings: deps.tools.composio, user, machine, agentTakesTools: agent.mcpFile !== undefined, agentLabel: agent.label });
+    if (unconnected.length > 0) note(user, turn.id, unconnectedNotice(unconnected));
     const sandbox = await runner.ensure();
     // A login an ADE's agent refreshed on the machine is stored before this turn's copy is made, so the turn gets the live one (src/ades/logins.ts).
     await keepAdeLogins(

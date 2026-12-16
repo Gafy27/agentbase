@@ -19,8 +19,8 @@ compiler, its streaming relay and its SSRF guard. Tools now come from [Composio]
   Otherwise it creates a new one. A session Composio no longer has is replaced the same way.
 - **Headers are asserted.** A session whose MCP endpoint has no headers fails the launch with an error naming the MCP origin and the
   Composio API origin. The box is never started with an unauthenticated entry.
-- **Connect before start.** An enabled tool the person has not connected returns its connect link, and the box is not started. A turn
-  fails with the same link.
+- **Connect before start.** An enabled tool the person has not connected is left out of the box. The session starts with the connected
+  tools, and its notices (a turn's status line) name the ones it left out, to connect in the Tools tab.
 - **The entry reaches the agent as a file, not a command.** Claude Code reads `mcp.json` in its config dir (`--mcp-config`). Codex reads
   `config.toml` in its home (`CODEX_HOME`), as an `mcp_servers` table. The credential is in that file only; the command line names the
   path.

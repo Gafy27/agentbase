@@ -9,7 +9,6 @@ import { connectSubscription, ConflictError, createMachine, getMachine, markPair
 import { tempDb } from "../test-db.ts";
 import { startAgentSession, type SessionDeps } from "./interactive.ts";
 import { fakeSandbox } from "./fake-sandbox.ts";
-import { ConnectRequired } from "../composio/box.ts";
 import { setToolEnabled } from "../storage/store.ts";
 import type { ToolRouter, ToolSession } from "../composio/port.ts";
 
@@ -48,6 +47,17 @@ test("a machine that is not running is created, recorded as running, and attache
   assert.equal(after.state, "running");
   assert.equal(after.provider_sandbox_id, "sbx-1");
   assert.ok(started.command.length > 0);
+});
+
+test("a provider with no terminal path is refused before any sandbox is created, so no session is left running", async (t) => {
+  const { db, user, machine, deps } = setup(t);
+  const headless = fakeSandbox("none");
+  const headlessDeps: SessionDeps = { ...deps, sandbox: () => headless.adapter };
+
+  await assert.rejects(startAgentSession(db, headlessDeps, user, "dev"), (err: unknown) => err instanceof ConflictError && /headless only/.test(err.message));
+
+  assert.deepEqual(headless.calls, [], "no image, sandbox or command was touched");
+  assert.equal(getMachine(db, user, "dev").state, null, `${machine.name} was not started`);
 });
 
 test("a second session on a running machine reuses its sandbox and creates nothing", async (t) => {
@@ -156,17 +166,17 @@ function toolRouter(connected: string[]): ToolRouter {
     async connections(toolkits) { return Object.fromEntries(toolkits.map((t) => [t, connected.includes(t)])); },
     async connectLink(toolkit) { return `https://connect.example/${toolkit}`; },
   });
-  return { async toolkitExists() { return true; }, async catalog() { return []; }, async connectedToolkits() { return []; }, async create() { return session("s-1"); }, async resume(id) { return session(id); } };
+  return { async toolkitExists() { return true; }, async catalog() { return []; }, async connectedToolkits() { return connected; }, async create() { return session("s-1"); }, async resume(id) { return session(id); } };
 }
 
-test("a tool the person has not connected returns its link, and no box is created or started", async (t) => {
-  const { db, user, deps, fake } = setup(t);
+test("a tool the person has not connected does not stop the start: the session runs without it and says so", async (t) => {
+  const { db, user, deps } = setup(t);
   const composio = Config.parse({}).composio;
   deps.tools = { ...deps.tools, router: toolRouter([]), composio };
   setToolEnabled(db, user, "gmail", true);
-  await assert.rejects(startAgentSession(db, deps, user, "dev"), (err: unknown) => err instanceof ConnectRequired && err.links[0]!.url === "https://connect.example/gmail");
-  assert.deepEqual(fake.calls, [], "the sandbox was never touched: nothing is created, built or placed");
-  assert.equal(getMachine(db, user, "dev").state, null);
+  const started = await startAgentSession(db, deps, user, "dev");
+  assert.ok(started.notices.some((n) => n.includes("gmail") && n.includes("not connected")), "the start names the tool it left out");
+  assert.ok(!started.command.includes("--mcp-config"), "no MCP file, since no tool is connected");
 });
 
 test("with the tool connected, Claude Code's MCP file is placed in its config dir before the agent starts, and the command names it", async (t) => {
