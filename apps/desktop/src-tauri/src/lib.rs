@@ -9,6 +9,8 @@ use tauri::WindowEvent;
 
 pub fn run() {
     tauri::Builder::default()
+        // Opens a URL in the person's own browser (the Tools tab's Connect links). The webview cannot open one itself.
+        .plugin(tauri_plugin_opener::init())
         .manage(pty::Terminals::default())
         .setup(|app| {
             tray::install(app.handle())?;

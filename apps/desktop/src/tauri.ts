@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { z } from "zod";
 import type { Method } from "./api/client.ts";
 import { EVENTS } from "./constants.ts";
@@ -66,3 +67,6 @@ export async function listenPty(handlers: PtyHandlers): Promise<UnlistenFn[]> {
 /** The sandbox the tray menu picked. */
 export const listenSelectMachine = (onSelect: (name: string) => void): Promise<UnlistenFn> =>
   listen(EVENTS.tray, (e) => onSelect(SelectMachine.parse(e.payload)));
+
+/** Opens a web link in the person's browser. Only https and http links are sent; the webview cannot open one by itself. */
+export const openExternal = (url: string) => openUrl(z.string().url().regex(/^https?:\/\//).parse(url));

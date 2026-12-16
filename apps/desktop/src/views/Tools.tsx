@@ -10,6 +10,7 @@ import { seg } from "../api/client.ts";
 import { useLoad } from "../hooks.ts";
 import { CatalogToolkits, ToolLink, ToolRows, type CatalogToolkit } from "../schemas.ts";
 import { Button, Notice, Status } from "../components/ui.tsx";
+import { openExternal } from "../tauri.ts";
 
 /** Rows built at once. The search narrows the rest, so a catalog of a thousand toolkits never builds every row. */
 const SHOWN = 200;
@@ -50,7 +51,8 @@ export function ToolsView() {
       await api.call("POST", `/tools/${seg(tool.slug)}/enable`, z.unknown());
       const made = await api.call("POST", `/tools/${seg(tool.slug)}/connect`, ToolLink);
       setLink({ tool: tool.name, url: made.url });
-      window.open(made.url, "_blank", "noopener,noreferrer");
+      // The browser opens on the person's machine; the link in the notice is the fallback if it does not.
+      await openExternal(made.url);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
