@@ -6,7 +6,7 @@ import { seal } from "../credentials/vault.ts";
 import { memoryBuildLock } from "../sandbox/provision.ts";
 import type { SandboxRecord } from "../sandbox/record.ts";
 import { SandboxGoneError, type SandboxAdapter } from "../ports.ts";
-import { addAgentSession, createDeviceMachine, createMachine, getMachine, putConnection, setMachineRunning, ConflictError, listMachines } from "../storage/store.ts";
+import { addAgentSession, createDeviceMachine, createMachine, destroyMachine, getMachine, listSandboxMachines, putConnection, setMachineRunning, ConflictError, listMachines } from "../storage/store.ts";
 import { machineView } from "../storage/entities.ts";
 import { tempDb } from "../test-db.ts";
 import { pauseMachine, resumeMachine, syncMachineStates, type SessionDeps } from "./interactive.ts";
@@ -161,6 +161,33 @@ test("sync marks a paused machine running when the provider runs it again", asyn
   await syncMachineStates(db, deps, user, 1_000_000);
 
   assert.equal(getMachine(db, user, "dev").state, "running");
+});
+
+test("sync revives a destroyed machine whose provider sandbox still runs", async (t) => {
+  const { db, user, deps, fake } = setup(t);
+  runningDev(db, user, fake);
+  destroyMachine(db, user, "dev");
+
+  await syncMachineStates(db, deps, user, 1_000_000);
+
+  assert.equal(listSandboxMachines(db, user)[0]?.state, "running");
+});
+
+test("sync leaves a destroyed machine destroyed when its sandbox is gone or its name is taken", async (t) => {
+  const { db, user, deps, fake } = setup(t);
+  runningDev(db, user, fake);
+  destroyMachine(db, user, "dev");
+  fake.states.delete("sbx-1");
+  await syncMachineStates(db, deps, user, 1_000_000);
+  assert.equal(listSandboxMachines(db, user)[0]?.state, "destroyed", "no sandbox at the provider: stays destroyed");
+
+  fake.states.set("sbx-1", "running");
+  createMachine(db, user, "dev", SANDBOX);
+  await syncMachineStates(db, deps, user, 2_000_000);
+  const live = listMachines(db, user).filter((m) => m.name === "dev");
+  assert.equal(live.length, 1);
+  assert.equal(live[0]?.provider_sandbox_id, null, "the live machine keeps its name and no sandbox is taken over");
+  assert.equal(listSandboxMachines(db, user).find((m) => m.provider_sandbox_id === "sbx-1")?.state, "destroyed", "the destroyed row stays destroyed");
 });
 
 test("sync leaves the recorded state when the provider cannot be reached", async (t) => {

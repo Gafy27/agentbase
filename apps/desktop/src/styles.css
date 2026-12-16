@@ -29,7 +29,7 @@
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "Noto Sans Mono", ui-monospace, monospace;
   font-family: var(--sans);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.5;
 }
 
@@ -48,8 +48,8 @@ body { background: var(--bg); color: var(--text); overflow: hidden; -webkit-font
 .chrome-squares { display: flex; gap: 4px; flex: none; }
 .chrome-squares i { display: block; width: 10px; height: 10px; background: var(--dot); }
 .chrome-squares i:last-child { background: var(--outline); }
-.brand { flex: 1; min-width: 0; font-family: var(--mono); font-size: 11px; letter-spacing: 0.02em; color: var(--muted); }
-.api { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+.brand { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13px; letter-spacing: 0.02em; color: var(--muted); }
+.api { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 13px; color: var(--muted); white-space: nowrap; }
 .api i { display: inline-block; width: 7px; height: 7px; background: var(--dot); }
 .api-connected { color: var(--sub); }
 .api-connected i { background: var(--ok); }
@@ -57,9 +57,9 @@ body { background: var(--bg); color: var(--text); overflow: hidden; -webkit-font
 .api-unreachable i { background: var(--bad); }
 
 .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--border); border-bottom: 1px solid var(--border); flex: none; }
-.tab { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 10px 7px; background: var(--bg); border: 0; border-bottom: 2px solid transparent; color: var(--muted); font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; text-align: left; cursor: pointer; }
+.tab { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 10px 7px; background: var(--bg); border: 0; border-bottom: 2px solid transparent; color: var(--muted); font-family: var(--mono); font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; text-align: left; cursor: pointer; }
 .tab:hover { color: var(--sub); }
-.tab-no { color: var(--p); font-size: 10px; }
+.tab-no { color: var(--p); font-size: 12px; }
 .tab[aria-current="true"] { color: var(--text); }
 
 /* The stage: the content over a dot texture and a grain that sits in one corner per tab. The "+" marks sit on its corners. */
@@ -82,10 +82,10 @@ body { background: var(--bg); color: var(--text); overflow: hidden; -webkit-font
 
 /* List boxes: a title bar in purple caps over rows divided by hairlines. */
 .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-bottom: 0; }
-.toolbar .muted { font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--p); }
+.toolbar .muted { font-family: var(--mono); font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--p); }
 .list { list-style: none; margin: 0 0 14px; padding: 0; background: var(--bg); border: 1px solid var(--border); }
 .list > li + li { border-top: 1px solid var(--line); }
-.item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 8px 12px; background: transparent; border: 0; color: var(--sub); font-family: var(--mono); font-size: 13px; text-align: left; }
+.item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 8px 12px; background: transparent; border: 0; color: var(--sub); font-family: var(--mono); font-size: 15px; text-align: left; }
 button.item { cursor: pointer; }
 button.item:hover { background: var(--surface-2); }
 .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -100,16 +100,16 @@ button.item:hover { background: var(--surface-2); }
 .empty-box::before { top: 10px; left: 10px; border-top-width: 1px; border-left-width: 1px; }
 .empty-box::after { right: 10px; bottom: 10px; border-right-width: 1px; border-bottom-width: 1px; }
 
-.back { margin-bottom: 12px; padding: 0; background: none; border: 0; color: var(--muted); font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer; }
+.back { margin-bottom: 12px; padding: 0; background: none; border: 0; color: var(--muted); font-family: var(--mono); font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer; }
 .back:hover { color: var(--sub); }
 .page-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-.page-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 22px; font-weight: 300; line-height: 1.2; }
-.facts { display: grid; grid-template-columns: auto 1fr; margin: 0 0 14px; background: var(--bg); border: 1px solid var(--border); font-family: var(--mono); font-size: 13px; }
+.page-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 24px; font-weight: 300; line-height: 1.2; }
+.facts { display: grid; grid-template-columns: auto 1fr; margin: 0 0 14px; background: var(--bg); border: 1px solid var(--border); font-family: var(--mono); font-size: 15px; }
 .facts dt, .facts dd { margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .facts dt { color: var(--muted); }
 .facts dd { color: var(--sub); }
 
-.status { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); white-space: nowrap; font-family: var(--mono); font-size: 11px; letter-spacing: 0.02em; }
+.status { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); white-space: nowrap; font-family: var(--mono); font-size: 13px; letter-spacing: 0.02em; }
 .dot { display: inline-block; flex: none; width: 7px; height: 7px; background: var(--dot); }
 .status-ready, .status-ok { color: var(--sub); }
 .status-ready .dot, .status-ok .dot { background: var(--ok); }
@@ -119,7 +119,7 @@ button.item:hover { background: var(--surface-2); }
 .status-bad .dot { background: var(--bad); }
 
 /* Buttons: black, a gray hairline, light mono text. No color; the solid one is only brighter. */
-.btn { padding: 7px 12px; border: 1px solid var(--border); background: var(--bg); color: var(--sub); font-family: var(--mono); font-size: 12px; font-weight: 400; line-height: 1.2; white-space: nowrap; cursor: pointer; }
+.btn { padding: 7px 12px; border: 1px solid var(--border); background: var(--bg); color: var(--sub); font-family: var(--mono); font-size: 14px; font-weight: 400; line-height: 1.2; white-space: nowrap; cursor: pointer; }
 .btn:hover:not(:disabled) { background: var(--surface-2); border-color: #3a3a3a; color: var(--text); }
 .btn-solid { border-color: #5a5a5a; color: var(--text); }
 .btn-solid:hover:not(:disabled) { border-color: var(--text); }
@@ -127,17 +127,17 @@ button.item:hover { background: var(--surface-2); }
 .btn:disabled { opacity: 0.45; cursor: default; }
 
 .form { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; padding: 12px; background: var(--bg); border: 1px solid var(--border); }
-.input { width: 100%; padding: 7px 9px; background: var(--surface); border: 1px solid var(--border); color: var(--text); font-family: var(--mono); font-size: 13px; }
+.input { width: 100%; padding: 7px 9px; background: var(--surface); border: 1px solid var(--border); color: var(--text); font-family: var(--mono); font-size: 15px; }
 .input::placeholder { color: var(--dim); }
 .input:focus { outline: none; border-color: var(--outline); }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin: 8px 0 14px; }
 
-.notice { margin: 0 0 14px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border); color: var(--sub); font-family: var(--mono); font-size: 12px; }
+.notice { margin: 0 0 14px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border); color: var(--sub); font-family: var(--mono); font-size: 14px; }
 .notice-error { background: var(--bad-bg); border-color: var(--bad-bg); color: var(--bad); }
 
 /* A terminal window: a title bar with the command, then the pane. */
 .term-window { margin-bottom: 14px; background: var(--surface); border: 1px solid var(--border); }
-.term-bar { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 10px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.term-bar { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 10px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 13px; color: var(--muted); }
 .term-bar .sigil { color: var(--p); }
 .term-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sub); }
 .terminal { height: 300px; padding: 8px 10px; background: var(--surface); }
@@ -147,16 +147,16 @@ button.item:hover { background: var(--surface-2); }
 .scrim { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, 0.7); }
 .dialog { width: 100%; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--border); }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 8px 8px 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
-.dialog-head h3 { margin: 0; font-family: var(--mono); font-size: 11px; font-weight: 400; letter-spacing: 0.06em; text-transform: uppercase; color: var(--p); }
+.dialog-head h3 { margin: 0; font-family: var(--mono); font-size: 13px; font-weight: 400; letter-spacing: 0.06em; text-transform: uppercase; color: var(--p); }
 .dialog .form { margin: 0; padding: 12px; background: none; border: 0; }
 .dialog > p, .dialog > .notice { margin: 12px 12px 0; }
 .dialog > .actions { margin: 12px; }
-.close { padding: 0 6px; background: none; border: 0; color: var(--muted); font-family: var(--mono); font-size: 16px; line-height: 1; cursor: pointer; }
+.close { padding: 0 6px; background: none; border: 0; color: var(--muted); font-family: var(--mono); font-size: 18px; line-height: 1; cursor: pointer; }
 .close:hover { color: var(--text); }
 .pair { display: flex; gap: 8px; }
 .pair .input { min-width: 0; }
 
-.subhead { margin: 18px 0 6px; font-family: var(--mono); font-size: 11px; font-weight: 400; letter-spacing: 0.06em; text-transform: uppercase; color: var(--p); }
+.subhead { margin: 18px 0 6px; font-family: var(--mono); font-size: 13px; font-weight: 400; letter-spacing: 0.06em; text-transform: uppercase; color: var(--p); }
 
 @keyframes pulse {
   0%, 100% { background: var(--outline); }

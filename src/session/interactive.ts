@@ -15,7 +15,7 @@ import { quote } from "../sandbox/adapter.ts";
 import { DEFAULT_CONNECTION, ProviderName, type KeyedProvider, type Provider } from "../sandbox/record.ts";
 import type { BuildLock } from "../sandbox/provision.ts";
 import type { MachineRow } from "../storage/entities.ts";
-import { addAgentSession, clearMachineSandbox, connectionKey, ConflictError, getAgentSession, getMachine, listAgentSessions, listMachines, runningTurnOf, setMachinePaused, setMachineRunning, type Db } from "../storage/store.ts";
+import { addAgentSession, clearMachineSandbox, connectionKey, ConflictError, getAgentSession, getMachine, listAgentSessions, listMachines, listSandboxMachines, reviveMachine, runningTurnOf, setMachinePaused, setMachineRunning, type Db } from "../storage/store.ts";
 import { SandboxGoneError, type Adapters, type SandboxAdapter } from "../ports.ts";
 import { AttachKind } from "../sandbox/attach.ts";
 import { holdMachine } from "./hold.ts";
@@ -125,8 +125,8 @@ const lastSync = new Map<string, number>();
 export async function syncMachineStates(db: Db, deps: SessionDeps, user: string, now = Date.now()): Promise<void> {
   if ((lastSync.get(user) ?? 0) + syncMs(deps) > now) return;
   lastSync.set(user, now);
-  const tracked = listMachines(db, user).filter((m) => m.provider !== ProviderName.enum.device && m.provider_sandbox_id !== null
-    && (m.state === "running" || m.state === "paused"));
+  // A destroyed machine is checked too: a destroy the provider did not carry out leaves its sandbox running, and it is revived below.
+  const tracked = listSandboxMachines(db, user).filter((m) => m.provider !== ProviderName.enum.device);
   const groups = new Map<string, MachineRow[]>();
   for (const m of tracked) {
     const key = `${m.provider}\u0000${m.connection ?? DEFAULT_CONNECTION}`;
@@ -141,6 +141,10 @@ export async function syncMachineStates(db: Db, deps: SessionDeps, user: string,
     }
     for (const m of machines) {
       const found = listing.find((s) => s.id === m.provider_sandbox_id);
+      if (m.state === "destroyed") {
+        if (found?.state === "running" || found?.state === "paused") reviveMachine(db, user, m.id, found.state);
+        continue;
+      }
       if (found?.state === "paused" && m.state === "running") setMachinePaused(db, user, m.name);
       else if (found?.state === "running" && m.state === "paused") setMachineRunning(db, user, m.name, found.id);
     }

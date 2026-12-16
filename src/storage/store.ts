@@ -130,6 +130,10 @@ const LIVE = "state IS NOT 'destroyed'";
 export const listMachines = (db: Db, user: string) =>
   many(db, MachineRow, `SELECT ${MACHINE_COLUMNS} FROM machines WHERE user_id = ? AND ${LIVE} ORDER BY name`, [user]);
 
+/** Every machine that has a provider sandbox, destroyed ones too: their sandbox may still run at the provider. */
+export const listSandboxMachines = (db: Db, user: string) =>
+  many(db, MachineRow, `SELECT ${MACHINE_COLUMNS} FROM machines WHERE user_id = ? AND provider_sandbox_id IS NOT NULL ORDER BY name`, [user]);
+
 /** Records that the machine's sandbox was paired with a service ADE (src/ades/core.ts). A delete says where the ADE still lists it. */
 export function markPaired(db: Db, user: string, name: string, ade: string): void {
   const row = getMachine(db, user, name);
@@ -178,6 +182,18 @@ export function deviceByToken(db: Db, tokenHash: string): { id: string; user_id:
   const [row] = many(db, z.object({ id: z.uuid(), user_id: z.uuid() }),
     `SELECT id, user_id FROM machines WHERE device_token_hash = ? AND provider = 'device' AND ${LIVE}`, [tokenHash]);
   return row ?? null;
+}
+
+/**
+ * Brings a destroyed machine back when its provider sandbox is still running or paused (a destroy that the provider did not carry out).
+ * Only when no live machine holds its name now. Returns false otherwise.
+ */
+export function reviveMachine(db: Db, user: string, id: string, state: "running" | "paused"): boolean {
+  const revived = many(db, z.object({ id: z.uuid() }),
+    `UPDATE machines SET state = ? WHERE user_id = ? AND id = ? AND state = 'destroyed'
+     AND NOT EXISTS (SELECT 1 FROM machines other WHERE other.user_id = machines.user_id AND other.name = machines.name AND ${LIVE})
+     RETURNING id`, [state, user, id]);
+  return revived.length > 0;
 }
 
 /** Marks the machine destroyed. Its Composio session is left to expire: nothing of the box is kept after it. */
@@ -389,9 +405,9 @@ export function subscriptionSealed(db: Db, user: string, provider: string, now: 
   return row ? Buffer.from(row.sealed) : null;
 }
 
-/** The logins still in date, without their values, for the agents screen. */
-export const listSubscriptions = (db: Db, user: string, now: Date = new Date()) =>
-  many(db, SubscriptionView, "SELECT provider, expires_at FROM subscriptions WHERE user_id = ? AND expires_at > ? ORDER BY provider", [user, now.toISOString()]);
+/** The logins, without their values, for the agents screen. An expired one is listed so the screen can say so. */
+export const listSubscriptions = (db: Db, user: string) =>
+  many(db, SubscriptionView, "SELECT provider, expires_at FROM subscriptions WHERE user_id = ? ORDER BY provider", [user]);
 
 /**
  * Writes back a login the sandbox refreshed, only while the stored value is still `expected` (the sealed login the refresh started from).

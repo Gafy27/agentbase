@@ -32,7 +32,7 @@ export function Terminal({ program, args, cwd, title = program, onExit }: Props)
       convertEol: true,
       cursorBlink: true,
       fontFamily: '"Noto Sans Mono", ui-monospace, monospace',
-      fontSize: 12,
+      fontSize: 14,
       lineHeight: 1.55,
       scrollback: 5000,
       theme: { background: "#0a0a0a", foreground: "#d4d4d4", cursor: "#8c8ef6", selectionBackground: "#4b4ee9" },
