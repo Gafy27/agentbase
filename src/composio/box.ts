@@ -6,6 +6,7 @@ import type { Config } from "../config.ts";
 import type { MachineRow } from "../storage/entities.ts";
 import { ConflictError, enabledToolIds, ensureToolIdentity, machineToolSession, setMachineToolSession, type Db } from "../storage/store.ts";
 import type { McpEndpoint, ToolRouter, ToolSession } from "./port.ts";
+import { ToolSlug } from "./slug.ts";
 
 export type ComposioSettings = Config["composio"];
 
@@ -27,13 +28,9 @@ export class ConnectRequired extends ConflictError {
 /** Composio issued no usable MCP credential. The message names both origins, never a key. */
 export class ComposioHeadersError extends Error {}
 
-/** The enabled tools' toolkit slugs, sorted and without repeats. A tool the config no longer names is refused, not dropped. */
-export function toolkitsOf(settings: ComposioSettings, tools: readonly string[]): string[] {
-  const unknown = tools.filter((tool) => !(tool in settings.tools));
-  if (unknown.length > 0) {
-    throw new ConflictError(`${unknown.join(", ")} ${unknown.length === 1 ? "is" : "are"} no longer configured: disable ${unknown.length === 1 ? "it" : "them"}`);
-  }
-  return [...new Set(tools.map((tool) => settings.tools[tool]!))].sort();
+/** The enabled tools' toolkit slugs, sorted and without repeats. A slug that is not well formed is refused, not sent. */
+export function toolkitsOf(tools: readonly string[]): string[] {
+  return [...new Set(tools.map((tool) => ToolSlug.parse(tool)))].sort();
 }
 
 const origin = (url: string) => new URL(url).origin;
@@ -74,8 +71,8 @@ export interface BoxToolsInput {
  */
 export async function boxTools(i: BoxToolsInput): Promise<McpServerEntry | null> {
   const { db, settings, user, machine } = i;
-  const composioUser = ensureToolIdentity(db, user, settings.defaultTools);
-  const toolkits = toolkitsOf(settings, enabledToolIds(db, user));
+  const composioUser = ensureToolIdentity(db, user);
+  const toolkits = toolkitsOf(enabledToolIds(db, user));
   if (toolkits.length === 0) return null;
   if (!i.agentTakesTools) {
     throw new ConflictError(`${i.agentLabel} takes no tools from agentbase yet: disable the tools or choose another agent`);
@@ -110,7 +107,7 @@ export async function boxTools(i: BoxToolsInput): Promise<McpServerEntry | null>
   const missing = toolkits.filter((toolkit) => connected[toolkit] !== true);
   if (missing.length > 0) {
     const links = await Promise.all(missing.map(async (toolkit): Promise<ConnectLink> => ({
-      tool: enabledToolIds(db, user).find((tool) => settings.tools[tool] === toolkit) ?? toolkit,
+      tool: toolkit,
       toolkit,
       url: await session!.connectLink(toolkit),
     })));

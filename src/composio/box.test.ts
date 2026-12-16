@@ -9,10 +9,8 @@ import type { McpEndpoint, ToolRouter, ToolSession } from "./port.ts";
 const SANDBOX = { provider: "e2b", cpu: 2, memory_gib: 4, timeout_minutes: 10, image: null, connection: null } as const;
 const API = "https://backend.composio.dev";
 
-/** The settings a test names: two tools, one enabled by default, and a one-hour estimate with a five-minute margin. */
-const settings = (): ComposioSettings => Config.parse({
-  composio: { tools: { gmail: "gmail", slack: "slack" }, defaultTools: ["gmail"], sessionLifetimeSeconds: 3600, renewMarginSeconds: 300 },
-}).composio;
+/** The settings a test names: a one-hour estimate with a five-minute margin. Tools are enabled per person, not here. */
+const settings = (): ComposioSettings => Config.parse({ composio: { sessionLifetimeSeconds: 3600, renewMarginSeconds: 300 } }).composio;
 
 interface FakeRouter extends ToolRouter {
   readonly creates: { userId: string; toolkits: readonly string[]; mcp: boolean; directTools: boolean }[];
@@ -29,6 +27,7 @@ interface FakeRouter extends ToolRouter {
 /** An in-memory tool router: sessions are numbered, and their headers carry the session's own credential. */
 function fakeRouter(): FakeRouter {
   const router: FakeRouter = {
+    async toolkitExists(slug) { return slug !== "unknown-toolkit"; },
     creates: [], resumes: [], connected: new Set(["gmail"]), gone: new Set(), headersless: false, mcpBase: API,
     async create(userId, options) {
       router.creates.push({ userId, toolkits: options.toolkits, mcp: options.mcp, directTools: options.directTools });
@@ -64,7 +63,8 @@ function setup(t: { after: (fn: () => void) => void }) {
   const db = tempDb();
   t.after(db.close);
   const { user } = db;
-  ensureToolIdentity(db, user, settings().defaultTools);
+  ensureToolIdentity(db, user);
+  setToolEnabled(db, user, "gmail", true);
   const machine = createMachine(db, user, "dev", SANDBOX).machine;
   return { db, user, machine };
 }
@@ -186,8 +186,7 @@ test("tools enabled without a Composio key say so, and an agent with no MCP supp
   assert.equal(router.creates.length, 0);
 });
 
-test("a tool the config no longer names is refused, not dropped; a config's tools map to their slugs, sorted and unique", () => {
-  const s = settings();
-  assert.deepEqual(toolkitsOf(s, ["slack", "gmail"]), ["gmail", "slack"]);
-  assert.throws(() => toolkitsOf(s, ["gmail", "notion"]), /notion is no longer configured/);
+test("a tool is a Composio slug: enabled slugs are sorted and unique, and a slug that is not well formed is refused, not sent", () => {
+  assert.deepEqual(toolkitsOf(["slack", "gmail", "slack"]), ["gmail", "slack"]);
+  assert.throws(() => toolkitsOf(["Not A Slug"]), /toolkit slug/);
 });

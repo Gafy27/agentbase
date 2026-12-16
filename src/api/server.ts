@@ -20,6 +20,7 @@ import { ConnectionName, DEFAULT_CONNECTION, KeyedProvider, ProviderName, Sandbo
 import { envOf, type Definition, type Env } from "../connectors/definition.ts";
 import { registry } from "../connectors/registry.ts";
 import type { ToolRouter } from "../composio/port.ts";
+import { ToolSlug } from "../composio/slug.ts";
 import { ConnectorName } from "../storage/entities.ts";
 import {
   ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, enabledToolIds, ensureToolIdentity, getMachine, init,
@@ -272,20 +273,18 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     if (!def) throw new NotFoundError(`no connector named ${connector} takes a key`);
     return addSecret(c, def, fields);
   },
-  // Tools (Composio, src/composio/). A tool is enabled by its id from the config's composio.tools; connecting it opens Composio's link.
-  "GET /tools": async (c) => {
-    ensureToolIdentity(c.db, c.user, c.session.tools.composio.defaultTools);
-    const enabled = new Set(enabledToolIds(c.db, c.user));
-    return [200, Object.entries(c.session.tools.composio.tools).map(([id, toolkit]) => ({ id, toolkit, enabled: enabled.has(id) }))];
+  // Tools (Composio, src/composio/): a tool is a Composio toolkit slug. The CLI and the desktop app use these routes too. Enabling checks the slug with Composio.
+  "GET /tools": async (c) => [200, enabledToolIds(c.db, c.user).map((tool) => ({ tool }))],
+  "POST /tools/:id/enable": async (c) => [200, await enableTool(c, toolSlug(c.id))],
+  "DELETE /tools/:id": async (c) => {
+    const tool = toolSlug(c.id);
+    setToolEnabled(c.db, c.user, tool, false);
+    return [200, { tool, enabled: false }];
   },
-  "PUT /tools/:id": async (c) => setTool(c, true),
-  "DELETE /tools/:id": async (c) => setTool(c, false),
   "POST /tools/:id/connect": async (c) => {
-    const toolkit = toolOf(c, c.id);
-    const router = c.session.tools.router;
-    if (!router) throw new ConflictError("the tools run on Composio, which this control plane has no key for: set COMPOSIO_API_KEY");
-    const session = await router.create(ensureToolIdentity(c.db, c.user, c.session.tools.composio.defaultTools), { toolkits: [toolkit], mcp: false, directTools: false });
-    return [200, { url: await session.connectLink(toolkit) }];
+    const tool = toolSlug(c.id);
+    const session = await requireRouter(c).create(ensureToolIdentity(c.db, c.user), { toolkits: [tool], mcp: false, directTools: false });
+    return [200, { url: await session.connectLink(tool) }];
   },
   "DELETE /connections/:id": async (c) => {
     removeToolConnection(c.db, c.user, c.id);
@@ -346,19 +345,26 @@ function deviceMachine(c: Ctx, name: string): Reply {
   return [201, { ...machineView(machine), token }];
 }
 
-/** Enables or disables a configured tool for the person. The tool must be one the config names. */
-function setTool(c: Ctx, enabled: boolean): Reply {
-  const toolkit = toolOf(c, c.id);
-  ensureToolIdentity(c.db, c.user, c.session.tools.composio.defaultTools);
-  setToolEnabled(c.db, c.user, c.id, enabled);
-  return [200, { id: c.id, toolkit, enabled }];
+/** A tool's slug from the path: well formed, and not a git forge (those connect in the repositories view). */
+function toolSlug(id: string): string {
+  const slug = ToolSlug.parse(id);
+  if (isGitProvider(slug)) throw new ConflictError(`${slug} is a git forge: connect it in the repositories, not as a tool`);
+  return slug;
 }
 
-/** The Composio toolkit a configured tool id names. A tool the config does not name is not found. */
-function toolOf(c: Ctx, id: string): string {
-  const toolkit = c.session.tools.composio.tools[id];
-  if (toolkit === undefined) throw new NotFoundError(`no tool named ${id} is configured`);
-  return toolkit;
+/** The Composio router, or a conflict that says the control plane has no key. */
+function requireRouter(c: Ctx): ToolRouter {
+  const router = c.session.tools.router;
+  if (!router) throw new ConflictError("the tools run on Composio, which this control plane has no key for: set COMPOSIO_API_KEY");
+  return router;
+}
+
+/** Enables a tool once Composio has a toolkit by its slug, so a typo is refused here and not at the next launch. */
+async function enableTool(c: Ctx, tool: string): Promise<{ tool: string; enabled: true }> {
+  if (!(await requireRouter(c).toolkitExists(tool))) throw new NotFoundError(`Composio has no toolkit named ${tool}`);
+  ensureToolIdentity(c.db, c.user);
+  setToolEnabled(c.db, c.user, tool, true);
+  return { tool, enabled: true };
 }
 
 /** A secret connection: seal the key (or a connector-specific plaintext from directStore), never return it. */
@@ -423,13 +429,6 @@ function checkNames(config: Config): void {
   unknown.push(...agents.filter((name) => !AgentChoice.safeParse(name).success).map((name) => `agent ${name}`));
   if (unknown.length > 0) throw new Error(`config.json names no such ${unknown.join(", ")}`);
   dockerfileText(config.image.args); // throws on an ARG image/Dockerfile does not declare
-  // Git forges stay on this side (src/connectors/git): neither a tool id nor a Composio toolkit may be one.
-  for (const [id, toolkit] of Object.entries(config.composio.tools)) {
-    if (isGitProvider(id) || isGitProvider(toolkit)) throw new Error(`composio.tools names ${id} as ${toolkit}: git forges are not Composio tools`);
-  }
-  for (const id of config.composio.defaultTools) {
-    if (!(id in config.composio.tools)) throw new Error(`composio.defaultTools names ${id}, which composio.tools does not configure`);
-  }
 }
 
 /** The config's token must be presented as the bearer. Without one in the config (before `init`), nothing is let in. */

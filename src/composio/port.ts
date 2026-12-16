@@ -18,6 +18,8 @@ export interface ToolSession {
 }
 
 export interface ToolRouter {
+  /** Whether Composio has a toolkit by this slug. An unknown slug is false; any other failure throws. */
+  toolkitExists(slug: string): Promise<boolean>;
   /** A new session for a Composio user with these toolkits. `mcp` asks for the MCP endpoint; `directTools` exposes each tool itself. */
   create(userId: string, options: { toolkits: readonly string[]; mcp: boolean; directTools: boolean }): Promise<ToolSession>;
   /** An existing session by id. Its MCP endpoint comes back with its current headers. */

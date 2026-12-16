@@ -68,8 +68,8 @@ input the server cannot run (a refused provider key, a model the agent does not 
 | `GET /connections` | | Connector connections, with account, access and whether broken. |
 | `POST /connections` | `{ connector, key, ...fields }` or `{ connector, ...fields }` | Adds a connection. |
 | `DELETE /connections/:id` | | Removes it. |
-| `GET /tools` | | The configured tools (`composio.tools`), each with its toolkit and whether this person has it enabled. |
-| `PUT /tools/:id` | | Enables a configured tool. An id the config does not name is a 404. |
+| `GET /tools` | | The tools this person has enabled, as `{ tool }` (a Composio toolkit slug). |
+| `POST /tools/:id/enable` | | Enables a tool. The slug is checked with Composio: one it does not have is a 404. |
 | `DELETE /tools/:id` | | Disables it. |
 | `POST /tools/:id/connect` | | Returns `{ url }`, the Composio link that connects the tool. Needs `COMPOSIO_API_KEY` on the control plane. |
 

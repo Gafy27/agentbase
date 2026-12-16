@@ -10,6 +10,7 @@ import { tempDb } from "../test-db.ts";
 import { startAgentSession, type SessionDeps } from "./interactive.ts";
 import { fakeSandbox } from "./fake-sandbox.ts";
 import { ConnectRequired } from "../composio/box.ts";
+import { setToolEnabled } from "../storage/store.ts";
 import type { ToolRouter, ToolSession } from "../composio/port.ts";
 
 const KEY = randomBytes(32);
@@ -155,13 +156,14 @@ function toolRouter(connected: string[]): ToolRouter {
     async connections(toolkits) { return Object.fromEntries(toolkits.map((t) => [t, connected.includes(t)])); },
     async connectLink(toolkit) { return `https://connect.example/${toolkit}`; },
   });
-  return { async create() { return session("s-1"); }, async resume(id) { return session(id); } };
+  return { async toolkitExists() { return true; }, async create() { return session("s-1"); }, async resume(id) { return session(id); } };
 }
 
 test("a tool the person has not connected returns its link, and no box is created or started", async (t) => {
   const { db, user, deps, fake } = setup(t);
-  const composio = Config.parse({ composio: { tools: { gmail: "gmail" }, defaultTools: ["gmail"] } }).composio;
+  const composio = Config.parse({}).composio;
   deps.tools = { ...deps.tools, router: toolRouter([]), composio };
+  setToolEnabled(db, user, "gmail", true);
   await assert.rejects(startAgentSession(db, deps, user, "dev"), (err: unknown) => err instanceof ConnectRequired && err.links[0]!.url === "https://connect.example/gmail");
   assert.deepEqual(fake.calls, [], "the sandbox was never touched: nothing is created, built or placed");
   assert.equal(getMachine(db, user, "dev").state, null);
@@ -169,8 +171,9 @@ test("a tool the person has not connected returns its link, and no box is create
 
 test("with the tool connected, Claude Code's MCP file is placed in its config dir before the agent starts, and the command names it", async (t) => {
   const { db, user, deps, fake } = setup(t);
-  const composio = Config.parse({ composio: { tools: { gmail: "gmail" }, defaultTools: ["gmail"] } }).composio;
+  const composio = Config.parse({}).composio;
   deps.tools = { ...deps.tools, router: toolRouter(["gmail"]), composio };
+  setToolEnabled(db, user, "gmail", true);
   const started = await startAgentSession(db, deps, user, "dev");
   const placed = fake.commands.find((c) => c.includes("/mcp.json"));
   assert.ok(placed, "the MCP file is written with the session's files");

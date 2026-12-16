@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS composio_identities (
   created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
--- The tools a person has enabled, by tool id (the config's composio.tools names them). Seeded with composio.defaultTools when the identity is made.
+-- The tools a person has enabled, by Composio toolkit slug (for example gmail). Chosen in the CLI or the desktop app.
 CREATE TABLE IF NOT EXISTS enabled_tools (
   user_id    TEXT NOT NULL REFERENCES users,
   tool       TEXT NOT NULL,

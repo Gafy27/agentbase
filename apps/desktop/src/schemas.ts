@@ -95,3 +95,8 @@ export const SelectMachine = z.string().min(1);
 
 /** The desktop.json file: where the agentbase source tree is, for the ADE terminals. */
 export const DesktopSettings = z.object({ agentbaseRepo: z.string().min(1) });
+
+/** A tool the person has enabled: its Composio toolkit slug. */
+export const ToolRows = z.array(z.object({ tool: z.string().min(1) }));
+/** The link that connects a tool, from Composio. */
+export const ToolLink = z.object({ url: z.string().min(1) });

@@ -33,6 +33,15 @@ const wrap = (session: SdkSession): ToolSession => ({
 export function sdkRouter({ apiKey, baseUrl }: { apiKey: string; baseUrl: string }): ToolRouter {
   const client = new Composio({ apiKey, baseURL: baseUrl });
   return {
+    async toolkitExists(slug) {
+      try {
+        await client.toolkits.get(slug);
+        return true;
+      } catch (err) {
+        if (err instanceof Error && "statusCode" in err && err.statusCode === 404) return false;
+        throw err;
+      }
+    },
     async create(userId, { toolkits, mcp, directTools }) {
       // sandbox.enable is off: a box runs its own commands, so Composio's code sandbox would only be a second place for them to run.
       const config = {

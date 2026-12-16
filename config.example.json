@@ -9,9 +9,7 @@
     "sessionLifetimeSeconds": 3600,
     "renewMarginSeconds": 300,
     "serverName": "composio",
-    "sessionPreset": "meta",
-    "tools": {},
-    "defaultTools": []
+    "sessionPreset": "meta"
   },
   "sandbox": {
     "pollChunkBytes": 262144,

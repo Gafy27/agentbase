@@ -111,21 +111,36 @@ test("GitHub is a token connection like Bitbucket; the connector list names the 
   assert.deepEqual(kinds, [["github", "secret"], ["gitlab", "secret"], ["bitbucket", "secret"]]);
 });
 
-test("tools: a configured tool is enabled and disabled by its id; an id the config does not name is not found; connecting needs Composio's key", async (t) => {
-  const { call } = await setupWith(t, {}, { tools: { gmail: "gmail" }, defaultTools: ["gmail"] });
-  assert.deepEqual((await call("GET", "/tools")).body, [{ id: "gmail", toolkit: "gmail", enabled: true }]);
+test("tools: a tool is its Composio slug; with no Composio key, enabling and connecting say so, and disabling still works", async (t) => {
+  const { call } = await setupWith(t);
+  assert.deepEqual((await call("GET", "/tools")).body, []);
+  assert.equal((await call("POST", "/tools/gmail/enable")).status, 409, "enabling checks the slug with Composio, which this server has no key for");
+  assert.equal((await call("POST", "/tools/gmail/connect")).status, 409);
+  assert.equal((await call("POST", "/tools/Not_A_Slug/enable")).status, 400, "a slug that is not well formed is refused");
+  assert.equal((await call("POST", "/tools/github/enable")).status, 409, "a git forge is not a tool");
   assert.equal((await call("DELETE", "/tools/gmail")).body.enabled, false);
-  assert.deepEqual((await call("GET", "/tools")).body, [{ id: "gmail", toolkit: "gmail", enabled: false }]);
-  assert.equal((await call("PUT", "/tools/gmail")).body.enabled, true);
-  assert.equal((await call("PUT", "/tools/notion")).status, 404);
-  assert.equal((await call("POST", "/tools/gmail/connect")).status, 409, "no Composio key here, so no connect link");
 });
 
-test("git forges are never Composio tools: a config that names one stops the server", (t) => {
+test("a server with a Composio router enables a slug that Composio has, and refuses one it does not", async (t) => {
   const db = tempDb();
   t.after(db.close);
-  const config = Config.parse({ dataDir: db.dir, composio: { tools: { github: "github" } } });
-  assert.throws(() => createServer(db, { config, secret: Buffer.alloc(32, 1) }), /git forges are not Composio tools/);
+  const router = {
+    async toolkitExists(slug: string) { return slug === "gmail"; },
+    async create() { return { id: "s", mcp: null, connections: async () => ({}), connectLink: async (tool: string) => `https://connect.example/${tool}` }; },
+    async resume() { throw new Error("unused"); },
+  } as never;
+  const config = Config.parse({ dataDir: db.dir, token: TOKEN, sealKey: randomBytes(32).toString("base64") });
+  const server = createServer(db, { config, secret: Buffer.alloc(32, 1), probe, router: router as never }).listen(0);
+  t.after(() => server.close());
+  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  const call = async (method: string, path: string) => {
+    const res = await fetch(base + path, { method, headers: { authorization: `Bearer ${TOKEN}` } });
+    return { status: res.status, body: (await res.json().catch(() => null)) as any };
+  };
+  assert.equal((await call("POST", "/tools/gmail/enable")).body.enabled, true);
+  assert.equal((await call("POST", "/tools/notion/enable")).status, 404, "Composio has no toolkit named notion");
+  assert.deepEqual((await call("GET", "/tools")).body, [{ tool: "gmail" }]);
+  assert.deepEqual((await call("POST", "/tools/gmail/connect")).body, { url: "https://connect.example/gmail" });
 });
 
 test("a session needs an InstaBox machine that is running; ending a session with no login changes nothing", async (t) => {

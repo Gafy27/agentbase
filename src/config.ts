@@ -37,9 +37,6 @@ const Connectors = z.object({
   AGENTBASE_BITBUCKET_API: z.url().default("https://api.bitbucket.org/2.0"),
 });
 
-/** A tool id a config names: lowercase, as the enabled tools in the database name it. */
-const ToolId = z.string().regex(/^[a-z][a-z0-9-]{0,30}$/);
-
 /**
  * Composio (src/composio/): the tools a box gets through one MCP entry. The control plane's key is COMPOSIO_API_KEY, in its env only,
  * never in this file.
@@ -58,10 +55,6 @@ const ComposioSettings = z.object({
   serverName: z.string().regex(/^[a-z][a-z0-9-]{0,30}$/).default("composio"),
   /** `meta`: Composio's search and execute tools, a fixed small schema. `direct_tools`: each tool of the enabled toolkits, with its own schema. */
   sessionPreset: z.enum(["meta", "direct_tools"]).default("meta"),
-  /** Tool ids to Composio toolkit slugs. Git forges are not here: they stay on this side (src/connectors/git/). */
-  tools: z.record(ToolId, z.string().regex(/^[a-z0-9_-]+$/)).default({}),
-  /** The tools a person has enabled until they change them. Each must be in `tools`. */
-  defaultTools: z.array(ToolId).default([]),
 }).prefault({});
 
 /** One service ADE's settings: where it lives on the sandbox, its unit and port, the releases it is downloaded from, and its pairing label. */

@@ -66,7 +66,11 @@ worktree. `--resume` takes a session id from `sessions`.
 
 | Command | What it does |
 |---|---|
-| `agentbase connect <connector>` | Connects `github`, `gitlab` or `bitbucket`, asking for the fields the server lists. Tools are enabled through the API ([composio.md](composio.md)). |
+| `agentbase connect <connector>` | Connects `github`, `gitlab` or `bitbucket`, asking for the fields the server lists. Any other name is a Composio tool: `agentbase connect gmail` enables it and prints the link that connects it ([composio.md](composio.md)). |
+| `agentbase tools` | Lists the tools you have enabled. |
+| `agentbase tools enable <tool>` | Enables a Composio toolkit, checked with Composio. |
+| `agentbase tools disable <tool>` | Disables it. |
+| `agentbase tools connect <tool>` | Prints the link that connects a tool. |
 | `agentbase connect list` | Lists connections. |
 | `agentbase disconnect <connector> [--account A]` | Removes a connection; `--account` picks one when there are several. |
 

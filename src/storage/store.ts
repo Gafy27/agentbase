@@ -451,22 +451,19 @@ export const usableToolConnections = (db: Db, user: string, connector: string) =
   many(db, ToolConnection, "SELECT id, account, sealed, details, access FROM connections WHERE user_id = ? AND connector = ? AND broken IS NULL ORDER BY account",
     [user, connector]);
 
-// --- Tools (Composio). A person's Composio identity is one opaque id, made once. Enabled tools are ids from the config's composio.tools. ---
+// --- Tools (Composio). A person's Composio identity is one opaque id, made once. An enabled tool is a Composio toolkit slug. ---
 
-/** The person's Composio user id, made on first use. A new identity starts with the config's default tools enabled. */
-export function ensureToolIdentity(db: Db, user: string, defaults: readonly string[]): string {
+/** The person's Composio user id, made on first use. */
+export function ensureToolIdentity(db: Db, user: string): string {
   const Id = z.object({ composio_user_id: z.string().min(1) });
   const read = () => many(db, Id, "SELECT composio_user_id FROM composio_identities WHERE user_id = ?", [user])[0];
   const found = read();
   if (found) return found.composio_user_id;
-  db.transaction(() => {
-    db.query("INSERT OR IGNORE INTO composio_identities (user_id, composio_user_id) VALUES (?, ?)", [user, randomUUID()]);
-    for (const tool of defaults) db.query("INSERT OR IGNORE INTO enabled_tools (user_id, tool) VALUES (?, ?)", [user, ConnectorName.parse(tool)]);
-  });
+  db.query("INSERT OR IGNORE INTO composio_identities (user_id, composio_user_id) VALUES (?, ?)", [user, randomUUID()]);
   return one(db, Id, "SELECT composio_user_id FROM composio_identities WHERE user_id = ?", [user]).composio_user_id;
 }
 
-/** The tool ids a person has enabled, in order. Call ensureToolIdentity first so the defaults are there. */
+/** The tools a person has enabled: Composio toolkit slugs, in order. */
 export const enabledToolIds = (db: Db, user: string): string[] =>
   many(db, z.object({ tool: z.string() }), "SELECT tool FROM enabled_tools WHERE user_id = ? ORDER BY tool", [user]).map((row) => row.tool);
 

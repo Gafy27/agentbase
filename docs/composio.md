@@ -26,12 +26,14 @@ compiler, its streaming relay and its SSRF guard. Tools now come from [Composio]
   path.
 - **Identity.** A person's Composio user id is an opaque id in `composio_identities`. No other table references it; every other table
   keys on the agentbase user id.
-- **Tools** are the ids in `composio.tools` (config), each mapped to a Composio toolkit slug. A person enables them through the API
-  (`GET /tools`, `PUT /tools/:id`, `DELETE /tools/:id`, `POST /tools/:id/connect`).
+- **Tools** are Composio toolkit slugs such as `gmail`. A person picks them, and nothing in `config.json` lists them. The CLI
+  (`agentbase connect gmail`, `agentbase tools enable|disable|connect`) and the desktop app's Repositories view both call the API:
+  `GET /tools`, `POST /tools/:id/enable`, `DELETE /tools/:id`, `POST /tools/:id/connect`. Enabling asks Composio whether it has
+  the slug, so a typo is refused at once.
 
 ## What stayed on this side
 
-Git forges are not Composio tools, and a config that names one stops the server. GitHub, GitLab and Bitbucket keep their sealed
+Git forges are not Composio tools: enabling one is refused. GitHub, GitLab and Bitbucket keep their sealed
 tokens, which git and `gh` use in the sandbox. GitHub is on a personal token for now; a GitHub App path exists in
 `src/connectors/github/app.ts` (installation tokens scoped to the selected repositories) but no launch uses it yet.
 
@@ -44,8 +46,6 @@ tokens, which git and `gh` use in the sandbox. GitHub is on a personal token for
 | `composio.renewMarginSeconds` | `300` | A session this close to its estimated end is replaced before a launch uses it. |
 | `composio.serverName` | `composio` | The name of the box's one MCP server entry. |
 | `composio.sessionPreset` | `meta` | `meta` or `direct_tools`; see below. |
-| `composio.tools` | `{}` | Tool id to Composio toolkit slug. Set the small set you want here. |
-| `composio.defaultTools` | `[]` | The tool ids a person has enabled until they change them. |
 
 The control plane reads `COMPOSIO_API_KEY` from its environment. It is never in `config.json`, never on a command line, and never in a
 sandbox. Without it, a person with enabled tools gets an error that says so; everything else still works.
@@ -57,8 +57,7 @@ toolkits grow. `direct_tools` exposes every tool of every enabled toolkit with i
 use `meta` by default and leave `direct_tools` as a config choice for a small set where a direct call is worth the context. I did not
 measure the token cost of either against a live session.
 
-**Tools off by default.** `composio.tools` is empty in the example config. An operator names the small set they want, so a fresh install
-does not expose the whole catalog.
+**Tools are chosen per person.** Nothing is enabled on a fresh install, and the catalog is Composio's, not a list kept in config.
 
 ## Open questions
 

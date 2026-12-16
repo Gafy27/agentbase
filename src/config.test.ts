@@ -24,7 +24,7 @@ test("an empty object parses to the defaults", () => {
   assert.equal(cfg.dbFile, join(cfg.dataDir, "agentbase.db"));
   assert.equal(cfg.token, undefined);
   assert.equal(cfg.composio.baseUrl, "https://backend.composio.dev", "the Composio API is the SDK's own by default");
-  assert.deepEqual(cfg.composio.defaultTools, [], "no tool is enabled by default unless the config says so");
+  assert.equal(cfg.composio.serverName, "composio");
   assert.equal(cfg.defaultAgent, undefined, "unset: the server uses the agents registry's default");
 });
 

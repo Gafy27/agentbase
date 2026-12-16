@@ -63,8 +63,6 @@ git credential helper.
 | `composio.renewMarginSeconds` | `300` | A session this close to its estimated end is replaced before a launch. |
 | `composio.serverName` | `"composio"` | The name of the box's one MCP server entry. |
 | `composio.sessionPreset` | `"meta"` | `meta`, or `direct_tools` to expose each tool with its own schema. |
-| `composio.tools` | `{}` | Tool ids to Composio toolkit slugs, for example `{"gmail": "gmail"}`. Git forges are not allowed here. |
-| `composio.defaultTools` | `[]` | The tool ids a person has enabled until they change them. |
 
 ## Sandbox providers
 
@@ -140,7 +138,7 @@ Settings for the T3 Code server that the desktop app can install on a machine (s
 
 ## Example
 
-A server reachable on a private network, with a small set of Composio tools enabled by default:
+A server reachable on a private network:
 
 ```json
 {
@@ -148,8 +146,6 @@ A server reachable on a private network, with a small set of Composio tools enab
   "token": "…written by init…",
   "sealKey": "…written by init…",
   "composio": {
-    "tools": { "gmail": "gmail", "firecrawl": "firecrawl" },
-    "defaultTools": ["gmail"]
   },
   "defaultAgent": "codex"
 }

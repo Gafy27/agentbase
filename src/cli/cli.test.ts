@@ -45,7 +45,7 @@ test("the command table is init, one command per agent, acp, sessions, machines,
   const names = usage.split("\n").filter((l) => l.startsWith("  agentbase ")).map((l) => l.trim().replace(/^agentbase /, "").split(/ [<\[-]/)[0]);
   assert.deepEqual(names, [
     "init", "serve", "provider add", "provider list", "provider remove", "machines create", "machines list", "machines delete",
-    "login claude", "login codex", "login grok", "claude", "codex", "grok", "sessions", "connect", "connect list", "disconnect", "acp", "daemon",
+    "login claude", "login codex", "login grok", "claude", "codex", "grok", "sessions", "connect", "tools", "tools enable", "tools disable", "tools connect", "connect list", "disconnect", "acp", "daemon",
   ]);
   assert.match(usage, /^providers: .*\bdevice\b/m, "the provider list comes from the registry, plus device");
 });

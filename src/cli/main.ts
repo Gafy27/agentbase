@@ -195,7 +195,8 @@ async function connect([name]: string[]): Promise<void> {
   const connector = need(name, "connector");
   const offered = await api("GET", "/connectors", ConnectorList);
   const found = offered.find((c) => c.name === connector);
-  if (!found) throw new CliError(`no connector named ${connector}; this server has ${offered.map((c) => c.name).join(", ")}`);
+  // A name that is not a git connector is a tool: a Composio toolkit slug, enabled and connected here.
+  if (!found) return connectTool(connector);
   if (found.connect === "secret") {
     const extras: Record<string, string> = {};
     const optional = (found.fields ?? []).filter((f) => !f.secret);
@@ -228,6 +229,41 @@ async function connectUpstream(name: string, fields: readonly KeyField[]): Promi
   const values = await askFields(fields);
   const saved = await api("POST", "/connections", ToolSaved, { body: { connector: name, ...values } });
   console.log(`${name} connection ${saved.account ?? ""} saved${saved.host ? ` (${saved.host})` : ""}`);
+}
+
+// --- Tools. A tool is a Composio toolkit slug (gmail, slack, ...). Enabling checks it with Composio; connecting prints the link to approve. ---
+
+const ToolRow = z.object({ tool: z.string() });
+const ToolLink = z.object({ url: z.string() });
+
+/** Enables a tool on the server, which checks the slug with Composio. */
+async function enableTool(tool: string): Promise<void> {
+  await api("POST", `/tools/${encodeURIComponent(tool)}/enable`, z.unknown());
+}
+
+/** Enables a tool and prints the link that connects it. The next launch that uses the tool starts once it is connected. */
+async function connectTool(tool: string): Promise<void> {
+  await enableTool(tool);
+  const link = await api("POST", `/tools/${encodeURIComponent(tool)}/connect`, ToolLink);
+  console.log(`open this link to connect ${tool}; the next launch that uses it starts once it is connected:\n${link.url}`);
+}
+
+async function toolsList(): Promise<void> {
+  const rows = await api("GET", "/tools", z.array(ToolRow));
+  if (rows.length === 0) console.log("no tools enabled yet: tools enable <tool>, for example tools enable gmail");
+  for (const r of rows) console.log(r.tool);
+}
+
+async function toolsEnable(args: string[]): Promise<void> {
+  const tool = need(args[0], "tool");
+  await enableTool(tool);
+  console.log(`${tool} enabled: connect it with connect ${tool}`);
+}
+
+async function toolsDisable(args: string[]): Promise<void> {
+  const tool = need(args[0], "tool");
+  await api("DELETE", `/tools/${encodeURIComponent(tool)}`, z.unknown());
+  console.log(`${tool} disabled`);
 }
 
 async function connectList(): Promise<void> {
@@ -328,7 +364,11 @@ const commands = new Map<string, CommandEntry>([
   ...AGENT_LIST.map((a) => [`login ${a.binary}`, { run: (args: string[]) => login(a, args), args: a.login.fromApiKey ? "[--api-key]" : "", help: a.login.fromApiKey ? `store your ${a.name} sign-in from this computer, or an API key with --api-key` : `store your ${a.name} sign-in from this computer` }] as const),
   ...AGENT_LIST.map((a) => [a.binary, { run: agentCommand(a), args: "<machine> [--repo <url>] [--resume <session>] [--verbose]", help: `run ${a.name} on a machine in this terminal` }] as const),
   ["sessions", { run: sessions, args: "<machine>", help: "list agent sessions on a machine, newest first" }],
-  ["connect", { run: connect, args: "<connector>", help: "connect a connector (an unknown name lists the ones the server has)" }],
+  ["connect", { run: connect, args: "<connector|tool>", help: "connect a git connector, or enable a tool and print the link that connects it" }],
+  ["tools", { run: toolsList, args: "", help: "list the tools you have enabled (Composio toolkit slugs)" }],
+  ["tools enable", { run: toolsEnable, args: "<tool>", help: "enable a tool, checked with Composio" }],
+  ["tools disable", { run: toolsDisable, args: "<tool>", help: "disable a tool" }],
+  ["tools connect", { run: (args: string[]) => connectTool(need(args[0], "tool")), args: "<tool>", help: "print the link that connects a tool" }],
   ["connect list", { run: connectList, args: "", help: "list your connections" }],
   ["disconnect", { run: disconnect, args: "<connector> [--account A]", help: "remove a connection" }],
   ["acp", { run: acp, args: "--machine <name> [--client <id>] [--permissions ask|edits|all] [--cwd <path>] [--check]", help: "serve an ACP agent on stdio for editors such as Zed" }],

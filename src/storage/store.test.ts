@@ -89,19 +89,20 @@ for (const { table, write, names } of scoped) {
   });
 }
 
-test("tools: a new identity starts with the defaults, is one opaque id per user, and a tool is enabled or disabled for its user only", (t) => {
+test("tools: a person has one opaque Composio id, and a tool is enabled or disabled for that person only", (t) => {
   const db = tempDb();
   t.after(db.close);
   const other = randomUser(db);
-  const id = ensureToolIdentity(db, db.user, ["gmail"]);
-  assert.equal(ensureToolIdentity(db, db.user, ["slack"]), id, "a second call keeps the identity and its tools");
+  const id = ensureToolIdentity(db, db.user);
+  assert.equal(ensureToolIdentity(db, db.user), id, "a second call keeps the identity");
   assert.notEqual(id, db.user, "the Composio user id is not our user id");
-  assert.deepEqual(enabledToolIds(db, db.user), ["gmail"]);
+  assert.deepEqual(enabledToolIds(db, db.user), []);
+  setToolEnabled(db, db.user, "gmail", true);
   setToolEnabled(db, db.user, "slack", true);
   setToolEnabled(db, db.user, "gmail", false);
   assert.deepEqual(enabledToolIds(db, db.user), ["slack"]);
   assert.deepEqual(enabledToolIds(db, other), [], "another user's tools are not read");
-  assert.notEqual(ensureToolIdentity(db, other, []), id, "each user has a Composio id of their own");
+  assert.notEqual(ensureToolIdentity(db, other), id, "each user has a Composio id of their own");
 });
 
 test("tools: a machine keeps its one Composio session: id, MCP URL, estimated end and toolkits", (t) => {
