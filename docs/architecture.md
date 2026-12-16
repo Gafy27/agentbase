@@ -71,8 +71,14 @@ The first time a provider account needs it, the server builds it there (an E2B t
 steps on the others), once, with a lock so concurrent sessions wait for one build
 ([`src/sandbox/provision.ts`](../src/sandbox/provision.ts)).
 
-**Idle and pause.** A machine's sandbox pauses after its idle timeout. Each provider also gets a hard lifetime
-(`timeouts.safetyNetMinutes`) so a sandbox left behind by a crash still stops.
+**Idle and pause.** The server pauses a machine's sandbox once nothing has used it for its idle timeout, the same way on
+every provider ([`src/session/idle.ts`](../src/session/idle.ts)). Every `timeouts.idleCheckSeconds` it reads each running
+sandbox: its tmux sessions (attached clients, last output) and each paired ADE's idle probe (busy, and its event counter).
+A running turn, a session start or pairing under way, a change in any of those, an attached terminal or an ADE that says
+busy keeps the sandbox up. An attached terminal or a busy ADE that has not changed for `sandbox.busyStaleMinutes` no
+longer counts, so a terminal left open or a run an ADE left marked active does not keep it up for good. A paused sandbox
+keeps its disk, and the next session, turn, pairing or `resume` starts that same sandbox again. Each provider also gets
+its own timer and a hard lifetime (`timeouts.safetyNetMinutes`) so a sandbox left behind while the server is down still stops.
 
 ## Interactive sessions
 

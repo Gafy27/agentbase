@@ -18,7 +18,8 @@ A machine runs in a sandbox at one of these providers, in your own account. You 
   **ssh**, short-lived SSH credentials for a key the CLI generates. **Headless only** providers run agents through
   [ACP](acp.md) but have no interactive terminal yet.
 - Sizes are each provider's own; `sandbox.sizes` and `sandbox.defaultSizes` in config.json override them ([configuration.md](configuration.md#sandbox-providers)).
-- **Idle timeout** (`--timeout-minutes`, default `sandbox.idleMinutes`, 10) is how long the sandbox runs with nothing attached before it pauses.
+- **Idle timeout** (`--timeout-minutes`, default `sandbox.idleMinutes`, 10) is how long the sandbox runs unused before the server pauses
+  it, on every provider: no turn running, no terminal output, no ADE events ([architecture.md](architecture.md#machines-and-sandboxes)).
   Each provider also gets a hard lifetime (`timeouts.safetyNetMinutes`).
 - The **base image** is built on your account the first time it is needed (a few minutes, once per account). See
   [architecture.md](architecture.md#machines-and-sandboxes).

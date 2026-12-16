@@ -16,6 +16,7 @@
   "sandbox": {
     "pollChunkBytes": 262144,
     "idleMinutes": 10,
+    "busyStaleMinutes": 60,
     "sizes": {},
     "defaultSizes": {}
   },
@@ -74,6 +75,7 @@
     "deviceCommandSeconds": 600,
     "deviceRetrySeconds": 5,
     "machineSyncSeconds": 10,
+    "idleCheckSeconds": 60,
     "reattachSeconds": 3,
     "turnPollMs": 250,
     "turnPollMaxMs": 5000,

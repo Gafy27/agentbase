@@ -270,6 +270,29 @@ export const REVIVE_LOOPS_SCRIPT = [
   "true",
 ].join("\n");
 
+/** What the activity script prints for an ADE, before its name and the probe's verdict or `failed`. */
+export const ACTIVITY_MARK = "agentbase-ade";
+
+/**
+ * The shell lines that print one line, `agentbase-ade <name> <verdict JSON>`, or `agentbase-ade <name> failed` when its installed idle probe
+ * failed or is not there, for the idle check (src/session/idle.ts). Run in a subshell, so its variables stay in it; it always exits 0.
+ */
+export function activityLines(def: ServiceAdeDef, svc: ServiceAde): string {
+  const lines = [
+    ...identityLines(def),
+    `if out=$(AGENTBASE_BASE_DIR="$base" ${def.probeRuntime} ${svc.probeDir}/${def.name} 2>/dev/null); then`,
+    `  printf '${ACTIVITY_MARK} %s %s\\n' ${quote(def.name)} "$(printf %s "$out" | head -1)"`,
+    `else echo ${ACTIVITY_MARK} ${quote(def.name)} failed; fi`,
+  ];
+  return `(${lines.join("\n")}) || true`;
+}
+
+/** The probe's verdict in an activity line: busy, and the ADE's event counter when it gives one. Null when the probe failed or said nothing. */
+export function readActivityVerdict(rest: string): { busy: boolean; seq: number | null } | null {
+  const parsed = z.object({ busy: z.boolean(), seq: z.number().optional() }).safeParse(safeJson(rest));
+  return parsed.success ? { busy: parsed.data.busy, seq: parsed.data.seq ?? null } : null;
+}
+
 /** The shell test that is true while the service runs. */
 const running = (def: ServiceAdeDef, svc: ServiceAde, supervisor: Supervisor): string =>
   supervisor === "systemd"

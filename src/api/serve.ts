@@ -26,7 +26,7 @@ export function serve(): void {
   const router = composioKey === undefined ? null : sdkRouter({ apiKey: composioKey, baseUrl: config.composio.baseUrl });
 
   const db = open(config.dbFile);
-  const api = createServer(db, { config, secret, router });
+  const api = createServer(db, { config, secret, router, idle: true });
 
   api.listen(config.port, config.host, () => console.log(`API on ${config.host}:${config.port}`));
 

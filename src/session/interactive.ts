@@ -18,6 +18,7 @@ import type { MachineRow } from "../storage/entities.ts";
 import { addAgentSession, clearMachineSandbox, connectionKey, ConflictError, getAgentSession, getMachine, listAgentSessions, listMachines, runningTurnOf, setMachinePaused, setMachineRunning, type Db } from "../storage/store.ts";
 import { SandboxGoneError, type Adapters, type SandboxAdapter } from "../ports.ts";
 import { AttachKind } from "../sandbox/attach.ts";
+import { holdMachine } from "./hold.ts";
 import { envFile, placeFiles, planLaunch } from "./launch.ts";
 import { placeFile } from "../agents/files.ts";
 import { boxTools, type ComposioSettings } from "../composio/box.ts";
@@ -91,9 +92,22 @@ async function newSandbox(db: Db, deps: SessionDeps, sandbox: SandboxAdapter, us
   return id;
 }
 
-/** The sandbox a machine runs in: its recorded one when it is running, else a new one (newSandbox). */
+/**
+ * The sandbox a machine runs in: its recorded one when it is running; its own paused one, started again, when it is paused (a pause keeps
+ * the disk, and the ADEs and logins on it); else a new one (newSandbox). A paused sandbox the provider no longer has is forgotten first.
+ */
 export async function runningSandbox(db: Db, deps: SessionDeps, sandbox: SandboxAdapter, user: string, machine: MachineRow): Promise<string> {
   if (machine.state === "running" && machine.provider_sandbox_id !== null) return machine.provider_sandbox_id;
+  if (machine.state === "paused" && machine.provider_sandbox_id !== null) {
+    try {
+      await sandbox.resume(machine.provider_sandbox_id);
+      setMachineRunning(db, user, machine.name, machine.provider_sandbox_id);
+      return machine.provider_sandbox_id;
+    } catch (err) {
+      if (!(err instanceof SandboxGoneError)) throw err;
+      clearMachineSandbox(db, user, machine.name);
+    }
+  }
   return newSandbox(db, deps, sandbox, user, machine);
 }
 
@@ -153,21 +167,15 @@ export async function pauseMachine(db: Db, deps: SessionDeps, user: string, name
  * is created, as a session start does. A device has no sandbox to resume.
  */
 export async function resumeMachine(db: Db, deps: SessionDeps, user: string, name: string): Promise<void> {
-  const machine = getMachine(db, user, name);
-  if (machine.provider === ProviderName.enum.device) throw new ConflictError(`${name} is a device: it has no sandbox to resume`);
-  if (machine.state === "running" && machine.provider_sandbox_id !== null) return;
-  const sandbox = adapterOf(db, deps, user, machine);
-  if (machine.provider_sandbox_id !== null) {
-    try {
-      await sandbox.resume(machine.provider_sandbox_id);
-      setMachineRunning(db, user, name, machine.provider_sandbox_id);
-      return;
-    } catch (err) {
-      if (!(err instanceof SandboxGoneError)) throw err;
-      clearMachineSandbox(db, user, name);
-    }
-  }
-  await runningSandbox(db, deps, sandbox, user, getMachine(db, user, name));
+  const first = getMachine(db, user, name);
+  if (first.provider === ProviderName.enum.device) throw new ConflictError(`${name} is a device: it has no sandbox to resume`);
+  await holdMachine(first.id, async () => {
+    // Read again once held: an idle pause that was under way has ended, and the machine shows it.
+    const machine = getMachine(db, user, name);
+    if (machine.state === "running" && machine.provider_sandbox_id !== null) return;
+    // A paused machine gets its own sandbox back, and one with none (never started, or forgotten) a new one (runningSandbox).
+    await runningSandbox(db, deps, adapterOf(db, deps, user, machine), user, machine);
+  });
 }
 
 /**
@@ -177,6 +185,11 @@ export async function resumeMachine(db: Db, deps: SessionDeps, user: string, nam
  * the attach path that runs it is provider-specific (src/cli/agent-shell.ts).
  */
 export async function startAgentSession(db: Db, deps: SessionDeps, user: string, name: string, options: StartOptions = {}): Promise<SessionStart> {
+  // Held while it starts, so the idle check does not pause the machine under it (src/session/hold.ts).
+  return holdMachine(getMachine(db, user, name).id, () => startHeld(db, deps, user, name, options));
+}
+
+async function startHeld(db: Db, deps: SessionDeps, user: string, name: string, options: StartOptions): Promise<SessionStart> {
   const machine = getMachine(db, user, name);
   if (options.resume !== undefined && options.repo !== undefined) throw new ConflictError("a repo is set when a session starts, not when it resumes");
   const old = options.resume !== undefined ? getAgentSession(db, user, machine.id, options.resume) : null;

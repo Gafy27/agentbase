@@ -119,6 +119,12 @@ export const Config = z
         pollChunkBytes: Positive.default(256 * 1024),
         /** How long a sandbox runs with nothing attached before it pauses, when its machine names no --timeout-minutes. */
         idleMinutes: Positive.default(10),
+        /**
+         * How long a sign of work that never changes still counts (src/session/idle.ts): an attached terminal with no output, or an ADE whose
+         * probe says busy while its event counter stands still. Past it the sandbox counts as idle, so a forgotten terminal or a run an ADE
+         * left marked active does not keep it up. A long command that prints nothing for this long is taken for idle too, so keep it generous.
+         */
+        busyStaleMinutes: Positive.default(60),
         /** Allowed sizes per provider, replacing the provider's own list (src/sandbox/<name>/index.ts). Keys are provider names. */
         sizes: z.record(z.string(), SizesOverride).default({}),
         /** The size per provider a machine gets when it names none, replacing the provider's own default. */
@@ -209,6 +215,8 @@ export const Config = z
         deviceRetrySeconds: Positive.default(5),
         /** How long a machine list keeps the states it read from the providers before it asks them again. */
         machineSyncSeconds: Positive.default(10),
+        /** How often the server looks at each running sandbox to pause the idle ones (src/session/idle.ts). */
+        idleCheckSeconds: Positive.default(60),
         /** How long the CLI waits before it reattaches to a session whose connection dropped. */
         reattachSeconds: Positive.default(3),
         /** The turn pump (src/agent/turns.ts): its first wait after a poll that read nothing, the longest wait, and the factor each wait grows by. */

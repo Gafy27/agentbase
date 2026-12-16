@@ -28,6 +28,8 @@ import {
 } from "../storage/store.ts";
 import { machineView, pairedAdesOf } from "../storage/entities.ts";
 import { endAgentSession, pauseMachine, resumeMachine, startAgentSession, syncMachineStates, type SessionDeps } from "../session/interactive.ts";
+import { holdMachine } from "../session/hold.ts";
+import { idleCheck } from "../session/idle.ts";
 import { createAgent, ModelRefusedError, type Agent } from "../agent/turns.ts";
 import { ApprovalBody, PermissionMode } from "../agent/approvals.ts";
 import { Cause, CauseError } from "../agent/failures.ts";
@@ -312,6 +314,11 @@ async function keepRunningAdeLogins(c: Ctx): Promise<void> {
 /** Installs (or only pairs) a service ADE on the machine named in the path, and records the pairing. The link goes back to the caller only. */
 async function adeLink(c: Ctx, install: boolean): Promise<string> {
   const { ade } = await body(c, AdeBody);
+  // Held while it pairs, so the idle check does not pause the machine under it (src/session/hold.ts).
+  return holdMachine(getMachine(c.db, c.user, c.id).id, () => adeLinkHeld(c, ade, install));
+}
+
+async function adeLinkHeld(c: Ctx, ade: string, install: boolean): Promise<string> {
   const def = serviceAdeNamed(ade);
   const machine = getMachine(c.db, c.user, c.id);
   const desktop = await def.desktopVersion(c.config);
@@ -433,8 +440,12 @@ const tokenMatches = (given: string, token: string | undefined): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
-export function createServer(db: Db, { config, secret, probe = checkKey, router = null, sandbox = sandboxAdapters(config), hub = new DeviceHub() }:
-  { config: Config; secret: Buffer; probe?: Probe; router?: ToolRouter | null; sandbox?: Adapters["sandbox"]; hub?: DeviceHub }): Server {
+export function createServer(db: Db, { config, secret, probe = checkKey, router = null, sandbox = sandboxAdapters(config), hub = new DeviceHub(), idle = false }:
+  {
+    config: Config; secret: Buffer; probe?: Probe; router?: ToolRouter | null; sandbox?: Adapters["sandbox"]; hub?: DeviceHub;
+    /** Runs the idle check, which pauses the user's idle sandboxes (src/session/idle.ts), while the server is open. The server process sets it. */
+    idle?: boolean;
+  }): Server {
   checkNames(config);
   setRuntimeConfig(config);
   const user = init(db);
@@ -491,5 +502,10 @@ export function createServer(db: Db, { config, secret, probe = checkKey, router 
     }
     terminals.handleUpgrade(req, socket, head, (ws) => void serveTerminal(ws, db, session, user, Object.fromEntries(url.searchParams), commands));
   });
+  if (idle) {
+    const check = idleCheck(db, session, user, config);
+    server.on("listening", () => check.start());
+    server.on("close", () => check.stop());
+  }
   return server;
 }

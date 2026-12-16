@@ -74,6 +74,7 @@ that are not secrets.
 | Key | Default | Meaning |
 |---|---|---|
 | `sandbox.idleMinutes` | `10` | The idle timeout a machine gets when it names none. |
+| `sandbox.busyStaleMinutes` | `60` | How long an attached terminal with no output, or an ADE that says busy with no new events, keeps a sandbox up before it counts as idle. |
 | `sandbox.sizes.<provider>` | the provider's own | `{"pairs": [[cpu, gib], ...]}` or `{"cpu": [min, max], "memory": [min, max]}`: the sizes a record may name. |
 | `sandbox.defaultSizes.<provider>` | the provider's own | `{"cpu", "memory_gib"}` (null keeps the image's size). |
 | `instabox.activityProbeDir` | `/usr/local/lib/instabox/activity.d` | InstaBox's guest-agent activity directory, where an ADE's idle probe goes. |
@@ -127,6 +128,7 @@ Settings for the T3 Code server that the desktop app can install on a machine (s
 | `approvalSeconds` | `600` | How long a tool call waits for the client's approval before it is denied. |
 | `approvalGraceSeconds` | `10` | How much longer the agent's own hook timeout is, so agentbase's deny always comes first. |
 | `deviceRetrySeconds` / `machineSyncSeconds` / `reattachSeconds` | `5` / `10` / `3` | A device daemon's retry wait, the interactive session's machine sync, and the CLI's wait before reattaching. |
+| `idleCheckSeconds` | `60` | How often the server reads each running sandbox to pause the idle ones. |
 | `streamReconnect*` | `250` ms, `5000` ms, ×`2`, `30` attempts | The ACP adapter's reconnect backoff when the server restarts. |
 
 ## Limits (`limits`)
