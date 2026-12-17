@@ -26,3 +26,11 @@ test("the command is one argument, so nothing in it is split by the shell", () =
   const command = 'export PATH="$HOME/.local/bin:$PATH"; herdr';
   assert.equal(sshArgs(creds, paths, command).at(-1), command);
 });
+
+test("with no certificate (Boat authorizes the key itself), ssh offers the key alone and still pins the host key", () => {
+  const args = sshArgs({ ...creds, certificate: undefined }, { key: "/run/id", known: "/run/known_hosts" }, "herdr");
+  assert.ok(!args.some((a) => a.startsWith("CertificateFile=")));
+  assert.ok(args.includes("IdentitiesOnly=yes"));
+  assert.ok(args.includes("StrictHostKeyChecking=yes"));
+  assert.ok(args.includes("UserKnownHostsFile=/run/known_hosts"));
+});

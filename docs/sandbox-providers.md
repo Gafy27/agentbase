@@ -11,12 +11,13 @@ A machine runs in a sandbox at one of these providers, in your own account. You 
 | [Freestyle](https://freestyle.sh) | `freestyle` | 1–32 vCPU, 1–64 GiB | image's own | ≥1 | headless only | API key |
 | [Agent37](https://agent37.com) | `agent37` | 2×4, 4×8, 4×16, 4×32 | image's own | ≥1 | headless only | API key |
 | [boxd](https://boxd.sh) | `boxd` | 1×4, 2×8, 4×16, 8×32 | image's own | ≥1 | pty | API key |
-| [Boat](https://boat.dev) | `boat` | 2×4, 4×8, 8×16, 16×32 | image's own | ≥1 | headless only | API key |
+| [Boat](https://boat.dev) | `boat` | 2×4, 4×8, 8×16, 16×32 | image's own | ≥1 | ssh | API key |
 | [Vercel Sandbox](https://vercel.com/docs/sandbox) | `vercel` | 1×2, then 2–32 vCPU in steps of 2, 2 GiB each | image's own | ≥1 | headless only | team ID, project ID, token |
 
 - **Terminal** is how `agentbase claude <machine>` attaches: **pty**, a terminal the server relays over a websocket;
-  **ssh**, short-lived SSH credentials for a key the CLI generates. **Headless only** providers run agents through
-  [ACP](acp.md) but have no interactive terminal yet.
+  **ssh**, SSH to the sandbox with a key the CLI generates: InstaBox signs it a short-lived certificate, and Boat authorizes the key
+  on the sandbox (it stays there until the sandbox stops). **Headless only** providers run agents through [ACP](acp.md) but have no
+  interactive terminal yet.
 - Sizes are each provider's own; `sandbox.sizes` and `sandbox.defaultSizes` in config.json override them ([configuration.md](configuration.md#sandbox-providers)).
 - **Idle timeout** (`--timeout-minutes`, default `sandbox.idleMinutes`, 10) is how long the sandbox runs unused before the server pauses
   it, on every provider: no turn running, no terminal output, no ADE events ([architecture.md](architecture.md#machines-and-sandboxes)).

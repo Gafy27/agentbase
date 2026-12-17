@@ -6,12 +6,15 @@ import { z } from "zod";
 export const AttachKind = z.enum(["pty", "ssh"]);
 export type AttachKind = z.infer<typeof AttachKind>;
 
-/** What an ssh connection to a sandbox needs: the host, the certificate for the CLI's key, and the known_hosts line that trusts the gateway. */
+/**
+ * What an ssh connection to a sandbox needs: the host, the known_hosts line that pins the host key, and, when the provider signs the CLI's key,
+ * the certificate for it. Without one, the sandbox has been told to accept the CLI's key itself (Boat's sshKey), and the CLI offers that key alone.
+ */
 export const SshCredentials = z.object({
   host: z.string().min(1),
   port: z.number().int().positive(),
   username: z.string().min(1),
-  certificate: z.string().min(1),
+  certificate: z.string().min(1).optional(),
   knownHostsLine: z.string().min(1),
 });
 export type SshCredentials = z.infer<typeof SshCredentials>;

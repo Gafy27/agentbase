@@ -1,5 +1,6 @@
 // An Ed25519 key made in memory and encoded in OpenSSH's own format (`openssh-key-v1`, no passphrase). The ADE terminal hands its
-// public half to a provider that signs ssh certificates (src/sandbox/attach.ts), and its private half to ssh for one connection.
+// public half to a provider that signs ssh certificates or authorizes the key on the sandbox (src/sandbox/attach.ts), and its private half
+// to ssh for one connection.
 
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 

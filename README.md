@@ -165,7 +165,7 @@ agentbase is pre-1.0 and single-user: one API token, one local database. There a
 the HTTP API is not versioned yet. Known limits:
 
 - Headless (ACP) turns run Claude Code only; Codex and Grok are interactive.
-- Freestyle, Agent37, Boat and Vercel have no interactive terminal yet; use them through ACP.
+- Freestyle, Agent37 and Vercel have no interactive terminal yet; use them through ACP.
 - Device machines can be registered and run the daemon, but sessions do not run on them yet.
 
 ## Contributing

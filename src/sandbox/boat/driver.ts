@@ -8,6 +8,7 @@ import { imageName, TAG, type Driver, type ListedState } from "../adapter.ts";
 import { PortAddress } from "../port.ts";
 import { runSteps } from "../provision.ts";
 import { waitFor } from "../wait.ts";
+import { boatSshCredentials } from "./ssh.ts";
 import { typeOf } from "./sizes.ts";
 
 /** The states a listing reports. A sandbox between states (provisioning, archiving, ...) reports none: the next sync reads it again. */
@@ -87,6 +88,11 @@ export function boatDriver(cfg: Config, apiKey: string, base: string): Driver {
     },
     isGone: isMissing,
     exec: (id, command) => run(id, command, callSeconds),
+    async sshCredentials(id, publicKey) {
+      // The ssh category: Boat authorizes the CLI's key on the running sandbox (sshKey), so the CLI connects with it and no certificate.
+      const reply = await api.sshKey({ sandboxId: id, sshKeyRequest: { key: publicKey } });
+      return boatSshCredentials(reply);
+    },
     async publishPort(id, port) {
       // Public, as the other providers publish a port: the port's own protocol (T3 Code's DPoP, for one) is what checks a caller.
       const { url } = await api.hostPort({ sandboxId: id, hostPortRequest: { port, _public: true } });

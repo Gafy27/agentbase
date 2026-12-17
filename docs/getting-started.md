@@ -90,7 +90,7 @@ agentbase claude dev
 ```
 
 You get Claude Code's own terminal UI, running in the sandbox. An interactive terminal needs a provider with a terminal
-path: E2B, Daytona and boxd (a relayed pty) or InstaBox (ssh). On Freestyle, Agent37, Boat and Vercel, agents run
+path: E2B, Daytona and boxd (a relayed pty) or InstaBox and Boat (ssh). On Freestyle, Agent37 and Vercel, agents run
 headless through [ACP](acp.md). Exit it as usual. `agentbase codex dev` and
 `agentbase grok dev` work the same way. Several sessions can share one machine.
 

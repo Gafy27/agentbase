@@ -14,15 +14,15 @@ const KEY_FILE = "id";
 const CERT_FILE = "id-cert.pub";
 const KNOWN_FILE = "known_hosts";
 
-/** The ssh argv for one command: this run's key and certificate, the provider's host CA only, and the command as the remote command. */
-export function sshArgs(creds: SshCredentials, paths: { key: string; cert: string; known: string }, command: string): string[] {
+/** The ssh argv for one command: this run's key (with its certificate, when the provider signs one), the pinned host key only, and the command as the remote command. */
+export function sshArgs(creds: SshCredentials, paths: { key: string; cert?: string; known: string }, command: string): string[] {
   return [
     "-t",
     "-F", "none",
     "-p", String(creds.port),
     "-i", paths.key,
     "-o", "IdentitiesOnly=yes",
-    "-o", `CertificateFile=${paths.cert}`,
+    ...(paths.cert === undefined ? [] : ["-o", `CertificateFile=${paths.cert}`]),
     "-o", `UserKnownHostsFile=${paths.known}`,
     "-o", "GlobalKnownHostsFile=/dev/null",
     "-o", "StrictHostKeyChecking=yes",
@@ -36,10 +36,13 @@ async function sshTerminal(driver: Driver, id: string, command: string, ttlSecon
   const key = ephemeralKey(`agentbase-ade-${id}`);
   const creds = await driver.sshCredentials!(id, key.publicKey, ttlSeconds);
   const dir = await makeRunDir(adeDir());
-  const paths = { key: join(dir, KEY_FILE), cert: join(dir, CERT_FILE), known: join(dir, KNOWN_FILE) };
+  const paths: { key: string; cert?: string; known: string } = { key: join(dir, KEY_FILE), known: join(dir, KNOWN_FILE) };
   try {
     await writeFile(paths.key, key.privatePem, { mode: 0o600 });
-    await writeFile(paths.cert, creds.certificate, { mode: 0o600 });
+    if (creds.certificate !== undefined) {
+      paths.cert = join(dir, CERT_FILE);
+      await writeFile(paths.cert, creds.certificate, { mode: 0o600 });
+    }
     await writeFile(paths.known, creds.knownHostsLine, { mode: 0o600 });
     await new Promise<void>((resolve, reject) => {
       const proc = spawn("ssh", sshArgs(creds, paths, command), { stdio: "inherit" });

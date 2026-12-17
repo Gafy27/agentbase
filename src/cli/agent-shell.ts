@@ -23,7 +23,7 @@ const CLOSE_NORMAL = 1000;
 /** The terminal size when this terminal reports none. */
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
-/** The ssh attempt's own files: a key this CLI makes, its certificate from the server, and the host key it trusts. */
+/** The ssh attempt's own files: a key this CLI makes, its certificate from the server (when it has one), and the host key it trusts. */
 const KEY_FILE = "id";
 const CERT_FILE = "id-cert.pub";
 const KNOWN_HOSTS_FILE = "known_hosts";
@@ -41,11 +41,15 @@ export interface SshTarget {
 
 export interface SshFiles {
   key: string;
-  cert: string;
+  /** The certificate the server signed for the key, when it signs one. */
+  cert?: string;
   knownHosts: string;
 }
 
-/** The ssh arguments for one command on the sandbox. It trusts only the gateway's certificate authority, and offers only this key. */
+/**
+ * The ssh arguments for one command on the sandbox. It trusts only the host key the server pinned, and offers only this key: with the
+ * certificate it also presents that, and without one the sandbox accepts the key itself.
+ */
 export function sshArgs(target: SshTarget, files: SshFiles, remote: string): string[] {
   return [
     "-t",
@@ -53,8 +57,7 @@ export function sshArgs(target: SshTarget, files: SshFiles, remote: string): str
     String(target.port),
     "-i",
     files.key,
-    "-o",
-    `CertificateFile=${files.cert}`,
+    ...(files.cert === undefined ? [] : ["-o", `CertificateFile=${files.cert}`]),
     "-o",
     `UserKnownHostsFile=${files.knownHosts}`,
     "-o",
@@ -119,7 +122,7 @@ function runPty(name: string, session: string): Promise<Attach> {
   });
 }
 
-/** The ssh category: a fresh key for this attempt, its certificate from the server, and ssh with this terminal attached. */
+/** The ssh category: a fresh key for this attempt, its certificate from the server (when it signs one), and ssh with this terminal attached. */
 async function runSsh(name: string, session: string): Promise<Attach> {
   const dir = mkdtempSync(join(tmpdir(), TMP_PREFIX));
   try {
@@ -132,8 +135,11 @@ async function runSsh(name: string, session: string): Promise<Attach> {
       throw err;
     });
     if (!attach) return { kind: "gone" };
-    const files: SshFiles = { key, cert: join(dir, CERT_FILE), knownHosts: join(dir, KNOWN_HOSTS_FILE) };
-    writeFileSync(files.cert, attach.certificate);
+    const files: SshFiles = { key, knownHosts: join(dir, KNOWN_HOSTS_FILE) };
+    if (attach.certificate !== undefined) {
+      files.cert = join(dir, CERT_FILE);
+      writeFileSync(files.cert, attach.certificate);
+    }
     writeFileSync(files.knownHosts, `${attach.knownHostsLine}\n`);
     const child = spawn(SSH, sshArgs({ host: attach.host, port: attach.port, username: attach.username }, files, attach.command), { stdio: "inherit" });
     const code = await new Promise<number>((resolve, reject) => {
