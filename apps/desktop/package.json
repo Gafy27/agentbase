@@ -9,7 +9,8 @@
     "build": "tsc -p tsconfig.json && vite build",
     "tauri": "tauri",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"src/**/*.test.ts\""
+    "test": "node --test \"src/**/*.test.ts\"",
+    "bundle:linux": "sh ../../scripts/stage-desktop-linux.sh && tauri build --bundles deb,rpm,appimage"
   },
   "dependencies": {
     "@fontsource/noto-sans-mono": "^5.3.1",
