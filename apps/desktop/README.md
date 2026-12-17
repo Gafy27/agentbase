@@ -69,6 +69,11 @@ Adding an app: a folder with its artifact, probe, launch and pairing commands an
 - **Logos** are in `src/assets/logos`: the agent marks from the Lobe icon set (MIT), GitHub, GitLab and Bitbucket from Simple Icons (CC0),
   and the sandbox providers' own marks (see NOTICE). A provider with no logo file shows its name alone.
 - Keys and tokens are typed into hidden fields, cleared from the form before the request is awaited, and never shown again.
+- **When something fails.** Opening the app again while it runs brings its window back. If the page's own process crashes, the shell
+  ends the page's terminals and reloads it (on macOS and Linux; after three crashes in a minute it stops, so it never loops). A render
+  error shows the error and a Reload button instead of a blank window. Terminal keys go to a writer thread, so a program that stops
+  reading its input cannot freeze the app. Shell panics, page crashes and the page's uncaught errors go to `desktop.log` in the data
+  folder (`~/.agentbase`, or `AGENTBASE_HOME`), which moves to `desktop.log.1` past 1 MB. Run the app from a terminal to see them live.
 
 ## Not built yet
 

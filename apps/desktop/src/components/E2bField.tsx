@@ -144,7 +144,9 @@ export function E2bField({ dim = 1, mask, className = "", tone = "calm", fade = 
       }
     };
     const tNow = () => 0.05 * Math.round((performance.now() - epoch) / 50) + 6;
-    const loop = () => { if (!running) return; raf = requestAnimationFrame(loop); draw(tNow()); };
+    // tNow moves in 50ms steps, so a frame is drawn only when the step changes: ~20fps, not one full redraw per display frame.
+    let last = -1;
+    const loop = () => { if (!running) return; raf = requestAnimationFrame(loop); const t = tNow(); if (t !== last) { last = t; draw(t); } };
     const start = () => { if (running || reduced.matches || !visible || document.hidden) return; running = true; raf = requestAnimationFrame(loop); };
     const stop = () => { running = false; cancelAnimationFrame(raf); };
     const io = new IntersectionObserver((en) => { visible = en[0]?.isIntersecting ?? true; if (visible) start(); else stop(); }, { rootMargin: "160px 0px" });

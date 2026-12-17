@@ -106,7 +106,8 @@ export const ApiReply = z.object({ status: z.number().int(), body: z.unknown() }
 export type ApiReply = z.infer<typeof ApiReply>;
 
 /** The shell's `pty-data` and `pty-exit` events. */
-export const PtyData = z.object({ id: z.number().int(), data: z.array(z.number().int().min(0).max(255)) });
+/** The shell's `pty-data` event: a terminal's output, in standard base64. */
+export const PtyData = z.object({ id: z.number().int(), data: z.string().base64() });
 export const PtyExit = z.object({ id: z.number().int(), code: z.number().nullable() });
 
 /** The shell's `select-machine` event: the tray menu picked this sandbox. */

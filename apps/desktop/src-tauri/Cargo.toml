@@ -28,3 +28,8 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 base64 = "0.22"
 sha2 = "0.10"
 getrandom = "0.3"
+
+# The page's WebKitGTK process is watched on Linux, so a crash reloads it instead of leaving the window grey (lib.rs). Tauri already uses
+# this crate; the version is the one its webview layer (wry) uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3.1"

@@ -26,8 +26,9 @@ test("the settings file must name the agentbase repo", () => {
 });
 
 test("pty bytes must be 0 to 255", () => {
-  assert.throws(() => PtyData.parse({ id: 1, data: [256] }));
-  assert.equal(PtyData.parse({ id: 1, data: [0, 255] }).data.length, 2);
+  assert.throws(() => PtyData.parse({ id: 1, data: [0, 255] }));
+  assert.throws(() => PtyData.parse({ id: 1, data: "not base64!" }));
+  assert.equal(PtyData.parse({ id: 1, data: "AP8=" }).data, "AP8=");
 });
 
 test("a connector without connect kind is refused", () => {
