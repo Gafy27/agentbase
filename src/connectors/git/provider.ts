@@ -30,6 +30,14 @@ export interface GitCacheEntry {
   token: string;
 }
 
+/** One repository a connection can see, as the forge names it: its clone URL is what `--repo` takes. */
+export interface GitRepo {
+  full_name: string;
+  clone_url: string;
+  default_branch: string;
+  private: boolean;
+}
+
 /**
  * A git forge provider. Implementations live beside their connectors; the registry is the only shared lookup.
  * The sealed token is opened at launch and placed in the sandbox cache.
@@ -50,6 +58,11 @@ export interface GitProvider {
   store?(input: { key: string } & Record<string, unknown>): { account: string; plain: string; details: Record<string, unknown> };
   /** Cache entry written into the sandbox for this connection. */
   cacheEntry(token: string, details?: unknown): GitCacheEntry;
+  /**
+   * The repositories this token can see, for picking one to start a session in (`--pick`). Absent: the forge has no list yet, and a
+   * session names its repo with `--repo`.
+   */
+  listRepos?(token: string, details?: unknown): Promise<GitRepo[]>;
 }
 
 /**

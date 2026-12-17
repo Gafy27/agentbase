@@ -1,13 +1,25 @@
 // GitHub as a git provider: personal token, username x-access-token, gh CLI wrapper. github.com by default; a connection may name a
 // GitHub Enterprise Server base URL, which git's helper answers for and gh is pointed at (GH_HOST, GH_ENTERPRISE_TOKEN).
 
-import { forgeBase, forgeHost, storeForge, type GitCliIntegration, type GitHttpsCredential, type GitProvider } from "./provider.ts";
+import { z } from "zod";
+import { forgeBase, forgeHost, storeForge, type GitCliIntegration, type GitHttpsCredential, type GitProvider, type GitRepo } from "./provider.ts";
 
 /** GitHub's public site. A connection with no base URL of its own uses it. */
 export const GITHUB_DEFAULT_BASE = "https://github.com";
 const PUBLIC_HOST = forgeHost(GITHUB_DEFAULT_BASE);
 
 export const githubHosts = (details?: unknown): string[] => [forgeHost(forgeBase("github", GITHUB_DEFAULT_BASE, details))];
+
+/** The pages of `user/repos` read for a pick: 100 repositories a page, so this shows up to 300 of the most recently updated. */
+const REPO_PAGES = 3;
+
+const GithubRepo = z.looseObject({ full_name: z.string(), clone_url: z.string(), default_branch: z.string(), private: z.boolean() });
+
+/** The URL of the next page in a GitHub `Link` header, or null when there is none. */
+export function nextPage(link: string | null): string | null {
+  const next = link?.split(",").find((part) => /rel="next"/.test(part));
+  return next?.match(/<([^>]+)>/)?.[1] ?? null;
+}
 
 const cli: GitCliIntegration = {
   name: "gh",
@@ -49,5 +61,23 @@ export const githubGitProvider: GitProvider = {
   store: (input) => storeForge("github", GITHUB_DEFAULT_BASE, input, { publicAccount: "" }),
   cacheEntry(token, details) {
     return { id: "github", hosts: this.hosts(details), username: "x-access-token", token };
+  },
+  // The repositories the token's user can reach, most recently updated first. A self-managed instance answers under /api/v3.
+  async listRepos(token, details): Promise<GitRepo[]> {
+    const base = forgeBase("github", GITHUB_DEFAULT_BASE, details);
+    const api = base === GITHUB_DEFAULT_BASE ? "https://api.github.com" : `${base}/api/v3`;
+    const repos: GitRepo[] = [];
+    let url: string | null = `${api}/user/repos?per_page=100&sort=updated`;
+    for (let page = 0; url !== null && page < REPO_PAGES; page++) {
+      const res: Response = await fetch(url, {
+        headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "agentbase" },
+      });
+      if (!res.ok) throw new Error(`GitHub refused the repository list (HTTP ${res.status})`);
+      for (const repo of z.array(GithubRepo).parse(await res.json())) {
+        repos.push({ full_name: repo.full_name, clone_url: repo.clone_url, default_branch: repo.default_branch, private: repo.private });
+      }
+      url = nextPage(res.headers.get("link"));
+    }
+    return repos;
   },
 };

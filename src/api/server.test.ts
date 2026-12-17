@@ -230,3 +230,31 @@ test("removing a device machine revokes its token (docs/devices.md, step 2)", as
   assert.equal((await call("DELETE", "/machines/fitlet")).status, 204);
   assert.equal((await call("POST", "/device/poll", undefined, fitlet.token)).status, 401);
 });
+
+test("GET /git/repos: a repo list needs a connected forge that has one, and sends the sealed token to the forge, never back", async (t) => {
+  const call = await setupWith(t).then((s) => s.call);
+  // no connection yet: the forge is named, but nothing is connected
+  const none = await call("GET", "/git/repos?provider=github");
+  assert.equal(none.status, 409);
+  assert.match(none.text, /connect github first/);
+  // a forge with no list yet says so, and names the way round it
+  assert.equal((await call("GET", "/git/repos?provider=gitlab")).status, 409);
+  assert.match((await call("GET", "/git/repos?provider=gitlab")).text, /has no repository list yet/);
+  // connected: the forge is asked with the token in its header, and the reply is the repos, without the token
+  assert.equal((await call("POST", "/connections", { connector: "github", key: "ghp_secret_for_pick" })).status, 201);
+  const real = globalThis.fetch;
+  const seen: string[] = [];
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    // only the forge is stubbed; the test's own calls to the server go through
+    if (!String(url).startsWith("https://api.github.com/")) return real(url, init);
+    seen.push(`${String(url)} ${(init?.headers as Record<string, string>).authorization}`);
+    return new Response(JSON.stringify([{ full_name: "you/app", clone_url: "https://github.com/you/app.git", default_branch: "main", private: true }]), { status: 200 });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = real; });
+  const picked = await call("GET", "/git/repos?provider=github");
+  assert.equal(picked.status, 200);
+  assert.deepEqual(picked.body, [{ full_name: "you/app", clone_url: "https://github.com/you/app.git", default_branch: "main", private: true }]);
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /^https:\/\/api\.github\.com\/user\/repos\?per_page=100&sort=updated Bearer ghp_secret_for_pick$/);
+  assert.ok(!picked.text.includes("ghp_secret_for_pick"));
+});

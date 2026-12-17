@@ -58,3 +58,18 @@ test("provider add takes no device: a device is a machine, and the key prompt is
   assert.match(res.stderr, /expected one of "e2b"\|"daytona"\|"instabox"\|"freestyle"\|"agent37"\|"boxd"\|"boat"/);
   assert.doesNotMatch(res.stdout + res.stderr, /API key/);
 });
+
+test("--pick needs a terminal, and it does not combine with --repo or --resume", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "agentbase-pick-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const both = cli(home, "claude", "dev", "--pick", "--repo", "https://github.com/you/app.git");
+  assert.notEqual(both.status, 0);
+  assert.match(both.stderr, /--pick and --repo both name a repo: give one/);
+  const resume = cli(home, "claude", "dev", "--pick", "--resume", "00000000-0000-4000-8000-000000000000");
+  assert.notEqual(resume.status, 0);
+  assert.match(resume.stderr, /--pick starts a new session; --resume already has its repo/);
+  // no terminal here (a spawned process), so the pick is refused before any server is asked
+  const piped = cli(home, "claude", "dev", "--pick");
+  assert.notEqual(piped.status, 0);
+  assert.match(piped.stderr, /--pick needs a terminal: pass --repo <url> instead/);
+});

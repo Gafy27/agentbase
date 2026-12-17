@@ -54,13 +54,13 @@ See [agents.md](agents.md).
 
 | Command | What it does |
 |---|---|
-| `agentbase claude <machine> [--repo <url>] [--resume <session>] [--verbose]` | Runs Claude Code on the machine in this terminal. |
+| `agentbase claude <machine> [--repo <url> \| --pick] [--resume <session>] [--verbose]` | Runs Claude Code on the machine in this terminal. |
 | `agentbase codex <machine> ...` | The same for Codex. |
 | `agentbase grok <machine> ...` | The same for Grok. |
 | `agentbase sessions <machine>` | Lists the machine's agent sessions, newest first. |
 
 `--repo` takes an https, ssh or `git@host:owner/repo` URL. The sandbox clones it once; each session gets its own
-worktree. `--resume` takes a session id from `sessions`.
+worktree. `--pick` lists the GitHub repositories your connection can see (up to 300, most recently updated first), so you choose one by number or by typing part of its name. The session then starts from that repo's default branch, as `--repo` would. `--pick` needs a terminal and does not combine with `--repo` or `--resume`. `--resume` takes a session id from `sessions`.
 
 ## Connectors
 

@@ -43,7 +43,8 @@ import { ADES, PairAdeName, pairAdeNamed, relayHubsOf, type AdeDef } from "../ad
 import { installService, pairService, relayFlowOf, serviceSettings, settingsOf, type AdeRelay } from "../ades/core.ts";
 import { syncAdeGit } from "../ades/git.ts";
 import { keepAdeLogins, syncAdeLogins } from "../ades/logins.ts";
-import { isGitProvider } from "../connectors/git/registry.ts";
+import { DEFAULT_GIT_PROVIDER, isGitProvider } from "../connectors/git/registry.ts";
+import { listGitRepos } from "../connectors/git/repos.ts";
 import { adapterOf, runningSandbox } from "../session/interactive.ts";
 
 // --- Request shapes ---
@@ -129,6 +130,8 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   "POST /machines/:id/check": async (c) => [200, await c.agent.check(c.user, c.id, AgentChoice.optional().parse(c.url.searchParams.get("agent") ?? undefined))],
   // the agent sessions on a machine, newest first, to pick one to resume.
   "GET /machines/:id/sessions": async (c) => [200, listAgentSessions(c.db, c.user, getMachine(c.db, c.user, c.id).id)],
+  // the repositories the person's git connection can see, for `agentbase <agent> <machine> --pick` (src/connectors/git/repos.ts).
+  "GET /git/repos": async (c) => [200, await listGitRepos(c.db, c.session.secret, c.user, c.url.searchParams.get("provider") ?? DEFAULT_GIT_PROVIDER)],
   // the record's fields are checked by SandboxRecordSchema; the body only needs its name here.
   "POST /machines": async (c) => {
     const { name, provider, ...block } = await body(c, MachineCreate);

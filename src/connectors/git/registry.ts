@@ -8,6 +8,9 @@ import type { GitProvider } from "./provider.ts";
 /** Every registered git provider, in stable order. */
 export const gitProviders: readonly GitProvider[] = [githubGitProvider, gitlabGitProvider, bitbucketGitProvider];
 
+/** The forge a repo pick lists when none is named (`--pick`, GET /git/repos). */
+export const DEFAULT_GIT_PROVIDER = "github";
+
 const byId = new Map(gitProviders.map((p) => [p.id, p]));
 
 export function gitProvider(id: string): GitProvider | undefined {

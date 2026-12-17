@@ -94,7 +94,7 @@ path: E2B, Daytona and boxd (a relayed pty) or InstaBox (ssh). On Freestyle, Age
 headless through [ACP](acp.md). Exit it as usual. `agentbase codex dev` and
 `agentbase grok dev` work the same way. Several sessions can share one machine.
 
-- `--repo <url>` clones a repository (https, ssh or git@ URL) and gives the session its own git worktree.
+- `--repo <url>` clones a repository (https, ssh or git@ URL) and gives the session its own git worktree. `--pick` chooses the repo from your connected GitHub account instead.
 - `agentbase sessions dev` lists sessions; `--resume <id>` picks one up again.
 
 When no session runs, the machine's sandbox pauses after its idle timeout and resumes on the next session.

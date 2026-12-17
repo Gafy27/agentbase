@@ -32,7 +32,7 @@ agentbase claude dev --resume <session-id>
 ```
 
 - Each session runs in a named `tmux` session in the sandbox, so a dropped connection reattaches.
-- With `--repo`, the sandbox keeps one clone and each session gets its own git worktree on its own branch.
+- With `--repo`, the sandbox keeps one clone and each session gets its own git worktree on its own branch. `--pick` chooses the repo from your GitHub connection's list instead of typing its URL.
 - `--verbose` prints the setup steps.
 
 ## Adding an agent
