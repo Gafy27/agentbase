@@ -23,12 +23,12 @@ import type { ToolRouter } from "../composio/port.ts";
 import { ToolSlug } from "../composio/slug.ts";
 import { ConnectorName } from "../storage/entities.ts";
 import {
-  ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, destroyMachine, enabledToolIds, ensureToolIdentity, getMachine, init,
+  ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, enabledToolIds, ensureToolIdentity, getMachine, init,
   listAgentSessions, listConnections, listMachines, listSubscriptions, listToolConnections, markPaired, NotFoundError, putConnection, removeConnection,
   removeToolConnection, requestToolSync, saveToolConnection, sessionById, setToolEnabled, toolSyncOf, turnById, type Db,
 } from "../storage/store.ts";
 import { machineView, pairedAdesOf } from "../storage/entities.ts";
-import { endAgentSession, pauseMachine, resumeMachine, startAgentSession, syncMachineStates, type SessionDeps } from "../session/interactive.ts";
+import { deleteMachine, endAgentSession, pauseMachine, resumeMachine, startAgentSession, syncMachineStates, type SessionDeps } from "../session/interactive.ts";
 import { holdMachine } from "../session/hold.ts";
 import { idleCheck } from "../session/idle.ts";
 import { toolSweep } from "../composio/sweep.ts";
@@ -139,9 +139,10 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
     const { machine, created } = createMachine(c.db, c.user, name, SandboxRecordSchema.parse({ provider, ...block }));
     return [created ? 201 : 200, machineView(machine)];
   },
+  // The sandbox is destroyed at its provider first (src/session/interactive.ts deleteMachine): a destroy that fails leaves the machine in place.
   "DELETE /machines/:id": async (c) => {
     const machine = getMachine(c.db, c.user, c.id);
-    destroyMachine(c.db, c.user, c.id);
+    await deleteMachine(c.db, c.session, c.user, c.id);
     // A deleted sandbox's relay stops, so its port stops listening (the port itself is kept: src/ades/t3/relay/hub.ts).
     if (machine.provider_sandbox_id !== null) for (const relay of c.relays.values()) await relay.stop(machine.provider_sandbox_id);
     return [204, undefined];

@@ -1,4 +1,4 @@
-Package: agentbase
+Package: agentbase-server
 Version: @VERSION@
 Section: devel
 Priority: optional

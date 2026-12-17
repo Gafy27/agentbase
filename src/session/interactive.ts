@@ -15,7 +15,7 @@ import { quote } from "../sandbox/adapter.ts";
 import { DEFAULT_CONNECTION, ProviderName, type KeyedProvider, type Provider } from "../sandbox/record.ts";
 import type { BuildLock } from "../sandbox/provision.ts";
 import type { MachineRow } from "../storage/entities.ts";
-import { addAgentSession, clearMachineSandbox, connectionKey, ConflictError, getAgentSession, getMachine, listAgentSessions, listMachines, listSandboxMachines, reviveMachine, runningTurnOf, setMachinePaused, setMachineRunning, type Db } from "../storage/store.ts";
+import { addAgentSession, clearMachineSandbox, connectionKey, ConflictError, destroyMachine, getAgentSession, getMachine, listAgentSessions, listMachines, listSandboxMachines, reviveMachine, runningTurnOf, setMachinePaused, setMachineRunning, type Db } from "../storage/store.ts";
 import { SandboxGoneError, type Adapters, type SandboxAdapter } from "../ports.ts";
 import { AttachKind } from "../sandbox/attach.ts";
 import { holdMachine } from "./hold.ts";
@@ -164,6 +164,20 @@ export async function pauseMachine(db: Db, deps: SessionDeps, user: string, name
   }
   await adapterOf(db, deps, user, machine).suspend(machine.provider_sandbox_id);
   setMachinePaused(db, user, name);
+}
+
+/**
+ * Deletes a machine: its sandbox is destroyed at its provider, then the machine is marked destroyed. A destroy the provider refuses throws
+ * and the machine stays live, so the delete can be run again. A machine with no sandbox (never started) has nothing to destroy there.
+ */
+export async function deleteMachine(db: Db, deps: SessionDeps, user: string, name: string): Promise<void> {
+  const machine = getMachine(db, user, name);
+  await holdMachine(machine.id, async () => {
+    // Read again once held: an idle pause or a resume that was under way has ended, and the sandbox id is the one it left.
+    const current = getMachine(db, user, name);
+    if (current.provider_sandbox_id !== null) await adapterOf(db, deps, user, current).destroy(current.provider_sandbox_id);
+    destroyMachine(db, user, name);
+  });
 }
 
 /**

@@ -1,11 +1,11 @@
 # Installs agentbase for the current user. No administrator rights.
-#   - the program goes to %LOCALAPPDATA%\Programs\agentbase, the command to its bin folder, which is added to the user PATH;
+#   - the program goes to %LOCALAPPDATA%\Programs\agentbase-server, the command to its bin folder, which is added to the user PATH;
 #   - a scheduled task starts the server at logon and restarts it if it fails;
 #   - %USERPROFILE%\.agentbase (the token, the database, saved logins) is never touched.
 # Run it again to upgrade. install.cmd runs this with the execution policy it needs.
 [CmdletBinding()]
 param(
-  [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'Programs\agentbase')
+  [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'Programs\agentbase-server')
 )
 $ErrorActionPreference = 'Stop'
 
