@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "agentbase Desktop",
+  "productName": "agentbase",
   "version": "0.1.0",
   "identifier": "dev.agentbase.desktop",
   "build": {

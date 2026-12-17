@@ -33,10 +33,10 @@ service that starts the server at login and restarts it if it stops. Running it 
 program and the service and keeps `~/.agentbase`; `uninstall.sh --purge` deletes that too. The first start runs `agentbase
 init` when there is no config yet.
 
-For a system-wide install on Debian or Ubuntu, `scripts/package-deb.sh` builds `release/agentbase_<version>_amd64.deb`:
+For a system-wide install on Debian or Ubuntu, `scripts/package-deb.sh` builds `release/agentbase-server_<version>_amd64.deb`:
 
 ```bash
-sudo apt install ./agentbase_<version>_amd64.deb
+sudo apt install ./agentbase-server_<version>_amd64.deb
 ```
 
 It puts the command in `/usr/bin` and the program in `/opt/agentbase`, and enables the server for every user at their next
@@ -51,7 +51,7 @@ Windows runtime for the same Node version (checked against Node's SHA-256 sums),
 1. Unzip it.
 2. Run `install.cmd`.
 
-`install.cmd` puts the program in `%LOCALAPPDATA%\Programs\agentbase`, adds its `bin` folder to the user PATH, and creates a
+`install.cmd` puts the program in `%LOCALAPPDATA%\Programs\agentbase-server`, adds its `bin` folder to the user PATH, and creates a
 scheduled task that starts the server at logon. The task restarts the server a minute after a failure, up to 999 times. The
 data folder `%USERPROFILE%\.agentbase` is kept by upgrades. `uninstall.cmd` removes the program, the task and the PATH entry;
 `uninstall.cmd -Purge` deletes the data folder too.

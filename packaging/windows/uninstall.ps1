@@ -2,7 +2,7 @@
 # (%USERPROFILE%\.agentbase: the token, the database, saved logins) stays unless you pass -Purge.
 [CmdletBinding()]
 param(
-  [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'Programs\agentbase'),
+  [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'Programs\agentbase-server'),
   [switch]$Purge
 )
 $ErrorActionPreference = 'Stop'
