@@ -1,0 +1,11 @@
+Package: agentbase
+Version: @VERSION@
+Section: devel
+Priority: optional
+Architecture: amd64
+Depends: systemd
+Maintainer: agentbase <https://github.com/Gafy27/agentbase>
+Homepage: https://github.com/Gafy27/agentbase
+Description: self-hosted control plane for coding agents
+ Installs the agentbase command and its server. The server runs as a user service:
+ it starts at each login and restarts if it stops. Each user's data is in ~/.agentbase.

@@ -17,6 +17,45 @@ npm link             # or: npm pack && npm install -g ./agentbase-*.tgz
 gives the same `agentbase` command. During development you can skip the build and run the sources directly with
 `npm run cli -- <command>` and `npm start` (Node 22.18+ runs the TypeScript as is).
 
+## Linux package (no checkout, no root)
+
+`scripts/package-linux.sh` builds `release/agentbase-<version>-linux-x64.tar.gz`: the CLI and server with their production
+dependencies, a Node runtime, and `install.sh`. On a computer that has only the package:
+
+```bash
+tar -xzf agentbase-<version>-linux-x64.tar.gz
+cd agentbase-<version>-linux-x64
+./install.sh
+```
+
+`install.sh` puts the program in `~/.local/share/agentbase`, the `agentbase` command in `~/.local/bin`, and a systemd user
+service that starts the server at login and restarts it if it stops. Running it again upgrades. `uninstall.sh` removes the
+program and the service and keeps `~/.agentbase`; `uninstall.sh --purge` deletes that too. The first start runs `agentbase
+init` when there is no config yet.
+
+For a system-wide install on Debian or Ubuntu, `scripts/package-deb.sh` builds `release/agentbase_<version>_amd64.deb`:
+
+```bash
+sudo apt install ./agentbase_<version>_amd64.deb
+```
+
+It puts the command in `/usr/bin` and the program in `/opt/agentbase`, and enables the server for every user at their next
+login. Removing the package stops it; `apt purge` leaves each user's `~/.agentbase` alone. Use either the `.deb` or
+`install.sh` on a machine, not both: both define the same user service.
+
+## Windows package (no administrator rights)
+
+`scripts/package-windows.sh` builds `release/agentbase-<version>-win-x64.zip`: the CLI and server, the official Node.js
+Windows runtime for the same Node version (checked against Node's SHA-256 sums), and the install scripts. On the computer:
+
+1. Unzip it.
+2. Run `install.cmd`.
+
+`install.cmd` puts the program in `%LOCALAPPDATA%\Programs\agentbase`, adds its `bin` folder to the user PATH, and creates a
+scheduled task that starts the server at logon. The task restarts the server a minute after a failure, up to 999 times. The
+data folder `%USERPROFILE%\.agentbase` is kept by upgrades. `uninstall.cmd` removes the program, the task and the PATH entry;
+`uninstall.cmd -Purge` deletes the data folder too.
+
 ## Run the server as a service
 
 ### Linux (systemd user unit)

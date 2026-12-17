@@ -248,9 +248,19 @@ export const Config = z
   }));
 export type Config = z.output<typeof Config>;
 
-/** Reads config.json. It refuses a file readable or writable by anyone but its owner (mode looser than 0600), then parses it. */
-export function loadConfig(path: string): Config {
+/**
+ * Refuses a config file readable or writable by anyone but its owner (mode looser than 0600). Windows has no such mode bits:
+ * Node reports 0666 for an ordinary file there, so the check is skipped. The file sits in the user's profile, which only that
+ * user can read.
+ */
+export function checkConfigMode(path: string, platform: NodeJS.Platform = process.platform): void {
+  if (platform === "win32") return;
   const mode = statSync(path).mode & 0o777;
   if (mode & ~0o600) throw new Error(`${path} has mode ${mode.toString(8)}; it must be 0600 or stricter`);
+}
+
+/** Reads config.json, after checkConfigMode, then parses it. */
+export function loadConfig(path: string): Config {
+  checkConfigMode(path);
   return Config.parse(JSON.parse(readFileSync(path, "utf8")));
 }

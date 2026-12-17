@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs before removal. A removal stops the server for the user who ran apt and stops it at every later login.
+# An upgrade leaves it alone: postinst restarts it on the new version.
+set -e
+
+case "$1" in
+  remove)
+    systemctl --global disable agentbase.service >/dev/null 2>&1 || true
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && id "$SUDO_USER" >/dev/null 2>&1; then
+      USER_ID=$(id -u "$SUDO_USER")
+      if [ -S "/run/user/$USER_ID/bus" ]; then
+        runuser -u "$SUDO_USER" -- env XDG_RUNTIME_DIR="/run/user/$USER_ID" \
+          systemctl --user stop agentbase.service >/dev/null 2>&1 || true
+      fi
+    fi
+    ;;
+esac
+
+exit 0

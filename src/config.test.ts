@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { test } from "node:test";
-import { Config, loadConfig } from "./config.ts";
+import { checkConfigMode, Config, loadConfig } from "./config.ts";
 
 const withFile = (mode: number, body: object, run: (path: string) => void) => {
   const dir = mkdtempSync(join(tmpdir(), "agentbase-config-"));
@@ -60,6 +60,13 @@ test("a config file looser than 0600 is refused", () => {
 
 test("a 0600 config file loads", () => {
   withFile(0o600, { port: 4000 }, (path) => assert.equal(loadConfig(path).port, 4000));
+});
+
+test("on Windows the mode check is skipped: Node reports 0666 for a writable file there", () => {
+  withFile(0o666, { port: 4000 }, (path) => {
+    assert.doesNotThrow(() => checkConfigMode(path, "win32"));
+    assert.throws(() => checkConfigMode(path, "linux"), /must be 0600/);
+  });
 });
 
 // no numeric literal other than 0 and 1, and no URL or path, in src outside config.ts and the tests. Values live in the schema.

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs after install and upgrade. Every user gets the server at their next login. The user who ran apt, if logged in
+# now, gets it started at once. Nothing here fails the install: the service can always be started by hand.
+set -e
+
+case "$1" in
+  configure)
+    systemctl --global enable agentbase.service >/dev/null 2>&1 || true
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && id "$SUDO_USER" >/dev/null 2>&1; then
+      USER_ID=$(id -u "$SUDO_USER")
+      if [ -S "/run/user/$USER_ID/bus" ]; then
+        runuser -u "$SUDO_USER" -- env XDG_RUNTIME_DIR="/run/user/$USER_ID" \
+          sh -c 'systemctl --user daemon-reload && systemctl --user restart agentbase.service' >/dev/null 2>&1 || true
+      fi
+    fi
+    ;;
+esac
+
+exit 0
