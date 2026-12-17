@@ -9,7 +9,7 @@ import { SandboxGoneError, type SandboxAdapter } from "../ports.ts";
 import { addAgentSession, createDeviceMachine, createMachine, destroyMachine, getMachine, listSandboxMachines, putConnection, setMachineRunning, ConflictError, listMachines } from "../storage/store.ts";
 import { machineView } from "../storage/entities.ts";
 import { tempDb } from "../test-db.ts";
-import { pauseMachine, resumeMachine, syncMachineStates, type SessionDeps } from "./interactive.ts";
+import { deleteMachine, pauseMachine, resumeMachine, syncMachineStates, type SessionDeps } from "./interactive.ts";
 
 const KEY = randomBytes(32);
 const SANDBOX: SandboxRecord = { provider: "e2b", cpu: 2, memory_gib: 4, timeout_minutes: 10, image: null, connection: null };
@@ -21,6 +21,7 @@ function providerFake() {
   const gone = new Set<string>();
   let created = 0;
   let listFails = false;
+  let destroyFails = false;
   const adapter = {
     imageTag: "agentbase-test",
     async ensureImage() {},
@@ -34,6 +35,11 @@ function providerFake() {
     async suspend(id: string) {
       calls.push(`suspend:${id}`);
       states.set(id, "paused");
+    },
+    async destroy(id: string) {
+      calls.push(`destroy:${id}`);
+      if (destroyFails) throw new Error("provider refused the destroy");
+      states.delete(id);
     },
     async resume(id: string) {
       calls.push(`resume:${id}`);
@@ -52,6 +58,7 @@ function providerFake() {
   return {
     calls, states, gone, adapter: adapter as unknown as SandboxAdapter,
     failListing: () => { listFails = true; },
+    failDestroy: () => { destroyFails = true; },
   };
 }
 
@@ -161,6 +168,38 @@ test("sync marks a paused machine running when the provider runs it again", asyn
   await syncMachineStates(db, deps, user, 1_000_000);
 
   assert.equal(getMachine(db, user, "dev").state, "running");
+});
+
+test("delete destroys the sandbox at the provider, then the machine is gone", async (t) => {
+  const { db, user, deps, fake } = setup(t);
+  runningDev(db, user, fake);
+
+  await deleteMachine(db, deps, user, "dev");
+
+  assert.deepEqual(fake.calls, ["destroy:sbx-1"]);
+  assert.equal(fake.states.has("sbx-1"), false, "the provider no longer runs the sandbox");
+  assert.deepEqual(listMachines(db, user), []);
+});
+
+test("a delete the provider refuses keeps the machine live, so it can be deleted again", async (t) => {
+  const { db, user, deps, fake } = setup(t);
+  runningDev(db, user, fake);
+  fake.failDestroy();
+
+  await assert.rejects(deleteMachine(db, deps, user, "dev"), /provider refused/);
+
+  assert.equal(getMachine(db, user, "dev").state, "running");
+  assert.equal(getMachine(db, user, "dev").provider_sandbox_id, "sbx-1");
+  assert.equal(fake.states.has("sbx-1"), true, "the sandbox still runs, and the machine still points at it");
+});
+
+test("delete of a machine that never had a sandbox asks the provider nothing", async (t) => {
+  const { db, user, deps, fake } = setup(t);
+
+  await deleteMachine(db, deps, user, "dev");
+
+  assert.deepEqual(fake.calls, []);
+  assert.deepEqual(listMachines(db, user), []);
 });
 
 test("sync revives a destroyed machine whose provider sandbox still runs", async (t) => {
