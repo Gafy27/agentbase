@@ -21,3 +21,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 portable-pty = "0.9"
+tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+# The OS keychain holds the cloud refresh token: macOS Keychain, Windows Credential Manager, and the Secret Service on Linux.
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+base64 = "0.22"
+sha2 = "0.10"
+getrandom = "0.3"

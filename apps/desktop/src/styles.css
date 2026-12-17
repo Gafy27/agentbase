@@ -174,3 +174,9 @@ button.item:hover { background: var(--surface-2); }
 @media (prefers-reduced-motion: reduce) {
   .status-running .dot { animation: none; }
 }
+
+/* Cloud mode in the header: the account (or the sign-in in progress) and its one button; the sign-in choice sits in a dialog. */
+.cloud { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-family: var(--mono); font-size: 13px; color: var(--muted); }
+.cloud-account { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.cloud-choices { display: flex; flex-direction: column; gap: 8px; padding: 16px; }
+.cloud-note { margin: 0 0 4px; font-family: var(--mono); font-size: 13px; color: var(--muted); }

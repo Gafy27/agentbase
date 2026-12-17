@@ -1,9 +1,11 @@
-// The webview's only way to the API: a proxy that adds the owner's token. The token stays here. The webview sends a method and a path,
-// and gets back the status and the JSON body. Each reply is checked with zod on the webview side.
+// The webview's only way to the API: a proxy that adds the token. The token stays here. The webview sends a method and a path, and gets
+// back the status and the JSON body. Each reply is checked with zod on the webview side. In local mode the request goes to the local
+// server with the owner's token; in cloud mode it goes to the cloud server with the signed-in access token (see cloud.rs).
 
-use crate::config;
+use crate::{cloud, config};
 use serde::Serialize;
 use serde_json::Value;
+use tauri::AppHandle;
 
 /// The methods the API uses. Anything else is refused before a request is made.
 const METHODS: [&str; 3] = ["GET", "POST", "DELETE"];
@@ -30,14 +32,20 @@ fn request(method: &str, url: &str, token: &str) -> Result<reqwest::RequestBuild
 }
 
 #[tauri::command]
-pub async fn api_call(method: String, path: String, body: Option<Value>) -> Result<ApiReply, String> {
+pub async fn api_call(app: AppHandle, method: String, path: String, body: Option<Value>) -> Result<ApiReply, String> {
     check_path(&path)?;
-    let server = config::server()?;
-    let mut req = request(&method, &format!("{}{path}", server.url), &server.token)?;
+    let (base, token) = match cloud::bearer(&app).await? {
+        Some(target) => target,
+        None => {
+            let server = config::server()?;
+            (server.url, server.token)
+        }
+    };
+    let mut req = request(&method, &format!("{base}{path}"), &token)?;
     if let Some(body) = body {
         req = req.json(&body);
     }
-    let res = req.send().await.map_err(|e| format!("the agentbase API is not reachable at {}: {e}", server.url))?;
+    let res = req.send().await.map_err(|e| format!("the agentbase API is not reachable at {base}: {e}"))?;
     let status = res.status().as_u16();
     let text = res.text().await.map_err(|e| e.to_string())?;
     let body = serde_json::from_str(&text).unwrap_or(Value::Null);

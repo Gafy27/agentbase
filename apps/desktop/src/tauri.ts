@@ -7,7 +7,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { z } from "zod";
 import type { Method } from "./api/client.ts";
 import { EVENTS } from "./constants.ts";
-import { ApiReply, DesktopSettings, PtyData, PtyExit, SelectMachine } from "./schemas.ts";
+import { ApiReply, CloudProvider, CloudState, DesktopSettings, PtyData, PtyExit, SelectMachine } from "./schemas.ts";
 
 /** Calls a shell command, with its reply checked. A refused call is an Error with the shell's message. */
 async function call<T>(command: string, args: Record<string, unknown>, reply: z.ZodType<T>): Promise<T> {
@@ -31,6 +31,14 @@ export async function desktopSettings(): Promise<z.infer<typeof DesktopSettings>
   const text = await call("read_desktop_settings", {}, z.string().nullable());
   if (text === null) return null;
   return DesktopSettings.parse(JSON.parse(text));
+}
+
+/** Cloud mode: the state, and the browser sign-in and sign-out. The shell holds the tokens; the webview gets only CloudState. */
+export const cloudState = () => call("cloud_state", {}, CloudState);
+export const cloudSignIn = (provider: CloudProvider) => call("cloud_sign_in", { provider: CloudProvider.parse(provider) }, z.null());
+export const cloudSignOut = () => call("cloud_sign_out", {}, z.null());
+export async function listenCloudState(onState: (state: CloudState) => void): Promise<UnlistenFn> {
+  return listen(EVENTS.cloud, (e) => onState(CloudState.parse(e.payload)));
 }
 
 /** The tray's API state and sandboxes. It is the app's own summary, so the shell only shows it. */

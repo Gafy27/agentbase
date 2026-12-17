@@ -112,6 +112,23 @@ export const SelectMachine = z.string().min(1);
 /** The desktop.json file: where the agentbase source tree is, for the ADE terminals. */
 export const DesktopSettings = z.object({ agentbaseRepo: z.string().min(1) });
 
+/**
+ * Cloud mode as the shell reports it (src-tauri/src/cloud.rs). `local` is this computer's server; `cloud` is the signed-in account. No token
+ * is in it, and the shell never sends one. `configured` says a cloud block is in desktop.json; `pending` says a browser sign-in is waiting.
+ */
+export const CloudState = z.object({
+  mode: z.enum(["local", "cloud"]),
+  configured: z.boolean(),
+  pending: z.boolean(),
+  email: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type CloudState = z.infer<typeof CloudState>;
+
+/** The sign-in providers the Supabase project is set up with. */
+export const CloudProvider = z.enum(["github", "google"]);
+export type CloudProvider = z.infer<typeof CloudProvider>;
+
 /** A tool the person has enabled, or connected (GET /tools, GET /tools/connected): its Composio toolkit slug. */
 export const ToolRows = z.array(z.object({ tool: z.string().min(1) }));
 /** GET /tools/catalog: a toolkit Composio has, with its logo and a line about it when Composio gives them. */

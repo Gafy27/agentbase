@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Ades, ApiReply, Connector, DesktopSettings, Machine, PairingLink, PtyData, Subscriptions } from "./schemas.ts";
+import { Ades, ApiReply, CloudProvider, CloudState, Connector, DesktopSettings, Machine, PairingLink, PtyData, Subscriptions } from "./schemas.ts";
 
 test("a connector is a git forge only when the server says so", () => {
   assert.equal(Connector.parse({ name: "gitlab", connect: "secret", git: true }).git, true);
@@ -55,4 +55,16 @@ test("the ADE list: a paired app names its label, where it lists machines, its l
   assert.equal(list[2]!.kind, "terminal");
   assert.throws(() => Ades.parse([{ name: "t3", label: "T3 Code", kind: "pair", removeFrom: "x", scheme: "t3code" }]), "a paired app needs its desktop version or null");
   assert.throws(() => Ades.parse([{ name: "x", label: "X", kind: "host" }]), "an unknown kind is refused");
+});
+
+test("the cloud state the shell sends names the mode and the account, and no token", () => {
+  const state = { mode: "cloud", configured: true, pending: false, email: "a@example.com", error: null };
+  assert.deepEqual(CloudState.parse(state), state);
+  assert.throws(() => CloudState.parse({ ...state, mode: "remote" }));
+  assert.throws(() => CloudState.parse({ mode: "local", configured: true, pending: false, email: null }));
+});
+
+test("only the two sign-in providers the project has are offered", () => {
+  assert.equal(CloudProvider.parse("github"), "github");
+  assert.throws(() => CloudProvider.parse("gitlab"));
 });

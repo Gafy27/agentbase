@@ -4,14 +4,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api/index.ts";
 import { POLL_MS } from "./constants.ts";
-import { listenSelectMachine, setTrayStatus } from "./tauri.ts";
-import { Machines, type Machine } from "./schemas.ts";
+import { cloudState, listenCloudState, listenSelectMachine, setTrayStatus } from "./tauri.ts";
+import { CloudState, Machines, type Machine } from "./schemas.ts";
 import { MachinesView } from "./views/Machines.tsx";
 import { AgentsView } from "./views/Agents.tsx";
 import { RepositoriesView } from "./views/Repositories.tsx";
 import { ProvidersView } from "./views/Providers.tsx";
 import { ToolsView } from "./views/Tools.tsx";
 import { E2bField } from "./components/E2bField.tsx";
+import { CloudControl } from "./components/Cloud.tsx";
+import { Notice } from "./components/ui.tsx";
 
 // Each tab's grain sits in a different corner, as the landing page places its grain per card.
 const TABS = [
@@ -32,6 +34,9 @@ export default function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [apiState, setApiState] = useState<ApiState>("checking");
   const [machines, setMachines] = useState<{ data: Machine[] | undefined; error: string | undefined }>({ data: undefined, error: undefined });
+  const [cloud, setCloud] = useState<CloudState | undefined>(undefined);
+  const [notice, setNotice] = useState<string | undefined>(undefined);
+  const mode = cloud?.mode;
 
   const refresh = useCallback(async () => {
     try {
@@ -44,11 +49,24 @@ export default function App() {
     }
   }, []);
 
+  // The machines come from the server of the current mode, so a switch between local and cloud drops the old list and reloads.
   useEffect(() => {
+    setMachines({ data: undefined, error: undefined });
     void refresh();
     const timer = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, mode]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let live = true;
+    cloudState().then((state) => live && setCloud(state), (err: unknown) => live && setNotice(err instanceof Error ? err.message : String(err)));
+    void listenCloudState((state) => live && setCloud(state)).then((f) => (live ? (unlisten = f) : f()));
+    return () => {
+      live = false;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!machines.data) return;
@@ -76,7 +94,9 @@ export default function App() {
         <span className="chrome-squares" aria-hidden="true"><i /><i /><i /></span>
         <span className="brand">agentbase</span>
         <span className={`api api-${apiState}`}><i aria-hidden="true" />{API_TEXT[apiState]}</span>
+        <CloudControl cloud={cloud} onError={setNotice} />
       </header>
+      {(cloud?.error ?? notice) && <Notice tone="error">{cloud?.error ?? notice}</Notice>}
       <nav className="tabs" aria-label="Sections">
         {TABS.map((t, i) => (
           <button key={t.id} type="button" className="tab" aria-current={tab === t.id} onClick={() => setTab(t.id)}>

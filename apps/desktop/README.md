@@ -49,6 +49,23 @@ Adding an app: a folder with its artifact, probe, launch and pairing commands an
 - **No duplicated registries.** Providers, agents and forges come from the API, so one added to the server shows up here with no
   change. The few names and timings the app needs are in `src/constants.ts`. The ADEs are `apps/ade/ades.ts`. The dev port is read from
   `src-tauri/tauri.conf.json`. The shell's host and port defaults repeat the server's, because `init` writes only the token and seal key.
+- **Cloud mode** (Upgrade to cloud in the header). The app starts in local mode. Upgrade opens the browser sign-in (GitHub or Google, PKCE)
+  and the browser returns through the app's link scheme. The shell exchanges the code, keeps the refresh token in the OS keychain and the
+  access token in memory, and sends API calls to the cloud server while signed in. Sign out deletes the keychain item and returns to local
+  mode. Local mode sends nothing to the cloud. Cloud needs a `cloud` block in `desktop.json`:
+
+  ```json
+  { "agentbaseRepo": "/absolute/path/to/agentbase",
+    "cloud": {
+      "serverUrl": "https://agentbase.example.com",
+      "supabaseUrl": "https://<project>.supabase.co",
+      "publishableKey": "<the project's publishable key>",
+      "scheme": "agentbase"
+    } }
+  ```
+
+  `scheme` must match the deep-link scheme in `src-tauri/tauri.conf.json` (`plugins.deep-link.desktop.schemes`), and the redirect
+  `<scheme>://auth/callback` must be on the Supabase project's allowed list. The URLs must be https. Without the block, Upgrade is off.
 - **Logos** are in `src/assets/logos`: the agent marks from the Lobe icon set (MIT), GitHub, GitLab and Bitbucket from Simple Icons (CC0),
   and the sandbox providers' own marks (see NOTICE). A provider with no logo file shows its name alone.
 - Keys and tokens are typed into hidden fields, cleared from the form before the request is awaited, and never shown again.

@@ -37,5 +37,14 @@
     "resources": {
       "resources/agentbase": "agentbase"
     }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "agentbase"
+        ]
+      }
+    }
   }
 }
