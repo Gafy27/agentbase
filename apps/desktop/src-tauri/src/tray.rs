@@ -1,10 +1,12 @@
-// The menu-bar (tray) icon and its menu. The webview sends the API state and each machine's state (tray_status), and the menu is rebuilt
-// from it. Picking a machine shows the window and tells the webview which machine it was.
+// The menu-bar (tray) icon and its menu. The webview sends the API state and each machine's state (tray_status) on every poll, and the
+// menu is rebuilt only when that changed: replacing a menu every few seconds leaks on some Linux desktops and can close a menu the person
+// has open. Picking a machine shows the window and tells the webview which machine it was.
 
 use serde::Deserialize;
 use tauri::menu::{Menu, MenuBuilder, MenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
-use tauri::{AppHandle, Emitter, Manager, Result};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, Result, State};
 
 pub const TRAY_ID: &str = "main";
 pub const SELECT_EVENT: &str = "select-machine";
@@ -13,18 +15,22 @@ const SHOW_ID: &str = "show";
 const QUIT_ID: &str = "quit";
 const WINDOW_LABEL: &str = "main";
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayMachine {
     name: String,
     state: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub struct TrayStatus {
     api: String,
     machines: Vec<TrayMachine>,
 }
+
+/// The status the menu shows now. None until the webview first sends one.
+#[derive(Default)]
+pub struct Shown(Mutex<Option<TrayStatus>>);
 
 fn build_menu(app: &AppHandle, status: &TrayStatus) -> Result<Menu<tauri::Wry>> {
     let mut menu = MenuBuilder::new(app).item(&MenuItem::with_id(app, "api", format!("API: {}", status.api), false, None::<&str>)?);
@@ -40,8 +46,10 @@ fn build_menu(app: &AppHandle, status: &TrayStatus) -> Result<Menu<tauri::Wry>> 
     menu.build()
 }
 
-fn show_window(app: &AppHandle) {
+/// Brings the window back: shown, out of the dock or taskbar if it was minimized, and in front.
+pub fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+        let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     }
@@ -74,8 +82,14 @@ pub fn install(app: &AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn tray_status(app: AppHandle, status: TrayStatus) -> std::result::Result<(), String> {
+pub fn tray_status(app: AppHandle, shown: State<Shown>, status: TrayStatus) -> std::result::Result<(), String> {
+    let mut shown = shown.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if shown.as_ref() == Some(&status) {
+        return Ok(());
+    }
     let tray: TrayIcon = app.tray_by_id(TRAY_ID).ok_or_else(|| "no menu-bar icon".to_string())?;
     let menu = build_menu(&app, &status).map_err(|e| e.to_string())?;
-    tray.set_menu(Some(menu)).map_err(|e| e.to_string())
+    tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+    *shown = Some(status);
+    Ok(())
 }

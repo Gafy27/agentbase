@@ -180,3 +180,8 @@ button.item:hover { background: var(--surface-2); }
 .cloud-account { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
 .cloud-choices { display: flex; flex-direction: column; gap: 8px; padding: 16px; }
 .cloud-note { margin: 0 0 4px; font-family: var(--mono); font-size: 13px; color: var(--muted); }
+
+/* The window after a render error (components/Crash.tsx). */
+.crash { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+.crash-hint { margin: 0; color: var(--muted); }
+.crash .btn { align-self: flex-start; }

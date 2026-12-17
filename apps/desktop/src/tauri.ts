@@ -55,6 +55,17 @@ export const ptyWrite = (id: number, data: Uint8Array) => call("pty_write", { id
 export const ptyResize = (id: number, cols: number, rows: number) => call("pty_resize", { id: TerminalId.parse(id), cols: z.number().int().positive().parse(cols), rows: z.number().int().positive().parse(rows) }, z.null());
 export const ptyClose = (id: number) => call("pty_close", { id: TerminalId.parse(id) }, z.null());
 
+/** The bytes of a standard base64 string. */
+export function fromBase64(text: string): Uint8Array {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** Writes an error the page did not handle to the shell's log (desktop.log in the data folder). It never throws. */
+export const logError = (message: string) => call("log_error", { message: z.string().parse(message) }, z.null()).catch(() => undefined);
+
 export interface PtyHandlers {
   onData: (id: number, data: Uint8Array) => void;
   onExit: (id: number, code: number | null) => void;
@@ -63,7 +74,7 @@ export interface PtyHandlers {
 export async function listenPty(handlers: PtyHandlers): Promise<UnlistenFn[]> {
   const data = await listen(EVENTS.ptyData, (e) => {
     const d = PtyData.parse(e.payload);
-    handlers.onData(d.id, Uint8Array.from(d.data));
+    handlers.onData(d.id, fromBase64(d.data));
   });
   const exit = await listen(EVENTS.ptyExit, (e) => {
     const x = PtyExit.parse(e.payload);

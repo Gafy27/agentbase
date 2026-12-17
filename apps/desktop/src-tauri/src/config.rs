@@ -22,7 +22,8 @@ struct ServerFile {
     port: Option<u16>,
 }
 
-fn data_dir() -> PathBuf {
+/// The data folder the CLI uses. The shell's log is kept there too (log.rs).
+pub fn data_dir() -> PathBuf {
     match std::env::var_os(HOME_ENV) {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => std::env::home_dir().unwrap_or_default().join(DATA_DIR),
