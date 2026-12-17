@@ -4,6 +4,7 @@ mod api;
 mod cloud;
 mod config;
 mod pty;
+mod server;
 mod tray;
 
 use tauri::WindowEvent;
@@ -21,6 +22,7 @@ pub fn run() {
         .manage(cloud::Cloud::default())
         .setup(|app| {
             tray::install(app.handle())?;
+            server::ensure_installed(app.handle());
             // In a debug build the scheme is registered with the OS at run time; an installed build registers it from its bundle.
             #[cfg(all(debug_assertions, any(windows, target_os = "linux")))]
             app.deep_link().register_all()?;
