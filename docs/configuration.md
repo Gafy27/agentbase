@@ -119,11 +119,13 @@ A block with a value the schema refuses stops the server at start, or fails the 
 
 T3 Code pairs with a relay on `127.0.0.1` instead of the sandbox's published port. The relay holds the connection to the sandbox only while the user is active, so the sandbox can pause (see [`src/ades/t3/relay/index.ts`](../src/ades/t3/relay/index.ts)).
 
+The relay also sets each T3 project's thread default to `worktree`, once per project, so every new thread runs in its own git worktree and branch. It sets it when the project first shows in T3's shell, and records the ids it set in the sandbox's `*.projects.json` file, so a later choice in T3 Code is kept. A project folder that is not a git repository keeps the folder itself. Threads started with the T3 CLI follow the same default.
+
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | `true`: the relay serves the `testedVersions` of T3 Code. `"any"`: every version. `false`: no relay. |
 | `portBase` | `37800` | The first port a sandbox's relay takes. A sandbox keeps its port, and no port is given to another sandbox, even after the sandbox is deleted. |
-| `testedVersions` | `["0.1.13"]` | The T3 Code versions the relay is used with. |
+| `testedVersions` | `["0.1.13", "0.1.16"]` | The T3 Code versions the relay is used with. |
 | `idleMs` | `90000` | The relay holds the sandbox this long after the last user action or orchestration state change, then asks T3 whether an agent works. T3 Code's own calls (reports, background probes, subscriptions, reads) do not count. |
 | `busyRecheckMs` | `30000` | While an agent works, the relay checks again this long after the last check found one. The sandbox is held meanwhile. |
 | `pingMs` / `silenceMs` | `10000` / `30000` | How often a held socket is pinged, and how long silence means it is dead. `silenceMs` must be longer than `pingMs`. |

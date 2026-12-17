@@ -22,7 +22,7 @@ const RelaySettingsSchema = z
     /** The first port a sandbox's relay may take. Each sandbox keeps its own, and no port is given to another sandbox, even after the sandbox is deleted. */
     portBase: Positive.max(MAX_PORT).default(37800),
     /** The desktop app versions the relay is used with, unless `enabled` is "any". */
-    testedVersions: z.array(z.string().regex(/^\d+\.\d+\.\d+$/)).min(1).default(["0.1.13"]),
+    testedVersions: z.array(z.string().regex(/^\d+\.\d+\.\d+$/)).min(1).default(["0.1.13", "0.1.16"]),
     /** The relay holds the sandbox this long after the last user action or orchestration state change, then releases it unless an agent works. */
     idleMs: Positive.default(90000),
     /** While an agent works, the relay checks again this long after the last check found one, before it releases the sandbox. */

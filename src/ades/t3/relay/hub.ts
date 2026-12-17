@@ -10,6 +10,7 @@ import { MAX_PORT } from "../../../config.ts";
 import type { RelaySettings } from "../settings.ts";
 import { open, seal } from "../../../credentials/vault.ts";
 import { Credential, startRelay, type Relay, type RelayOps } from "./relay.ts";
+import { AppliedProjects } from "./projects.ts";
 
 /** Files that hold a credential or the port list: readable only by this user. */
 const PRIVATE_MODE = 0o600;
@@ -52,7 +53,7 @@ export class RelayHub {
   async start(sandbox: string, upstream: string, ops: RelayOps): Promise<Relay> {
     const port = await this.portOf(sandbox);
     await this.stop(sandbox);
-    const relay = await startRelay({ port, upstream, settings: this.settings, callMs: this.callMs, ops, store: this.store(sandbox) });
+    const relay = await startRelay({ port, upstream, settings: this.settings, callMs: this.callMs, ops, store: this.store(sandbox), projects: this.projectStore(sandbox) });
     this.running.set(sandbox, relay);
     return relay;
   }
@@ -115,6 +116,25 @@ export class RelayHub {
       save: async (credential: Credential): Promise<void> => {
         await mkdir(this.dir, { recursive: true });
         await writeFile(`${file}.tmp`, seal(this.key, JSON.stringify(credential)), { mode: PRIVATE_MODE });
+        await rename(`${file}.tmp`, file);
+      },
+    };
+  }
+
+  /** The ids of the projects whose thread default the relay has set on this sandbox (projects.ts). A list that cannot be read is empty. */
+  private projectStore(sandbox: string) {
+    const file = join(this.dir, `${createHash("sha256").update(sandbox).digest("hex")}.projects.json`);
+    return {
+      load: async (): Promise<string[]> => {
+        try {
+          return AppliedProjects.parse(JSON.parse(await readFile(file, "utf8")));
+        } catch {
+          return [];
+        }
+      },
+      save: async (ids: string[]): Promise<void> => {
+        await mkdir(this.dir, { recursive: true });
+        await writeFile(`${file}.tmp`, JSON.stringify(ids), { mode: PRIVATE_MODE });
         await rename(`${file}.tmp`, file);
       },
     };

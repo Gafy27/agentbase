@@ -48,6 +48,7 @@ test("the relay is used for the tested desktop versions only, unless enabled is 
   const dir = mkdtempSync(join(tmpdir(), "relay-hub-"));
   try {
     assert.equal(hubIn(dir).takes("0.1.13"), true);
+    assert.equal(hubIn(dir).takes("0.1.16"), true);
     assert.equal(hubIn(dir).takes("0.1.12"), false);
     const any = t3Relay(Config.parse({ ades: { t3: { relay: { enabled: "any" } } } }));
     assert.equal(hubIn(dir, any).takes("0.1.12"), true);

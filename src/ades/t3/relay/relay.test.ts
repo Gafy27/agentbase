@@ -42,6 +42,9 @@ async function fakeT3(options: { tokenSeconds?: number } = {}) {
   let shellReads = 0;
   let shellStatus = 200;
   let threads: unknown[] = [];
+  let projects: { id: string }[] = [];
+  /** The `projects.mutate` commands T3 received, in order. */
+  const mutations: unknown[] = [];
   let base = "";
 
   const bearer = (req: IncomingMessage): string | null => /^DPoP (\S+)$/.exec(req.headers.authorization ?? "")?.[1] ?? null;
@@ -117,8 +120,12 @@ async function fakeT3(options: { tokenSeconds?: number } = {}) {
         const frame = JSON.parse(data.toString());
         if (frame._tag !== "Request") return;
         // The shell's subscription is answered with its snapshot. Its changes come by broadcast.
-        if (frame.tag === "orchestration.subscribeShell") ws.send(JSON.stringify({ _tag: "Chunk", requestId: frame.id, values: [] }));
-        else ws.send(JSON.stringify({ _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: frame.tag } }));
+        if (frame.tag === "orchestration.subscribeShell") {
+          ws.send(JSON.stringify({ _tag: "Chunk", requestId: frame.id, values: [{ kind: "snapshot", snapshot: { threads, projects } }] }));
+          return;
+        }
+        if (frame.tag === "projects.mutate") mutations.push(frame.payload);
+        ws.send(JSON.stringify({ _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: frame.tag } }));
       });
       ws.on("close", () => sockets.delete(ws));
     });
@@ -144,6 +151,12 @@ async function fakeT3(options: { tokenSeconds?: number } = {}) {
     setShellStatus(status: number): void {
       shellStatus = status;
     },
+    /** The projects T3's shell snapshot names now. */
+    setProjects(list: { id: string }[]): void {
+      projects = list;
+    },
+    /** The `projects.mutate` commands T3 has received. */
+    mutations: () => [...mutations],
     /** Sends an agent event to every open socket. */
     broadcast: (frame: object) => sockets.forEach((ws) => ws.send(JSON.stringify(frame))),
     /** A pairing credential, as the pairing command prints it. */
@@ -191,8 +204,15 @@ async function startAgainst(fake: Awaited<ReturnType<typeof fakeT3>>, relay: Rec
       saved = credential;
     },
   };
-  const handle = await startRelay({ port: await freePort(), upstream: fake.url, settings: settings(relay), callMs, ops, store });
-  return { relay: handle, calls };
+  let appliedProjects: string[] = [];
+  const projects = {
+    load: async () => appliedProjects,
+    save: async (ids: string[]) => {
+      appliedProjects = ids;
+    },
+  };
+  const handle = await startRelay({ port: await freePort(), upstream: fake.url, settings: settings(relay), callMs, ops, store, projects });
+  return { relay: handle, calls, appliedProjects: () => [...appliedProjects] };
 }
 
 /** Pairs T3 Code the way the desktop app does: trades the one-time code for the relay's token. */
@@ -484,6 +504,36 @@ test("with no upstream socket open the relay holds nothing, so it does not ask t
     await sleep(IDLE_MS * 2);
     assert.equal(fake.requests(), seen, "the sandbox is not woken to be checked");
     assert.equal(fake.shellReads(), reads);
+  } finally {
+    await relay.close();
+    await fake.close();
+  }
+});
+
+test("a project in the shell gets the worktree thread default once, its answer stays from T3 Code, and a project already set is not asked again", async () => {
+  const fake = await fakeT3();
+  fake.setProjects([{ id: "p1" }]);
+  const { relay, appliedProjects } = await startAgainst(fake);
+  try {
+    const { socket } = await connectT3Code(relay);
+    const fromT3: { requestId?: unknown }[] = [];
+    socket.on("message", (data: RawData) => fromT3.push(JSON.parse(data.toString())));
+    socket.send(request("s1", "orchestration.subscribeShell"));
+    await until(() => appliedProjects().includes("p1"));
+    assert.equal(fake.mutations().length, 1);
+    const first = fake.mutations()[0] as { type: string; commandId: string; projectId: string; defaultThreadEnvMode: string };
+    assert.equal(first.type, "project.update");
+    assert.equal(typeof first.commandId, "string");
+    assert.equal(first.projectId, "p1");
+    assert.equal(first.defaultThreadEnvMode, "worktree");
+    assert.ok(!fromT3.some((frame) => String(frame.requestId).startsWith("agentbase-default-")), "T3 Code is not sent the relay's own answer");
+
+    fake.setProjects([{ id: "p1" }, { id: "p2" }]);
+    socket.send(request("s2", "orchestration.subscribeShell"));
+    await until(() => appliedProjects().includes("p2"));
+    assert.equal(fake.mutations().length, 2, "p1 is not set again");
+    assert.equal((fake.mutations()[1] as { projectId: string }).projectId, "p2");
+    socket.close();
   } finally {
     await relay.close();
     await fake.close();

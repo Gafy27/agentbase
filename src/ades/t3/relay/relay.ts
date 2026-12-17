@@ -11,6 +11,7 @@ import type { RelaySettings } from "../settings.ts";
 import { newKey, proof } from "./dpop.ts";
 import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, DEFAULT_TOKEN_SCOPE, dieExit, JsonObject, LOCAL_QUERY, parsePairingOutput, Paths, Refusal, RPC_PROTOCOL, RPC_PROTOCOL_HEADER, Shell, TOKEN_EXCHANGE, TokenAnswer, TokenForm } from "./protocol.ts";
 import { countWorking, isOrchestrationStream, isUserAction } from "./classify.ts";
+import { projectDefaultFrame, projectIdsIn } from "./projects.ts";
 
 const LOOPBACK = "127.0.0.1";
 /** The form field the relay names itself by in a token exchange. It is for T3's log, not a credential. */
@@ -52,6 +53,8 @@ interface RelayOptions {
   ops: RelayOps;
   /** Where the credential is kept between starts. */
   store: { load(): Promise<Credential | null>; save(credential: Credential): Promise<void> };
+  /** Where the ids of the projects whose default the relay has set are kept between starts (projects.ts). */
+  projects: { load(): Promise<string[]>; save(ids: string[]): Promise<void> };
 }
 
 export interface Relay {
@@ -78,6 +81,8 @@ interface Pipe {
   heard: number;
   /** This socket's messages, handled one at a time, in order. */
   queue: Promise<void>;
+  /** Project-default requests the relay sent upstream, by request id, with the project each one sets (projects.ts). */
+  defaults: Map<string, string>;
 }
 
 const Id = z.union([z.string(), z.number()]);
@@ -134,7 +139,7 @@ function refuse(socket: Duplex, status: number, text: string): void {
 
 /** Starts the relay: pairs with T3 (or renews the stored token), reads what T3 Code is shown while the sandbox sleeps, and listens. */
 export async function startRelay(options: RelayOptions): Promise<Relay> {
-  const { port, upstream, settings, callMs, ops, store } = options;
+  const { port, upstream, settings, callMs, ops, store, projects: projectStore } = options;
   const base = `http://${LOOPBACK}:${port}`;
   const pairingMs = settings.pairingTtlMinutes * MS_PER_MINUTE;
   const clientTokenMs = settings.clientTokenSeconds * MS_PER_SECOND;
@@ -151,6 +156,8 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   const clientTokens = new Map<string, number>();
   const tickets = new Map<string, number>();
   const pipes = new Set<Pipe>();
+  /** The projects whose default the relay has set (projects.ts), kept with the store so a restart does not set them again. */
+  const applied = new Set<string>(await projectStore.load());
 
   /**
    * The last user action (a request for work from T3 Code, or a write over HTTP) and the last orchestration state change. Only these two
@@ -361,13 +368,24 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     await opened;
   }
 
-  /** Forwards what T3 sends. Only a change in an orchestration stream holds the sandbox: its snapshot, and the answers, do not. */
+  /**
+   * Forwards what T3 sends. Only a change in an orchestration stream holds the sandbox: its snapshot, and the answers, do not. The answers
+   * to the relay's own project-default requests are not forwarded: T3 Code did not ask for them. A shell snapshot names the projects the
+   * relay has not set the default on yet, and it asks for those (projects.ts).
+   */
   function fromUp(pipe: Pipe, data: RawData, binary: boolean): void {
     const now = Date.now();
     pipe.heard = now;
-    for (const frame of frames(data, binary)) {
+    const sent = frames(data, binary);
+    const kept = new Set<object>();
+    for (const frame of sent) {
       if (frame.requestId === undefined) continue;
       const id = String(frame.requestId);
+      if (frame._tag === "Exit" && pipe.defaults.has(id)) {
+        settleDefault(pipe, id, (frame as { exit?: { _tag?: unknown } }).exit?._tag === "Success");
+        kept.add(frame);
+        continue;
+      }
       if (frame._tag === "Exit") {
         pipe.pending.delete(id);
         pipe.streams.delete(id);
@@ -377,9 +395,41 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
         if (seen > 0) lastState = now;
         pipe.streams.set(id, seen + 1);
       }
+      if (frame._tag === "Chunk") offerDefaults(pipe, projectIdsIn((frame as { values?: unknown }).values));
     }
-    if (pipe.down.readyState === WebSocket.OPEN) pipe.down.send(data, { binary });
+    if (kept.size === 0) {
+      if (pipe.down.readyState === WebSocket.OPEN) pipe.down.send(data, { binary });
+    } else {
+      const rest = sent.filter((frame) => !kept.has(frame));
+      if (rest.length > 0 && pipe.down.readyState === WebSocket.OPEN) pipe.down.send(JSON.stringify(rest.length === 1 ? rest[0] : rest));
+    }
     maybeResync(pipe);
+  }
+
+  /** Asks T3 to set the project default on each project the shell names that the relay has not set it on, once per socket at a time. */
+  function offerDefaults(pipe: Pipe, projectIds: string[]): void {
+    if (pipe.up?.readyState !== WebSocket.OPEN) return;
+    const asking = new Set(pipe.defaults.values());
+    for (const projectId of projectIds) {
+      if (applied.has(projectId) || asking.has(projectId)) continue;
+      const requestId = `agentbase-default-${randomBytes(RANDOM_BYTES).toString("hex")}`;
+      pipe.defaults.set(requestId, projectId);
+      asking.add(projectId);
+      pipe.up.send(projectDefaultFrame(requestId, projectId));
+    }
+  }
+
+  /** The answer to a project-default request: a success marks the project, and a failure is asked again at the next snapshot. */
+  function settleDefault(pipe: Pipe, requestId: string, succeeded: boolean): void {
+    const projectId = pipe.defaults.get(requestId);
+    pipe.defaults.delete(requestId);
+    if (projectId === undefined) return;
+    if (!succeeded) {
+      console.log(`t3 relay: T3 did not set the thread default on project ${projectId}; it will ask again`);
+      return;
+    }
+    applied.add(projectId);
+    projectStore.save([...applied]).catch((err: unknown) => console.log(`t3 relay: could not save the projects it set: ${err instanceof Error ? err.message : String(err)}`));
   }
 
   /** Closes a resynced downstream socket once its pending requests are answered, or at its deadline. */
@@ -429,7 +479,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
 
   /** A downstream socket: its messages are relayed in order, once its upstream socket is open. */
   function attach(down: WebSocket, params: URLSearchParams): void {
-    const pipe: Pipe = { down, up: null, params, pending: new Set(), streams: new Map(), resync: false, deadline: 0, heard: Date.now(), queue: Promise.resolve() };
+    const pipe: Pipe = { down, up: null, params, pending: new Set(), streams: new Map(), resync: false, deadline: 0, heard: Date.now(), queue: Promise.resolve(), defaults: new Map() };
     const run = (task: () => Promise<void>): void => {
       pipe.queue = pipe.queue.then(task).catch(() => closeOffline(down));
     };
