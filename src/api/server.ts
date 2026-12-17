@@ -325,11 +325,11 @@ async function keepRunningAdeLogins(c: Ctx): Promise<void> {
 
 /**
  * What GET /ades lists for one ADE: its name, label and kind. A paired app also has where it lists machines (for a delete's note), the
- * scheme its pairing link uses (what the desktop app may open), and the version of its desktop app on this computer (null when none).
+ * scheme its pairing link uses (what the desktop app may open), where in the app the link is pasted when it is not opened, and the version of its desktop app on this computer (null when none).
  */
 async function adeView(def: AdeDef, cfg: Config) {
   if (def.kind === "terminal") return { name: def.name, label: def.label, kind: def.kind };
-  return { name: def.name, label: def.label, kind: def.kind, removeFrom: def.removeFrom, scheme: def.scheme, desktop: await def.desktopVersion(settingsOf(def, cfg)) };
+  return { name: def.name, label: def.label, kind: def.kind, removeFrom: def.removeFrom, scheme: def.scheme, pasteInto: def.pasteInto ?? null, desktop: await def.desktopVersion(settingsOf(def, cfg)) };
 }
 
 /** Installs (or only pairs) a paired ADE on the machine named in the path, and records the pairing. The link goes back to the caller only. */

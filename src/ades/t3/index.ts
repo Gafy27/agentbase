@@ -43,7 +43,8 @@ export const t3: ServiceAdeDef = {
   removeFrom: "Settings → Environments",
   // Builds before agentbase was open-sourced named the unit after InstaBox and put the probe in InstaBox's activity directory everywhere.
   legacy: { units: ["t3-instabox"], probeDirs: ["/usr/local/lib/instabox/activity.d"] },
-  artifact: (version: Version) => `t3-${version}-linux-x64.tar.gz`,
+  arches: ["x64"],
+  artifact: (version: Version, arch) => `t3-${version}-linux-${arch}.tar.gz`,
   binary: "t3",
   probe: await readFile(PROBE, "utf8"),
   probeRuntime: "node",

@@ -18,7 +18,8 @@ const def: ServiceAdeDef = {
   removeFrom: "Settings",
   defaults: DEFAULTS,
   scheme: "demo",
-  artifact: (v) => `demo-${v}.tar.gz`,
+  arches: ["x64"],
+  artifact: (v, arch) => `demo-${v}-${arch}.tar.gz`,
   binary: "demo",
   ready: "userdata/server-runtime.json",
   probe: 'console.log(JSON.stringify({ busy: false, reason: "idle" }))\n',
@@ -93,11 +94,23 @@ test("the install step downloads the artifact, checks it, and unpacks it under t
   for (const want of [
     "v=0.1.12",
     `${svc.prefix}/$v/demo`,
-    `https://github.com/pingdotgg/t3code/releases/download/v0.1.12/demo-0.1.12.tar.gz`,
+    "x86_64|amd64) file='demo-0.1.12-x64.tar.gz'",
+    `https://github.com/pingdotgg/t3code/releases/download/v0.1.12/$file`,
     "SHA256SUMS",
     "sha256sum -c",
     `-C "${svc.prefix}/$v" --strip-components=1`,
   ]) assert.ok(s.includes(want), `missing ${want}`);
+});
+
+test("the install step picks the build for the sandbox's architecture, refuses one it has none for, and reads the named checksum list", () => {
+  const multi: ServiceAdeDef = { ...def, arches: ["x64", "arm64"], artifact: (_v, arch) => `demo-linux-${arch}.tar.gz`, checksums: "demo-sums.txt" };
+  const s = installScript(multi, svc, V("0.1.12"));
+  assert.ok(s.includes("x86_64|amd64) file='demo-linux-x64.tar.gz'"));
+  assert.ok(s.includes("aarch64|arm64) file='demo-linux-arm64.tar.gz'"));
+  assert.ok(s.includes("has no build for this machine's architecture ($machine): it has x64, arm64"));
+  assert.ok(s.includes('"$tmp/demo-sums.txt" "https://github.com/pingdotgg/t3code/releases/download/v0.1.12/demo-sums.txt"'));
+  assert.ok(!s.includes("SHA256SUMS"), "a named checksum list replaces the default one");
+  assert.ok(!installScript(def, svc, V("0.1.12")).includes("aarch64"), "an ADE with only an x64 build refuses arm64");
 });
 
 test("the stage step waits for an idle ADE before it writes anything, and checks the link only with a version", () => {

@@ -357,3 +357,15 @@ Not done (the design's later phases):
 - Folding `apps/ade` into the main CLI (section 4.7).
 - The mark generalization (`ades` with versions). Terminal ADEs join it only when they have something to track, which is Phase 1's version tracking.
 
+
+### Orca, built as a paired app (2026-12-17)
+
+Orca is in the registry as a **`pair`** ADE (`src/ades/orca/`), not the ssh-host kind this design proposed, and it works on every provider
+that publishes a port, not only InstaBox. Orca now ships a headless Linux server (`orca-ide serve`, a server-only tarball with its own
+Node) and pairs a desktop with `orca-ide pair --address <url>`, whose link carries the server's WebSocket endpoint, a device token and the
+server's public key. That is the T3 machinery: agentbase installs the desktop app's version (checksummed, x64 or arm64), runs it as the
+service with `--allow-public --no-pairing` and no `--supervise`, publishes the port, and returns the link. Orca does not open its own
+pairing links, so the desktop app shows the link to paste into Settings → Remote Orca Servers → Add Server. The idle probe is InstaADE's
+rules in Node. Checked here against Orca 1.4.313: install, start, pair, probe, and a client pairing with the link and reaching the
+server. Not checked: a live provider's proxy carrying Orca's WebSocket (T3 already relies on the same), and the Orca desktop app adding
+the server (it needs a computer with Orca on it). Desktop version detection covers macOS and Linux, as T3's does.

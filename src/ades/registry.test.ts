@@ -16,8 +16,8 @@ test("every ADE is one of the kinds the registry knows, and no two share a name"
   assert.throws(() => AdeKind.parse("host"), "a kind that is not built is refused");
 });
 
-test("the paired apps are T3 Code; the terminal ADEs are Herdr and Amp, each a validated definition", () => {
-  assert.deepEqual(PAIR_ADES.map((a) => a.name), ["t3"]);
+test("the paired apps are T3 Code and Orca; the terminal ADEs are Herdr and Amp, each a validated definition", () => {
+  assert.deepEqual(PAIR_ADES.map((a) => a.name), ["t3", "orca"]);
   assert.deepEqual(TERMINAL_ADES.map((a) => a.name), ["herdr", "amp"]);
   for (const def of TERMINAL_ADES) assert.deepEqual(TerminalAde.parse(def), def);
   assert.throws(() => TerminalAde.parse({ name: "x", label: "X", kind: "terminal", install: "true", launch: "x", extra: 1 }), "an unknown key is refused");
@@ -26,7 +26,7 @@ test("the paired apps are T3 Code; the terminal ADEs are Herdr and Amp, each a v
 
 test("an ADE is found by name within its kind, and an unknown name lists the ones there are", () => {
   assert.equal(pairAdeNamed("t3").kind, "pair");
-  assert.throws(() => pairAdeNamed("herdr"), /no paired ADE named herdr: the ones there are t3/);
+  assert.throws(() => pairAdeNamed("herdr"), /no paired ADE named herdr: the ones there are t3, orca/);
   assert.equal(terminalAdeNamed("amp").name, "amp");
   assert.throws(() => terminalAdeNamed("t3"), /the ones there are herdr, amp/);
   assert.equal(PairAdeName.safeParse("t3").success, true);

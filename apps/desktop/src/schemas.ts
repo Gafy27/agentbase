@@ -22,13 +22,16 @@ export type Machine = z.infer<typeof Machine>;
 
 /**
  * GET /ades: an ADE the server runs, by its kind. A paired app is installed and paired from the desktop app: it names where it lists machines,
- * the scheme of its pairing link (the only link the app opens besides web links), and the version of its desktop app here (null when none).
+ * the scheme of its pairing link (the only link the app opens besides web links), where the link is pasted when the ADE does not open it,
+ * and the version of its desktop app here (null when none).
  * A terminal ADE is opened in a terminal on this computer.
  */
 export const Ade = z.discriminatedUnion("kind", [
   z.object({
     name: z.string().min(1), label: z.string().min(1), kind: z.literal("pair"),
     removeFrom: z.string().min(1), scheme: z.string().regex(/^[a-z][a-z0-9+.-]*$/), desktop: z.string().nullable(),
+    // Where in the ADE the link is pasted, for one that does not open its own links (Orca); null: the link is opened.
+    pasteInto: z.string().min(1).nullable().default(null),
   }),
   z.object({ name: z.string().min(1), label: z.string().min(1), kind: z.literal("terminal") }),
 ]);

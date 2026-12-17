@@ -143,6 +143,13 @@ export function stillListed(machine: MachineT, ades: Ade[] | undefined): string[
   });
 }
 
+/** What the pairing dialog says: where to paste the link for an ADE that takes it pasted, else that the link opens once on this computer. */
+export function pasteHint(pairing: { label: string; pasteInto: string | null }): string {
+  return pairing.pasteInto
+    ? `In ${pairing.label}, open ${pairing.pasteInto} and paste this link. It gives access to this machine, so keep it to yourself. Pairing again replaces it.`
+    : "Open this link on this computer. It works once, then expires.";
+}
+
 /** The tool entry's status on a machine, as the server last synced it: a failure, or when it synced and what it left alone. */
 export function toolSyncLine(sync: MachineT["tool_sync"]): string {
   if (!sync) return "Not synced yet";
@@ -159,7 +166,7 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState<string | null>(null);
   // The pairing link is opened in the browser. It is shown here, once, only when the browser cannot be opened with it: it is not stored or logged.
-  const [pairing, setPairing] = useState<{ label: string; link: string } | null>(null);
+  const [pairing, setPairing] = useState<{ label: string; link: string; pasteInto: string | null } | null>(null);
   const [copied, setCopied] = useState(false);
   const [powering, setPowering] = useState(false);
   const repo = settings.data?.agentbaseRepo;
@@ -195,10 +202,15 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
     try {
       const reply = await api.call("POST", `/machines/${seg(machine.name)}/${kind}`, PairingLink, { ade: ade.name });
       onChanged();
+      if (ade.pasteInto) {
+        // An ADE that does not open its own pairing links from the system (Orca) takes the link pasted into its own settings.
+        setPairing({ label: ade.label, link: reply.link, pasteInto: ade.pasteInto });
+        return;
+      }
       try {
         await openExternal(reply.link, [ade.scheme]);
       } catch {
-        setPairing({ label: ade.label, link: reply.link });
+        setPairing({ label: ade.label, link: reply.link, pasteInto: null });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -235,7 +247,7 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
       </dl>
       {pairing && (
         <Dialog title={`Pair ${pairing.label}`} onClose={() => setPairing(null)}>
-          <p className="muted">Open this link on this computer. It works once, then expires.</p>
+          <p className="muted">{pasteHint(pairing)}</p>
           <div className="actions"><Button variant="solid" onClick={copy}>{copied ? "Copied" : "Copy link"}</Button></div>
         </Dialog>
       )}
@@ -252,7 +264,8 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
             {machine.paired_ades.includes(ade.name) ? (
               <>
                 <span className="muted">Paired</span>
-                <Button variant="solid" disabled={!ade.desktop || busy !== null} onClick={() => pair("pair-ade", ade)}>Open</Button>
+                {/* A pasted link is added once in the ADE, which then lists the machine itself: there is nothing to open from here. */}
+                {!ade.pasteInto && <Button variant="solid" disabled={!ade.desktop || busy !== null} onClick={() => pair("pair-ade", ade)}>Open</Button>}
                 <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("pair-ade", ade)}>Pair again</Button>
               </>
             ) : (

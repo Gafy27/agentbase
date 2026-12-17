@@ -122,11 +122,13 @@ profile or names a client.
 An ADE is an app that runs on a machine. There is one list of them, [`ADES` in `src/ades/registry.ts`](../src/ades/registry.ts),
 and `GET /ades` returns it, so the desktop app keeps no copy. Each entry has a `kind`, a zod enum:
 
-- **`pair`**: an app installed on the machine as a service and paired with its desktop app by a link (today: [T3 Code](https://github.com/pingdotgg/t3code)).
+- **`pair`**: an app installed on the machine as a service and paired with its desktop app by a link (today: [T3 Code](https://github.com/pingdotgg/t3code)
+  and [Orca](https://github.com/stablyai/orca)).
   The desktop app's `install-ade` and `pair-ade` actions install the pinned version under its `prefix`, run it as a service,
   publish its port, and return a pairing link once. Its settings are its defaults in its folder, with a person's `ades.<name>` block
   over them ([configuration.md](configuration.md#service-ades-adesname)). Only providers that publish ports can serve one: E2B, InstaBox,
-  Agent37, boxd, Boat and Vercel.
+  Agent37, boxd, Boat and Vercel. T3 Code's link opens in T3 Code. Orca does not open its own pairing links, so the desktop app
+  shows Orca's link to paste into Orca's Settings → Remote Orca Servers → Add Server (the ADE's `pasteInto`).
 - **`terminal`**: an app that runs in the machine's terminal, opened from this computer by `apps/ade` (today: Herdr and Amp). Its
   folder holds two shell commands: `install`, which runs before every open, and `launch`. See [`src/ades/terminal.ts`](../src/ades/terminal.ts).
 

@@ -1,5 +1,5 @@
 // Every ADE the server knows, in one list. An ADE is one folder (src/ades/<name>/) and one line here. Two kinds:
-//   pair      an app installed on the sandbox as a service and paired with the desktop app by a link (core.ts, T3 Code)
+//   pair      an app installed on the sandbox as a service and paired with the desktop app by a link (core.ts, T3 Code and Orca)
 //   terminal  an app that runs in the sandbox's terminal, opened from this computer (terminal.ts, Herdr and Amp)
 // The API lists this list (GET /ades), so the desktop app keeps no copy of it. Names are checked here, once, and a name is a zod enum.
 
@@ -8,6 +8,7 @@ import type { Config } from "../config.ts";
 import type { AdeRelay, ServiceAdeDef } from "./core.ts";
 import type { TerminalAdeDef } from "./terminal.ts";
 import { t3 } from "./t3/index.ts";
+import { orca } from "./orca/index.ts";
 import { herdr } from "./herdr/index.ts";
 import { amp } from "./amp/index.ts";
 
@@ -17,7 +18,7 @@ export type AdeKind = z.infer<typeof AdeKind>;
 export type AdeDef = ServiceAdeDef | TerminalAdeDef;
 
 /** Every ADE, in the order the desktop app lists them. */
-export const ADES: readonly AdeDef[] = [t3, herdr, amp];
+export const ADES: readonly AdeDef[] = [t3, orca, herdr, amp];
 
 const names = ADES.map((a) => a.name);
 const duplicate = names.find((name, i) => names.indexOf(name) !== i);

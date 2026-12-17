@@ -100,8 +100,8 @@ that are not secrets.
 
 `ades` holds one block per ADE, keyed by its name. The config schema names no ADE: each paired ADE's folder declares its defaults
 (T3 Code's are in [`src/ades/t3/settings.ts`](../src/ades/t3/settings.ts)) and checks its block with its own zod schema, when it is used.
-A block with a value the schema refuses stops the server at start, or fails the call that uses it. The keys below are T3 Code's
-(`ades.t3`), which is the only paired ADE today. A terminal ADE (Herdr, Amp) has no block.
+A block with a value the schema refuses stops the server at start, or fails the call that uses it. Every paired ADE takes the keys below;
+the defaults shown are T3 Code's (`ades.t3`), and Orca's (`ades.orca`) follow the table. A terminal ADE (Herdr, Amp) has no block.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -114,6 +114,11 @@ A block with a value the schema refuses stops the server at start, or fails the 
 | `releases` | T3 Code's GitHub releases | Where the pinned version is downloaded from. |
 | `pairLabel` | `agentbase` | The label a pairing link carries. |
 | `versionSeconds` / `startSeconds` | `5` / `60` | How long a version check and a start may take. |
+
+Orca's defaults are in [`src/ades/orca/index.ts`](../src/ades/orca/index.ts): `prefix` `/opt/orca`, `bin` `/usr/local/bin/orca-ide`,
+`port` `6768`, `unit` `agentbase-orca`, and `releases` Orca's GitHub releases. The install takes the desktop app's version of Orca's
+server-only tarball for the sandbox's architecture (x64 or arm64), checked against the release's `orca-server-sha256sums.txt`. The server
+keeps its profile in `~/.orca-agentbase/<machine identity>`. `pairLabel` has no effect: Orca names a paired server itself.
 
 ### The relay (`ades.t3.relay`)
 

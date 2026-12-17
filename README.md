@@ -37,7 +37,7 @@ It runs on your own computer or server as one Node.js process with a SQLite data
 - **Tools from Composio**: each sandbox gets one MCP server entry, with a session credential that expires and is renewed.
   The Composio key stays in the control plane. See [docs/composio.md](docs/composio.md).
 - **Secrets sealed at rest** with AES-256-GCM. Keys are typed hidden and never printed.
-- **Desktop app** (Tauri) for machines, agent logins, repositories and provider keys, with T3 Code pairing.
+- **Desktop app** (Tauri) for machines, agent logins, repositories and provider keys, with T3 Code and Orca pairing.
 
 ## Quickstart
 
@@ -149,7 +149,7 @@ src/
   connectors/   git connector definitions (github, gitlab, bitbucket) and git/ (forge registry)
   composio/     tools: one Composio session per box, its MCP entry, connect links
   credentials/  sealing and secret scanning
-  ades/         ADEs: paired apps installed in a sandbox (T3 Code) and terminal apps (Herdr, Amp), one registry
+  ades/         ADEs: paired apps installed in a sandbox (T3 Code, Orca) and terminal apps (Herdr, Amp), one registry
   storage/      SQLite schema and store
   config.ts     the config schema: every setting and its default
 apps/

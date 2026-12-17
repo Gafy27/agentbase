@@ -107,12 +107,15 @@ test("a connection's key is sealed on arrival and never returned; the connectors
 
 test("the ADE list is one list for every kind: a paired app names its scheme and where it lists machines, a terminal ADE is only its name", async (t) => {
   const { call } = await setupWith(t);
-  const ades = (await call("GET", "/ades")).body as { name: string; kind: string; scheme?: string; removeFrom?: string }[];
-  assert.deepEqual(ades.map((a) => [a.name, a.kind]), [["t3", "pair"], ["herdr", "terminal"], ["amp", "terminal"]]);
-  const t3 = ades[0]!;
+  const ades = (await call("GET", "/ades")).body as { name: string; kind: string; scheme?: string; removeFrom?: string; pasteInto?: string | null }[];
+  assert.deepEqual(ades.map((a) => [a.name, a.kind]), [["t3", "pair"], ["orca", "pair"], ["herdr", "terminal"], ["amp", "terminal"]]);
+  const [t3, orca] = [ades[0]!, ades[1]!];
   assert.equal(t3.scheme, "t3code");
   assert.equal(typeof t3.removeFrom, "string");
-  assert.equal(ades[1]!.scheme, undefined, "a terminal ADE has no pairing link");
+  assert.equal(t3.pasteInto, null, "T3 Code opens its own link");
+  assert.equal(orca.scheme, "orca");
+  assert.equal(orca.pasteInto, "Settings → Remote Orca Servers → Add Server", "Orca takes its link pasted");
+  assert.equal(ades[2]!.scheme, undefined, "a terminal ADE has no pairing link");
 });
 
 test("GitHub is a token connection like Bitbucket; the connector list names the kinds", async (t) => {

@@ -42,6 +42,12 @@ export function settingsOf(def: Pick<ServiceAdeDef, "name" | "defaults">, cfg: C
   return ServiceAdeSettingsSchema.parse({ ...def.defaults, ...cfg.ades[def.name] });
 }
 
+/** A CPU architecture a release has a Linux build for, in the names releases use. */
+export const Arch = z.enum(["x64", "arm64"]);
+export type Arch = z.infer<typeof Arch>;
+/** What `uname -m` says on each architecture. */
+const UNAME: Record<Arch, string> = { x64: "x86_64|amd64", arm64: "aarch64|arm64" };
+
 /** A version an install script may name: semver's shape, with only characters that are safe in a shell word. */
 export const Version = z.string().regex(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/, "must be a version such as 0.1.12 or 0.1.11-nightly.20261118.4903");
 export type Version = z.infer<typeof Version>;
@@ -95,8 +101,12 @@ export interface ServiceAdeDef {
   readonly label: string;
   /** Where the ADE keeps the list of machines it pairs with, in its own words, for the note a delete shows: "Settings → Environments". */
   readonly removeFrom: string;
-  /** The release artifact's file name for a version. Its SHA-256 sums are in `SHA256SUMS` beside it, in the same release. */
-  artifact(version: Version): string;
+  /** The CPU architectures it has a Linux build for. The install step picks the sandbox's own and refuses any other, by name. */
+  readonly arches: readonly Arch[];
+  /** The release artifact's file name for a version and an architecture, in the release at `<releases>/v<version>/`. */
+  artifact(version: Version, arch: Arch): string;
+  /** The file beside the artifact in the same release that lists the SHA-256 sums (`<sum>  <file>` lines). Absent: `SHA256SUMS`. */
+  readonly checksums?: string;
   /** The binary inside a version's directory: `<prefix>/<version>/<binary>`. */
   readonly binary: string;
   /**
@@ -126,6 +136,11 @@ export interface ServiceAdeDef {
   parseCode(stdout: string): string | null;
   /** The link that pairs the desktop app with the published URL and a code. The link is a secret: it is returned once and never stored. */
   link(publicUrl: string, code: string): string;
+  /**
+   * Where in the desktop app a person pastes the link, for an app that does not open its own pairing links from the system ("Settings →
+   * Remote Orca Servers → Add Server"). The desktop app then shows the link to copy rather than opening it. Absent: the link is opened.
+   */
+  readonly pasteInto?: string;
   /** True when pairing uses DPoP, which needs the sandbox's current setup (its preload). Absent: pairing never needs the setup. */
   readonly dpop?: (desktop: Version, server: Version | null) => boolean;
   /**
@@ -280,25 +295,30 @@ export function setupId(def: ServiceAdeDef, svc: ServiceAde): string {
 }
 
 /**
- * The install step: downloads the version's artifact, checks it against the release's SHA256SUMS, and unpacks it under the prefix.
- * Idempotent. It runs as root (AdeOps.runAsRoot), so it calls no sudo.
+ * The install step: picks the artifact for the sandbox's architecture, downloads it and the release's checksum list, checks it, and unpacks
+ * it under the prefix. Idempotent. It runs as root (AdeOps.runAsRoot), so it calls no sudo.
  */
 export function installScript(def: ServiceAdeDef, svc: ServiceAde, version: Version): string {
-  const file = def.artifact(version);
   const base = `${svc.releases}/v${version}`;
+  const sums = def.checksums ?? "SHA256SUMS";
   return [
     "set -eu",
     `v=${version}`,
     `if [ ! -x "${svc.prefix}/$v/${def.binary}" ]; then`,
+    "  machine=$(uname -m)",
+    '  case "$machine" in',
+    ...def.arches.map((arch) => `    ${UNAME[arch]}) file=${quote(def.artifact(version, arch))} ;;`),
+    `    *) echo "${def.label} ${version} has no build for this machine's architecture ($machine): it has ${def.arches.join(", ")}" >&2; exit 1 ;;`,
+    "  esac",
     "  tmp=$(mktemp -d)",
     "  trap 'rm -rf \"$tmp\"' EXIT",
-    `  curl -fsSL -o "$tmp/${file}" "${base}/${file}"`,
-    `  curl -fsSL -o "$tmp/SHA256SUMS" "${base}/SHA256SUMS"`,
-    `  awk -v f="${file}" '$2 == f || $2 == "*" f' "$tmp/SHA256SUMS" > "$tmp/want"`,
-    `  [ -s "$tmp/want" ] || { echo "no checksum for ${file} in SHA256SUMS" >&2; exit 1; }`,
+    `  curl -fsSL -o "$tmp/$file" "${base}/$file" || { echo "${def.label} ${version} has no $file in its release at ${base}" >&2; exit 1; }`,
+    `  curl -fsSL -o "$tmp/${sums}" "${base}/${sums}" || { echo "${def.label} ${version} has no ${sums} in its release at ${base}" >&2; exit 1; }`,
+    `  awk -v f="$file" '$2 == f || $2 == "*" f' "$tmp/${sums}" > "$tmp/want"`,
+    `  [ -s "$tmp/want" ] || { echo "no checksum for $file in ${sums}" >&2; exit 1; }`,
     '  (cd "$tmp" && sha256sum -c --quiet want)',
     `  install -d -m 0755 "${svc.prefix}/$v"`,
-    `  tar -xzf "$tmp/${file}" -C "${svc.prefix}/$v" --strip-components=1 --no-same-owner`,
+    `  tar -xzf "$tmp/$file" -C "${svc.prefix}/$v" --strip-components=1 --no-same-owner`,
     "fi",
   ].join("\n");
 }

@@ -49,9 +49,13 @@ test("the ADE list: a paired app names its label, where it lists machines, its l
   const list = Ades.parse([
     { name: "t3", label: "T3 Code", kind: "pair", removeFrom: "Settings → Environments", scheme: "t3code", desktop: "0.1.12" },
     { name: "t3", label: "T3 Code", kind: "pair", removeFrom: "x", scheme: "t3code", desktop: null },
+    { name: "orca", label: "Orca", kind: "pair", removeFrom: "x", scheme: "orca", pasteInto: "Settings → Remote Orca Servers → Add Server", desktop: "1.4.313" },
     { name: "herdr", label: "Herdr", kind: "terminal" },
   ]);
   assert.equal(list[1]!.kind === "pair" && list[1]!.desktop, null);
+  assert.equal(list[0]!.kind === "pair" && list[0]!.pasteInto, null, "a link that is opened has nowhere to paste");
+  assert.equal(list[2]!.kind === "pair" && list[2]!.pasteInto, "Settings → Remote Orca Servers → Add Server");
+  list.splice(2, 1);
   assert.equal(list[2]!.kind, "terminal");
   assert.throws(() => Ades.parse([{ name: "t3", label: "T3 Code", kind: "pair", removeFrom: "x", scheme: "t3code" }]), "a paired app needs its desktop version or null");
   assert.throws(() => Ades.parse([{ name: "x", label: "X", kind: "host" }]), "an unknown kind is refused");
