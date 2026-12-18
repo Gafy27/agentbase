@@ -110,7 +110,7 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   // Each machine shows its `state` (running or paused) and its `kind` (sandbox or device). The state is brought in line with the provider first.
   "GET /machines": async (c) => {
     await syncMachineStates(c.db, c.session, c.user);
-    return [200, listMachines(c.db, c.user).map((m) => ({ ...machineView(m), tool_sync: toolSyncView(c.db, c.user, m.id) }))];
+    return [200, listMachines(c.db, c.user).map((m) => ({ ...machineView(m), tool_sync: toolSyncView(c.db, c.user, m.id), ade_work: adeWorkOf(m.id) }))];
   },
   "GET /machines/:id": async (c) => {
     await syncMachineStates(c.db, c.session, c.user);
@@ -334,10 +334,40 @@ async function adeView(def: AdeDef, cfg: Config) {
 }
 
 /** Installs (or only pairs) a paired ADE on the machine named in the path, and records the pairing. The link goes back to the caller only. */
+/**
+ * An ADE install or pairing in progress, or the last one that failed, per machine and ADE (key: `machineId:ade`). It lives in memory and
+ * GET /machines returns it, so a refreshed desktop app shows an install still running instead of offering another one.
+ */
+const adeWork = new Map<string, { state: "installing" | "failed"; error?: string; since: string }>();
+
 async function adeLink(c: Ctx, install: boolean): Promise<string> {
   const { ade } = await body(c, AdeBody);
-  // Held while it pairs, so the idle check does not pause the machine under it (src/session/hold.ts).
-  return holdMachine(getMachine(c.db, c.user, c.id).id, () => adeLinkHeld(c, ade, install));
+  const machine = getMachine(c.db, c.user, c.id);
+  const key = `${machine.id}:${ade}`;
+  if (adeWork.get(key)?.state === "installing") throw new ConflictError(`${ade} is already being installed on ${machine.name}`);
+  adeWork.set(key, { state: "installing", since: new Date().toISOString() });
+  try {
+    // Held while it pairs, so the idle check does not pause the machine under it (src/session/hold.ts).
+    const link = await holdMachine(machine.id, () => adeLinkHeld(c, ade, install));
+    adeWork.delete(key);
+    return link;
+  } catch (err) {
+    adeWork.set(key, { state: "failed", error: failureText(err), since: new Date().toISOString() });
+    throw err;
+  }
+}
+
+/** The message of a failed install, with the command's stderr when there is one: a bare "exit status 1" says nothing. */
+function failureText(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const stderr = (err as { result?: { stderr?: unknown } } | null)?.result?.stderr;
+  if (typeof stderr !== "string" || stderr.trim() === "") return message;
+  return `${message}: ${stderr.trim()}`.slice(0, 4000);
+}
+
+/** The ADE work of one machine, by ADE name, for GET /machines. */
+function adeWorkOf(machineId: string) {
+  return Object.fromEntries([...adeWork].filter(([key]) => key.startsWith(`${machineId}:`)).map(([key, work]) => [key.slice(machineId.length + 1), work]));
 }
 
 async function adeLinkHeld(c: Ctx, ade: string, install: boolean): Promise<string> {
@@ -349,7 +379,7 @@ async function adeLinkHeld(c: Ctx, ade: string, install: boolean): Promise<strin
   const id = await runningSandbox(c.db, c.session, adapter, c.user, machine);
   // The pairing label is the machine's name, so T3 shows each machine's environment under its own name (not one shared default).
   const svc = { ...serviceSettings(def, c.config, sandboxNamed(machine.provider)), pairLabel: machine.name };
-  const input = { ops: adapter, provider: machine.provider, supervisor: sandboxNamed(machine.provider).supervisor, id, def, svc, desktop, relay: relayFlowOf(def, c.config, c.relays.get(def.name)) };
+  const input = { ops: adapter, provider: machine.provider, supervisor: sandboxNamed(machine.provider).supervisor, id, def, svc, desktop, relay: relayFlowOf(def, c.config, c.relays.get(def.name)), wait:{ timeoutMs: c.config.timeouts.installMinutes * 60_000, pollMs: c.config.timeouts.sandboxPollMs } };
   // The agents the ADE starts are signed in with the user's stored logins, before the ADE (re)starts and checks them (src/ades/logins.ts).
   // A failure here does not stop the pairing: the ADE still runs, and the next session, turn or pairing syncs again.
   await syncAdeLogins(c.db, c.session.secret, c.user, (command) => adapter.run(id, command))

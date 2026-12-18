@@ -5,6 +5,8 @@ mod cloud;
 mod config;
 mod log;
 mod pty;
+#[cfg(target_os = "linux")]
+mod server;
 mod tray;
 
 use std::sync::Mutex;
@@ -44,6 +46,9 @@ fn recover_page(app: &AppHandle, reason: &str) {
 
 pub fn run() {
     log::install_panic_hook();
+    // An older desktop app from a previous install is stopped first, so this launch is not handed over to it.
+    #[cfg(target_os = "linux")]
+    server::stop_old_desktops();
     let builder = tauri::Builder::default();
     // macOS reports the end of the page's process here; Linux reports it on the webview itself (see setup).
     #[cfg(target_os = "macos")]
@@ -62,6 +67,9 @@ pub fn run() {
         .manage(Crashes::default())
         .setup(|app| {
             tray::install(app.handle())?;
+            // Installs or upgrades the server in the background (server.rs), so the window does not wait for it.
+            #[cfg(target_os = "linux")]
+            server::ensure_installed(app.handle());
             #[cfg(target_os = "linux")]
             watch_page_process(app.handle())?;
             // In a debug build the scheme is registered with the OS at run time; an installed build registers it from its bundle.

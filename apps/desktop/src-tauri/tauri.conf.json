@@ -36,6 +36,16 @@
     ],
     "resources": {
       "resources/agentbase": "agentbase"
+    },
+    "linux": {
+      "deb": {
+        "preInstallScript": "linux/deb-pre-install.sh",
+        "postInstallScript": "linux/deb-post-install.sh"
+      },
+      "rpm": {
+        "preInstallScript": "linux/rpm-pre-install.sh",
+        "postInstallScript": "linux/rpm-post-install.sh"
+      }
     }
   },
   "plugins": {

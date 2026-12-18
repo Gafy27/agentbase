@@ -128,7 +128,7 @@ The relay also sets each T3 project's thread default to `worktree`, once per pro
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | `true`: the relay serves the `testedVersions` of T3 Code. `"any"`: every version. `false`: no relay. |
+| `enabled` | `"any"` | `"any"`: the relay serves every version of T3 Code. `true`: only the `testedVersions`. `false`: no relay. |
 | `portBase` | `37800` | The first port a sandbox's relay takes. A sandbox keeps its port, and no port is given to another sandbox, even after the sandbox is deleted. |
 | `testedVersions` | `["0.1.13", "0.1.16"]` | The T3 Code versions the relay is used with. |
 | `idleMs` | `90000` | The relay holds the sandbox this long after the last user action or orchestration state change, then asks T3 whether an agent works. T3 Code's own calls (reports, background probes, subscriptions, reads) do not count. |
@@ -146,6 +146,7 @@ The relay also sets each T3 project's thread default to `worktree`, once per pro
 | `safetyNetMinutes` | `60` | The provider-side lifetime or auto-stop set on a sandbox, so one left running by a crash still stops. |
 | `imageBuildMinutes` | `30` | The deadline for building a base image or snapshot. |
 | `imageStepMinutes` | `10` | The deadline for one step of an image recipe, on providers that build by running steps. |
+| `installMinutes` | `15` | The deadline for installing an ADE's server in a sandbox (its release download and unpack). |
 | `imagePollSeconds` | `15` | How often a build's status is checked. |
 | `providerCallSeconds` | `120` | The deadline for one provider call (start, exec). |
 | `sandboxPollMs` | `1000` | How often a starting or waking sandbox is checked. |

@@ -77,7 +77,11 @@ export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
       const port = (await sandbox.commands.run(`cat ${dir}/port 2>/dev/null || true`, call)).stdout.trim();
       if (/^\d+$/.test(port)) {
         await sandbox.commands.run(
-          `for _ in $(seq 30); do curl -sf -o /dev/null http://127.0.0.1:${port}/ && exit 0; sleep 1; done; exit 1`,
+          // A start after a cold boot can take over 30 s, so the wait is 90 s (inside the provider call's limit). When it gives up, the
+          // service's log tail goes to stderr, so the install error says why instead of only "exit status 1".
+          `for _ in $(seq 90); do curl -sf -o /dev/null http://127.0.0.1:${port}/ && exit 0; sleep 1; done; ` +
+            `echo "the service on port ${port} did not answer in 90 s; PATH=$PATH" >&2; ls -l /usr/local/bin >&2 2>/dev/null; ` +
+            `echo "log tail:" >&2; tail -n 40 ${dir}/log >&2 2>/dev/null; exit 1`,
           call,
         );
       }

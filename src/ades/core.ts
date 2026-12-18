@@ -10,6 +10,7 @@ import { MAX_PORT, type Config } from "../config.ts";
 import type { PortAddress } from "../sandbox/port.ts";
 import type { Supervisor } from "../sandbox/sandbox.ts";
 import { quote } from "../sandbox/shell.ts";
+import { waitFor } from "../sandbox/wait.ts";
 import { AGENT_LIST } from "../agents/registry.ts";
 import type { RelayOps } from "./t3/relay/index.ts";
 
@@ -462,7 +463,7 @@ export function stageScript(def: ServiceAdeDef, svc: ServiceAde, version: Versio
     "S",
     '  chmod 0700 "$dir/start"',
     ...(supervisor === "process"
-      ? [`  cat > "$dir/run" <<'R'`, `#!/bin/sh`, `while :; do sh "${serviceDataDir(def)}/start"; sleep 3; done`, "R", `  printf '%s\\n' ${svc.port} > "$dir/port"`]
+      ? [`  cat > "$dir/run" <<'R'`, `#!/bin/sh`, `while :; do sh "${serviceDataDir(def)}/start"; sleep 3; done`, "R"]
       : []),
     `  cp "$new/${PATH_FILE}" "$dir/${PATH_FILE}.new"`,
     `  mv -f "$dir/${PATH_FILE}.new" "$dir/${PATH_FILE}"`,
@@ -521,6 +522,9 @@ export function startScript(def: ServiceAdeDef, svc: ServiceAde, supervisor: Sup
       ? [
           'pid=$(cat "$dir/pid" 2>/dev/null || true)',
           '[ -n "$pid" ] && kill -- -"$pid" 2>/dev/null || true',
+          // The port is recorded here, after the root step has linked the binary: a provider that starts the loop on connect (E2B) waits
+          // for the port file, and must not wait on a service the stage step has not yet been able to start.
+          `printf '%s\\n' ${svc.port} > "$dir/port"`,
           START_LOOP,
         ]
       : []),
@@ -685,18 +689,47 @@ export async function pairService(input: FlowInput): Promise<string> {
   return def.link(url, code);
 }
 
+/** How long an install may take, and how often its exit status is read (timeouts.installMinutes, timeouts.sandboxPollMs). */
+export interface InstallWait {
+  timeoutMs: number;
+  pollMs: number;
+}
+
+/**
+ * Runs the install step in the background and waits for its exit status. A provider call is bounded (timeouts.providerCallSeconds), and a
+ * download of a release can take longer than that, so the step runs detached with its output in a log beside the prefix, and its exit
+ * status is read back with short calls until it is there.
+ */
+async function runInstall(ops: AdeOps, id: string, def: ServiceAdeDef, svc: ServiceAde, version: Version, wait: InstallWait): Promise<void> {
+  const base = `${svc.prefix}/.install-${version}`;
+  const status = quote(`${base}.status`);
+  const log = quote(`${base}.log`);
+  await ops.runAsRoot(
+    id,
+    `rm -f ${status}; setsid sh -c ${quote(`(${installScript(def, svc, version)}); echo $? > ${status}`)} </dev/null >${log} 2>&1 &`,
+  );
+  const exit = await waitFor(`the install of ${def.label} ${version}`, async () => {
+    const out = (await ops.run(id, `cat ${status} 2>/dev/null || true`)).trim();
+    return out === "" ? undefined : out;
+  }, wait);
+  if (exit !== "0") {
+    const tail = (await ops.run(id, `tail -n 20 ${log} 2>/dev/null || true`)).trim();
+    throw new Error(`the install of ${def.label} ${version} failed (exit ${exit})${tail === "" ? "" : `: ${tail}`}`);
+  }
+}
+
 /**
  * Installs the desktop app's version of the ADE on the machine, then pairs. A server newer than the desktop app is not downgraded: only the
  * pairing runs. Idempotent: an install of the version that is already there changes nothing.
  */
-export async function installService(input: FlowInput): Promise<string> {
-  const { ops, id, def, svc, desktop, supervisor } = input;
+export async function installService(input: FlowInput & { wait: InstallWait }): Promise<string> {
+  const { ops, id, def, svc, desktop, supervisor, wait } = input;
   portPublisher(input); // refused before anything is installed, not after
   await ops.resume(id);
   const current = await server(ops, id, def, svc, supervisor);
   const newer = current.version !== null && compareVersions(current.version, desktop) > 0;
   if (!newer) {
-    await ops.runAsRoot(id, installScript(def, svc, desktop));
+    await runInstall(ops, id, def, svc, desktop, wait);
     await runService(ops, id, def, svc, desktop, supervisor);
   }
   return pairService(input);

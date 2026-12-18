@@ -13,6 +13,6 @@ sh "$ROOT/scripts/stage-linux.sh" "$WORK/agentbase"
 cp "$ROOT/packaging/linux/install.sh" "$ROOT/packaging/linux/uninstall.sh" "$ROOT/packaging/linux/agentbase.service.in" "$WORK/agentbase/"
 chmod 755 "$WORK/agentbase/install.sh" "$WORK/agentbase/uninstall.sh"
 
-find "$DEST" -mindepth 1 ! -name README.md ! -name .gitignore -exec rm -rf {} +
+find "$DEST" -mindepth 1 -maxdepth 1 ! -name README.md ! -name .gitignore -exec rm -rf {} +
 cp -R "$WORK/agentbase/." "$DEST/"
 echo "$DEST"

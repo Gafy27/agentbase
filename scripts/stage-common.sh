@@ -12,7 +12,10 @@ npm run build >/dev/null
 
 rm -rf "$DEST"
 mkdir -p "$DEST/bin" "$DEST/runtime"
-cp -R dist image "$DEST/"
+cp -R dist image src "$DEST/"
+# The ADE runs from source (node apps/ade/cli.ts) and imports ../../src, so it ships with the server source.
+mkdir -p "$DEST/apps"
+cp -R apps/ade "$DEST/apps/"
 cp package.json package-lock.json README.md LICENSE NOTICE "$DEST/"
 
 # Production dependencies only, installed from the lockfile, with no install scripts run.

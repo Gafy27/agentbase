@@ -188,7 +188,9 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
     },
     run: (id, command) => exec(id, command),
     runAsRoot: rootExec(driver),
-    // The published URL answers once the proxy reaches the server: any HTTP response counts, a transport error does not.
+    // The published URL answers once the proxy routes to the service. Any HTTP response counts: a service may answer 404 on its root path
+    // (Orca does), and the caller only asks this after the service's own local readiness check has passed (pairService → runService).
+    // Only a network failure, where the proxy has no route yet, keeps waiting.
     awaitReachable: (url) =>
       waitFor(`${url} to answer`, async () => {
         try {

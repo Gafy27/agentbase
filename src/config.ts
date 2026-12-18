@@ -192,6 +192,8 @@ export const Config = z
         safetyNetMinutes: Positive.default(60),
         imageBuildMinutes: Positive.default(30),
         imageStepMinutes: Positive.default(10),
+        /** How long an ADE's install step may take in the sandbox (src/ades/core.ts runInstall): a release download can be slow. */
+        installMinutes: Positive.default(15),
         imagePollSeconds: Positive.default(15),
         providerCallSeconds: Positive.default(120),
         /** How often a driver looks again at a sandbox it waits on to start or wake (src/sandbox/wait.ts). */

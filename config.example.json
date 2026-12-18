@@ -60,6 +60,7 @@
     "safetyNetMinutes": 60,
     "imageBuildMinutes": 30,
     "imageStepMinutes": 10,
+    "installMinutes": 15,
     "imagePollSeconds": 15,
     "providerCallSeconds": 120,
     "sandboxPollMs": 1000,

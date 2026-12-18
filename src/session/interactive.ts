@@ -4,7 +4,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { keepRefreshedLogin, loginFor, placeLogin } from "../agents/login.ts";
-import { keepAdeLogins } from "../ades/logins.ts";
+import { keepAdeLogins, syncAdeLogins } from "../ades/logins.ts";
+import { messageOf } from "../acp/core/protocol.ts";
 import { CONFIG_DIR_WORD, sessionDir, sessionHome, sessionRoot, sessionWorkdir } from "../agents/paths.ts";
 import { seedCommand } from "../agents/seed.ts";
 import { agentNamed } from "../agents/registry.ts";
@@ -89,6 +90,10 @@ async function newSandbox(db: Db, deps: SessionDeps, sandbox: SandboxAdapter, us
   await sandbox.ensureImage?.({ image: machine.image, cpu: machine.cpu, memory_gib: machine.memory_gib }, deps.buildLock, () => undefined);
   const id = await sandbox.create({ cpu: machine.cpu, memory_gib: machine.memory_gib, image: machine.image }, machine.id);
   setMachineRunning(db, user, machine.name, id);
+  // The user's stored agent logins go into the new sandbox at once, so the agents the T3 service starts are signed in before any session
+  // or pairing runs (src/ades/logins.ts). A failure does not stop the start: the next session, turn or pairing syncs again.
+  await syncAdeLogins(db, deps.secret, user, (command) => sandbox.run(id, command))
+    .catch((err) => console.error(`machine ${machine.name}: agent logins not copied at start: ${messageOf(err)}`));
   return id;
 }
 

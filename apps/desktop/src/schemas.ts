@@ -13,6 +13,8 @@ export const Machine = z.object({
   kind: z.enum(["sandbox", "device"]),
   /** The service ADEs this machine's sandbox is paired with (their names, as GET /ades gives them). */
   paired_ades: z.array(z.string()),
+  /** An ADE install or pairing running now, or the last one that failed, by ADE name. Absent for an older server. */
+  ade_work: z.record(z.string(), z.object({ state: z.enum(["installing", "failed"]), error: z.string().optional(), since: z.string() })).optional(),
   /** The tool entry's last sync on this machine (src/composio/sweep.ts): when it synced, and what it could not do. Absent for an older server. */
   tool_sync: z.object({
     synced_at: z.string().nullable(), error: z.string().nullable(), note: z.string().nullable(), next_at: z.string().nullable(), failures: z.number(), due: z.boolean(),

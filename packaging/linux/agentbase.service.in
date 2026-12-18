@@ -3,8 +3,11 @@ Description=agentbase server
 
 [Service]
 Type=simple
-# init creates config.json and the database the first time; after that it refuses, and the leading - ignores that.
-ExecStartPre=-@PREFIX@/bin/agentbase init
+# Runs init only when config.json is missing (first start). Without the test, every start also ran init, which adds a Node start to the wait for the API.
+ExecStartPre=/bin/sh -c '[ -e "${AGENTBASE_HOME:-$HOME/.agentbase}/config.json" ] || @PREFIX@/bin/agentbase init'
+# The control plane's Composio key (COMPOSIO_API_KEY) lives in its own file, owner-only, and never in config.json or a sandbox.
+# The leading - makes the file optional: without it, the tools are off until the key is set.
+EnvironmentFile=-%h/.agentbase/env
 ExecStart=@PREFIX@/bin/agentbase serve
 # Coding agents (claude, codex, grok) are found on PATH. The service does not get the login shell's PATH, so list the places they live.
 Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin

@@ -16,7 +16,7 @@ ARG GROK_VERSION=2.0.21
 # passwordless sudo, not as root, so the root steps go through SUDO: empty when the build is already root (Docker), else sudo.
 RUN SUDO=$(test "$(id -u)" = 0 || echo sudo) \
  && $SUDO apt-get update \
- && $SUDO apt-get install -y --no-install-recommends bash coreutils util-linux procps git ca-certificates curl jq ripgrep tmux \
+ && $SUDO apt-get install -y --no-install-recommends bash coreutils util-linux procps git ca-certificates curl jq ripgrep tmux libatomic1 \
  && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.deb" -o /tmp/gh.deb \
  && $SUDO apt-get install -y --allow-downgrades /tmp/gh.deb \
  && $SUDO rm -rf /tmp/gh.deb /var/lib/apt/lists/* \

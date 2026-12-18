@@ -138,6 +138,15 @@ button.item:hover { background: var(--surface-2); }
 .input { width: 100%; padding: 7px 9px; background: var(--surface); border: 1px solid var(--border); color: var(--text); font-family: var(--mono); font-size: 15px; }
 .input::placeholder { color: var(--dim); }
 .input:focus { outline: none; border-color: var(--outline); }
+/* A select keeps the app's input box but drops the browser's own arrow for a square one in the muted gray; its options take the surface color. */
+select.input { appearance: none; -webkit-appearance: none; padding-right: 28px; cursor: pointer; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 13px) 50%, calc(100% - 9px) 50%; background-size: 4px 4px, 4px 4px; background-repeat: no-repeat; }
+select.input option { background: var(--surface); color: var(--text); }
+/* The sandbox providers as a hairline grid of logo tiles: the chosen one is outlined in the accent and shows its logo in color. */
+.picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 1px; background: var(--border); border: 1px solid var(--border); }
+.picker button { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 9px; background: var(--bg); border: 0; color: var(--muted); font-family: var(--mono); font-size: 14px; text-align: left; cursor: pointer; }
+.picker button:hover { background: var(--surface-2); color: var(--sub); }
+.picker button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 1px var(--outline); }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin: 8px 0 14px; }
 
 .notice { margin: 0 0 14px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border); color: var(--sub); font-family: var(--mono); font-size: 14px; }

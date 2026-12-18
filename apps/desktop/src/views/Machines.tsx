@@ -23,7 +23,8 @@ interface Props {
 export function MachinesView({ machines, selected, onSelect, onChanged }: Props) {
   const [creating, setCreating] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
-  const ades = useLoad(() => api.call("GET", "/ades", Ades), []);
+  // Reloaded with each machines refresh (App.tsx polls every POLL_MS), so the list fills in when the API comes up after the app.
+  const ades = useLoad(() => api.call("GET", "/ades", Ades), [machines.data]);
   const current = machines.data?.find((m) => m.name === selected);
   if (current) {
     return (
@@ -103,9 +104,14 @@ function CreateMachine({ onCreated }: { onCreated: () => void }) {
   return (
     <form onSubmit={submit} className="form" autoComplete="off">
       <input name="name" required pattern="[a-z][a-z0-9-]{0,62}" placeholder="name" className="input" />
-      <select name="provider" className="input" value={provider} onChange={(e) => setProvider(e.currentTarget.value)}>
-        {names.map((p) => <option key={p} value={p}>{p}</option>)}
-      </select>
+      <div className="picker" role="group" aria-label="Sandbox provider">
+        {names.map((p) => (
+          <button key={p} type="button" aria-pressed={p === provider} onClick={() => setProvider(p)}>
+            <Logo name={p} size={18} color={p === provider} />
+            <span>{p}</span>
+          </button>
+        ))}
+      </div>
       <SizeFields rule={rule} />
       <div className="actions"><Button type="submit" variant="solid">Create</Button></div>
       {error && <Notice tone="error">{error}</Notice>}
@@ -261,7 +267,10 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
         ) : (
           <li key={ade.name} className="item static">
             <span className="name">{ade.label}</span>
-            {machine.paired_ades.includes(ade.name) ? (
+            {machine.ade_work?.[ade.name]?.state === "installing" ? (
+              // The server is still installing it (from this window or an earlier one): no second install, even after a refresh.
+              <span className="muted">Installing…</span>
+            ) : machine.paired_ades.includes(ade.name) ? (
               <>
                 <span className="muted">Paired</span>
                 {/* A pasted link is added once in the ADE, which then lists the machine itself: there is nothing to open from here. */}
@@ -270,7 +279,11 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
               </>
             ) : (
               <>
-                <span className="muted">{ade.desktop ? `Desktop app ${ade.desktop}` : "Not installed"}</span>
+                <span className="muted">
+                  {machine.ade_work?.[ade.name]?.state === "failed"
+                    ? `Install failed: ${machine.ade_work[ade.name]?.error ?? "unknown error"}`
+                    : ade.desktop ? `Desktop app ${ade.desktop}` : "Not installed"}
+                </span>
                 <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("install-ade", ade)}>Install</Button>
               </>
             )}

@@ -63,7 +63,13 @@ export function boatDriver(cfg: Config, apiKey: string, base: string): Driver {
         await ready(sandbox.id);
         await runSteps((command) => run(sandbox.id, command, cfg.timeouts.imageStepMinutes * 60), steps, log);
         if ((await snapshotStatus(name))?.status === "ready") return;
-        await api.saveSavedSnapshot({ savedSnapshotSaveRequest: { sandboxId: sandbox.id, name } });
+        try {
+          await api.saveSavedSnapshot({ savedSnapshotSaveRequest: { sandboxId: sandbox.id, name } });
+        } catch (err) {
+          // The reason Boat refused the save is in the response body; log it before the error is rethrown as a generic 500.
+          if (err instanceof ResponseError) console.error(`boat saveSavedSnapshot ${name}: HTTP ${err.response.status}: ${await err.response.text().catch(() => "<unreadable body>")}`);
+          throw err;
+        }
         await waitFor(`the boat snapshot ${name}`, async () => {
           const snapshot = await snapshotStatus(name);
           if (snapshot?.status === "failed") throw new Error(`the boat snapshot ${name} failed: ${snapshot.error ?? ""}`);

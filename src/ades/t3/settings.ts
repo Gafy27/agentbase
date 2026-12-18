@@ -17,8 +17,8 @@ export const T3_DEFAULTS = {
 /** The relay's settings: how long it holds a sandbox awake, its ports and its tokens. */
 const RelaySettingsSchema = z
   .object({
-    /** true: the relay serves the desktop versions in `testedVersions`. "any": every version. false: no relay. */
-    enabled: z.union([z.boolean(), z.literal("any")]).default(true),
+    /** "any": the relay serves every desktop version (the default). true: only the versions in `testedVersions`. false: no relay. */
+    enabled: z.union([z.boolean(), z.literal("any")]).default("any"),
     /** The first port a sandbox's relay may take. Each sandbox keeps its own, and no port is given to another sandbox, even after the sandbox is deleted. */
     portBase: Positive.max(MAX_PORT).default(37800),
     /** The desktop app versions the relay is used with, unless `enabled` is "any". */

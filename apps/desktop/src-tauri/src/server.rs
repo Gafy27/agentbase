@@ -31,7 +31,9 @@ fn install_if_needed(bundled: &Path) -> Result<(), String> {
         return Ok(());
     }
     let want = package_version(&bundled.join("package.json"))?;
-    if installed_version()?.as_deref() == Some(want.as_str()) {
+    // A server installed before the ADE source was packaged has the same version but no apps/ade: install again so its
+    // install.sh writes desktop.json, which the ADEs need.
+    if installed_version()?.as_deref() == Some(want.as_str()) && installed_has_ade()? {
         return Ok(());
     }
     let status = Command::new("sh")
@@ -55,6 +57,13 @@ fn package_version(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{} has no version", path.display()))
 }
 
+/// Whether the installed server carries the ADE source (apps/ade), which an older install does not.
+fn installed_has_ade() -> Result<bool, String> {
+    let home = std::env::var("HOME").map_err(|err| err.to_string())?;
+    let source: PathBuf = [home.as_str(), ".local/share/agentbase/apps/ade/cli.ts"].iter().collect();
+    Ok(source.is_file())
+}
+
 /// The version of the installed command, or None when it is not installed or does not run.
 fn installed_version() -> Result<Option<String>, String> {
     let home = std::env::var("HOME").map_err(|err| err.to_string())?;
@@ -70,4 +79,46 @@ fn installed_version() -> Result<Option<String>, String> {
         return Ok(None);
     }
     Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned()))
+}
+
+/// Stops a desktop app left running from an older install. The app is found by its program name, and an older one is one whose
+/// program is not this one: a different path, or a file the install has since replaced ("(deleted)"). Another copy at this same path
+/// is left alone, so the single-instance check still hands a second launch over to it. Runs before the app starts, so the new app
+/// is not handed over to the old one.
+pub fn stop_old_desktops() {
+    let Ok(me) = std::env::current_exe() else { return };
+    let Some(name) = me.file_name().map(|n| n.to_owned()) else { return };
+    let my_pid = std::process::id();
+    let mut old: Vec<u32> = Vec::new();
+    let Ok(procs) = std::fs::read_dir("/proc") else { return };
+    for entry in procs.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        if pid == my_pid {
+            continue;
+        }
+        let Ok(exe) = std::fs::read_link(entry.path().join("exe")) else { continue };
+        if exe.file_name() != Some(name.as_os_str()) {
+            continue;
+        }
+        let exe_text = exe.to_string_lossy();
+        if exe != me || exe_text.ends_with(" (deleted)") {
+            old.push(pid);
+        }
+    }
+    if old.is_empty() {
+        return;
+    }
+    eprintln!("agentbase: stopping an older desktop app: {old:?}");
+    for pid in &old {
+        let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    }
+    for _ in 0..10 {
+        if old.iter().all(|pid| !Path::new(&format!("/proc/{pid}")).exists()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    for pid in &old {
+        let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+    }
 }

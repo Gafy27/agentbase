@@ -27,12 +27,28 @@ export function AgentsView() {
       {subs.error && <Notice tone="error">{subs.error}</Notice>}
       <ul className="list">
         {(agents.data ?? []).map((a) => {
-          const signedIn = subs.data?.some((s) => s.provider === a.provider);
+          const sub = subs.data?.find((s) => s.provider === a.provider);
+          // The list keeps a sign-in past its date, so the date decides: an expired one asks to sign in again. A valid one can still be
+          // revoked by its provider before the date, so "Sign in again" stays available.
+          const expired = sub !== undefined && Date.parse(sub.expires_at) <= Date.now();
+          const signIn = () => { setSigning(a); setFinished(false); };
           return (
             <li key={a.name} className="item static">
               <Logo name={a.name} color />
               <span className="name">{a.label}</span>
-              {signedIn ? <Status tone="ok" /> : <Button disabled={signing !== null} onClick={() => { setSigning(a); setFinished(false); }}>Sign in</Button>}
+              {sub === undefined ? (
+                <Button disabled={signing !== null} onClick={signIn}>Sign in</Button>
+              ) : expired ? (
+                <>
+                  <span className="muted">Expired {new Date(sub.expires_at).toLocaleDateString()}</span>
+                  <Button disabled={signing !== null} onClick={signIn}>Sign in</Button>
+                </>
+              ) : (
+                <>
+                  <Status tone="ok" />
+                  <Button disabled={signing !== null} onClick={signIn}>Sign in again</Button>
+                </>
+              )}
             </li>
           );
         })}

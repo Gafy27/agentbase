@@ -44,12 +44,14 @@ test("a port list that cannot be read is an error, so no port in it is given out
   }
 });
 
-test("the relay is used for the tested desktop versions only, unless enabled is any, and not at all when it is false", () => {
+test("the relay serves every desktop version by default, only the tested ones when enabled is true, and not at all when it is false", () => {
   const dir = mkdtempSync(join(tmpdir(), "relay-hub-"));
   try {
-    assert.equal(hubIn(dir).takes("0.1.13"), true);
-    assert.equal(hubIn(dir).takes("0.1.16"), true);
-    assert.equal(hubIn(dir).takes("0.1.12"), false);
+    assert.equal(hubIn(dir).takes("0.1.12"), true);
+    const tested = t3Relay(Config.parse({ ades: { t3: { relay: { enabled: true } } } }));
+    assert.equal(hubIn(dir, tested).takes("0.1.13"), true);
+    assert.equal(hubIn(dir, tested).takes("0.1.16"), true);
+    assert.equal(hubIn(dir, tested).takes("0.1.12"), false);
     const any = t3Relay(Config.parse({ ades: { t3: { relay: { enabled: "any" } } } }));
     assert.equal(hubIn(dir, any).takes("0.1.12"), true);
     const off = t3Relay(Config.parse({ ades: { t3: { relay: { enabled: false } } } }));

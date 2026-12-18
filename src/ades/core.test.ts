@@ -39,6 +39,8 @@ const staged = (o: Partial<Staged> = {}): Staged => ({ dir: "/tmp/tmp.AbC123", r
  * pairing command prints. The stage step reports `staged` (the running flag from `running`). Every command is recorded, the user's in `ran`
  * and the root ones in `root`, so a test can say what ran and as whom.
  */
+const INSTALL_WAIT = { timeoutMs: 1000, pollMs: 1 };
+
 function fake(opts: { installed?: string; setup?: string; publish?: boolean; pairing?: string; running?: boolean; changed?: boolean } = {}) {
   const ran: string[] = [];
   const root: string[] = [];
@@ -49,6 +51,7 @@ function fake(opts: { installed?: string; setup?: string; publish?: boolean; pai
       ran.push(command);
       if (command.includes("--version")) return installed === "" ? "" : `${installed}\n${opts.running ? "running\n" : ""}setup ${opts.setup ?? "none"}\n`;
       if (command.includes("demo pair")) return opts.pairing ?? "Token: ABC123\n";
+      if (command.includes(".status")) return "0\n";
       if (command.includes(STAGED_MARK)) return `${STAGED_MARK} /tmp/tmp.AbC123 1 ${opts.changed === false ? 0 : 1} ${opts.running ? 1 : 0} 0\n`;
       return "";
     },
@@ -160,13 +163,13 @@ test("the setup id names the service's files, the port and the paths, and not th
 
 test("installing refuses a provider that cannot publish a port, before anything runs", async () => {
   const { ops, ran } = fake({ publish: false });
-  await assert.rejects(installService({ ops, provider: "daytona", supervisor: "process", id: "s", def, svc, desktop: V("0.1.12") }), /daytona cannot publish a port/);
+  await assert.rejects(installService({ ops, provider: "daytona", supervisor: "process", id: "s", def, svc, desktop: V("0.1.12"), wait: INSTALL_WAIT }), /daytona cannot publish a port/);
   assert.equal(ran.length, 0);
 });
 
 test("a fresh install runs the install and the service steps, the system ones as root, then pairs, and returns the link", async () => {
   const { ops, ran, root } = fake();
-  const link = await installService({ ops, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12") });
+  const link = await installService({ ops, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12"), wait: INSTALL_WAIT });
   assert.ok(root.some((c) => c.includes("curl -fsSL")), "the install runs as root");
   assert.ok(root.some((c) => c.includes("systemctl")), "systemd is driven as root");
   assert.ok(!ran.some((c) => /\bsudo\b/.test(c)), "nothing calls sudo");
@@ -176,7 +179,7 @@ test("a fresh install runs the install and the service steps, the system ones as
 
 test("a server newer than the desktop app is only paired, never downgraded", async () => {
   const { ops, ran, root } = fake({ installed: "demo v0.1.13", running: true, setup: setupId(def, svc) });
-  await installService({ ops, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12") });
+  await installService({ ops, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12"), wait: INSTALL_WAIT });
   assert.equal(root.length, 0, "no download and no system change");
   assert.ok(!ran.some((c) => c.includes(STAGED_MARK)), "no service step");
 });
@@ -190,7 +193,7 @@ test("a busy ADE stops the install with a message that asks to try again, before
   const { ops, root } = fake({ installed: "demo v0.1.10" });
   const busy: AdeOps = { ...ops, run: async (id, c) => (c.includes("answer=$(") ? `${BUSY_MARK}: {"busy":true,"reason":"1 run active (running)"}\n` : ops.run(id, c)) };
   await assert.rejects(
-    installService({ ops: busy, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12") }),
+    installService({ ops: busy, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12"), wait: INSTALL_WAIT }),
     (e: unknown) => e instanceof AdeBusyError && (e as Error).message === "Demo is busy on this machine (1 run active (running)). Try again when the agent is idle.",
   );
   assert.ok(!root.some((c) => c.includes("systemctl")), "the unit is left alone");
@@ -208,7 +211,9 @@ test("the process supervisor starts a loop in its own session, and never touches
   const all = (supervisor: "process" | "systemd") =>
     [stageScript(def, svc, V("0.1.12"), supervisor), rootScript(def, svc, V("0.1.12"), supervisor, staged()), startScript(def, svc, supervisor, staged())].join("\n");
   assert.ok(startScript(def, svc, "process", staged()).includes('setsid sh "$dir/run"'));
-  assert.ok(stageScript(def, svc, V("0.1.12"), "process").includes(`printf '%s\\n' ${svc.port} > "$dir/port"`), "a process sandbox records the port so a restart can wait for it");
+  // The port is recorded when the loop starts, after the root step has linked the binary, not at staging (a connect waits on it).
+  assert.ok(startScript(def, svc, "process", staged()).includes(`printf '%s\\n' ${svc.port} > "$dir/port"`), "a process sandbox records the port when its loop starts");
+  assert.ok(!stageScript(def, svc, V("0.1.12"), "process").includes(`> "$dir/port"`), "staging does not record the port");
   assert.ok(!stageScript(def, svc, V("0.1.12"), "systemd").includes('> "$dir/port"'));
   assert.ok(!all("process").includes("systemctl"), "no systemd in a process sandbox");
   assert.ok(all("systemd").includes("systemctl"));
@@ -269,7 +274,7 @@ test("a probe that cannot tell is an error with its own words, never taken for b
   const { ops, root } = fake({ installed: "demo v0.1.12", setup: "old", running: true });
   const broken: AdeOps = { ...ops, run: async (id, c) => (c.includes("answer=$(") ? `${PROBE_FAILED_MARK}: t3 probe: no machine id \n` : ops.run(id, c)) };
   await assert.rejects(
-    installService({ ops: broken, provider: "agent37", supervisor: "process", id: "s", def, svc, desktop: V("0.1.12") }),
+    installService({ ops: broken, provider: "agent37", supervisor: "process", id: "s", def, svc, desktop: V("0.1.12"), wait: INSTALL_WAIT }),
     (e: unknown) => !(e instanceof AdeBusyError) && /idle check could not run on this machine, so nothing was changed: t3 probe: no machine id$/.test((e as Error).message),
   );
   assert.equal(root.filter((c) => !c.includes("sha256sum")).length, 0, "no system change after the failed check");
