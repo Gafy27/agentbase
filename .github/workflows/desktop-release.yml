@@ -142,7 +142,8 @@ jobs:
           $setup = (Get-ChildItem bundles -Filter '*-setup.exe' | Select-Object -First 1).FullName
           $install = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "the installer exited with $($install.ExitCode)" }
-          $exe = Get-ChildItem -Path "$env:LOCALAPPDATA\Programs", "$env:ProgramFiles" -Recurse -Filter 'agentbase-desktop.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          # A per-user install lands under %LOCALAPPDATA%, a per-machine one under Program Files.
+          $exe = Get-ChildItem -Path $env:LOCALAPPDATA, $env:ProgramFiles -Recurse -Depth 3 -Filter 'agentbase-desktop.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $exe) { throw 'the installed program was not found' }
           $app = Start-Process -FilePath $exe.FullName -PassThru
           Start-Sleep -Seconds 20
