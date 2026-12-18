@@ -118,6 +118,13 @@ agentbase acp --check --machine dev
 Then add `agentbase acp --machine dev` as a custom agent in your editor. [acp.md](acp.md) has the Zed and T3 Code
 configuration.
 
+## 10. Or use the desktop app
+
+Steps 4 to 8 can also be done from the menu-bar app, in the same data folder and against the same server (step 3).
+Providers holds the sandbox keys, Agents signs in the agents, Repos connects the forges, Machines creates machines
+and pairs ADEs, and Tools connects Composio toolkits. Build and run it with `npm run tauri dev` in
+[apps/desktop](../apps/desktop), and see [apps/desktop/README.md](../apps/desktop/README.md) for each section.
+
 ## Troubleshooting
 
 | Message | What to do |

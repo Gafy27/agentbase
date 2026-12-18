@@ -1,6 +1,18 @@
-# agentbase
+<div align="center">
+  <a href="docs/images/logo.svg"><img src="docs/images/logo.svg" alt="agentbase" width="560"></a>
 
-**Run coding agents in cloud sandboxes, from your terminal, your editor or a menu-bar app.**
+  <p><strong>Run coding agents in cloud sandboxes, from your terminal, your editor or a menu-bar app.</strong></p>
+
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-4b4ee9?style=flat-square&labelColor=000000" alt="License: Apache 2.0"></a>
+    <img src="https://img.shields.io/badge/node-%E2%89%A5%2022.18-4b4ee9?style=flat-square&labelColor=000000" alt="Node.js 22.18 or newer">
+    <img src="https://img.shields.io/badge/status-pre--1.0-4b4ee9?style=flat-square&labelColor=000000" alt="Status: pre-1.0">
+  </p>
+</div>
+
+<p align="center">
+  <img src="docs/images/hero.png" alt="The agentbase desktop app: the machines list, one machine's page with its ADEs, and the tools tab" width="100%">
+</p>
 
 agentbase is a small, self-hosted control plane. You pick a sandbox provider and a coding agent, and agentbase
 starts the sandbox, places your agent login and git credentials in it, and connects you to the agent: an
@@ -38,6 +50,22 @@ It runs on your own computer or server as one Node.js process with a SQLite data
   The Composio key stays in the control plane. See [docs/composio.md](docs/composio.md).
 - **Secrets sealed at rest** with AES-256-GCM. Keys are typed hidden and never printed.
 - **Desktop app** (Tauri) for machines, agent logins, repositories and provider keys, with T3 Code and Orca pairing.
+
+## Desktop app
+
+The desktop app is a menu-bar window, 380 pixels wide, with five sections: **Machines** (the sandboxes, their ADEs,
+pause, resume and delete), **Agents** (sign in to Claude Code, Codex and Grok), **Repos** (GitHub, GitLab and Bitbucket),
+**Providers** (sandbox provider keys) and **Tools** (Composio toolkits, one click to connect). It is a client of the local
+API, so the same server the CLI uses also serves it. Its look is pure black, hairline grids, square corners, mono type
+and one purple accent.
+
+<p align="center">
+  <img src="docs/images/agents.png" alt="Agents tab: Claude Code signed in, Codex and Grok to sign in" width="200">
+  <img src="docs/images/providers.png" alt="Providers tab: sandbox providers, some signed in and some to connect" width="200">
+  <img src="docs/images/new-machine.png" alt="New machine dialog: a name, a provider, and the vCPU and memory the provider allows" width="200">
+</p>
+
+How to use each section, with the first run, is in the [desktop guide](apps/desktop/README.md).
 
 ## Quickstart
 
@@ -155,8 +183,8 @@ src/
 apps/
   desktop/      Tauri menu-bar app
   ade/          opens a terminal ADE (Herdr, Amp) on an existing machine
+docs/           documentation, and docs/images (logo, screenshots)
 image/          the base image recipe every sandbox is built from
-docs/           documentation
 ```
 
 ## Status

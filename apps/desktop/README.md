@@ -1,87 +1,204 @@
 # agentbase desktop
 
-A menu-bar app for agentbase: a small window from the tray, with four tabs. It is a client of the local API (`src/api/server.ts`).
+The desktop app is agentbase's menu-bar window. It is a small window, 380 pixels wide, with five sections: **Machines**,
+**Agents**, **Repos**, **Providers** and **Tools**. Every action in it is a call to the local API, the same
+`agentbase serve` process the CLI talks to, so anything you do here you can also do with `agentbase`.
 
+![The desktop app: the machines list, one machine's page, and the tools tab](../../docs/images/hero.png)
+
+This guide covers how to use it. The developer notes (build, tests, layout) are at the end.
+
+## Before you start
+
+1. **Run the server.** Once, `agentbase init`. Then keep `agentbase serve` running; it listens on `127.0.0.1:3000`.
+   The header shows **connected** when the app reaches it, and **unreachable** when it does not.
+2. **Same data folder as the CLI.** The app reads `config.json` from `$AGENTBASE_HOME`, else `~/.agentbase`. If the
+   server reports *"not authorized: the server holds a different token"*, the app and the server use different folders.
+3. **`agentbase` on the PATH.** Signing in to an agent and the terminal sessions run the `agentbase` command. `npm link` in
+   the checkout puts it there.
+4. **Optional: `desktop.json`** in the same folder. It holds two things, and each is only needed for its feature:
+
+   ```json
+   { "agentbaseRepo": "/absolute/path/to/agentbase" }
+   ```
+
+   `agentbaseRepo` lets the app open terminal ADEs (Herdr, Amp). The `cloud` block turns on cloud sign-in; see
+   [Cloud](#cloud-optional).
+
+## First run
+
+1. **Providers** → **Connect** on a sandbox provider (say E2B) → paste its API key → **Save key**. The key is typed hidden,
+   sent once and never shown again.
+2. **Agents** → **Sign in** on Claude Code. A terminal opens and runs `agentbase login claude`, which sends your local
+   login to the server, sealed. When it finishes, press **Done**.
+3. **Machines** → **New machine** → a name, a provider and a size → **Create**. The sandbox itself is created when the
+   first session needs it.
+4. Open the machine and pair an ADE on it (see [ADEs on a machine](#ades-on-a-machine)).
+5. Optional: **Repos** → **Connect** GitHub with a token, so sessions can clone private repositories.
+
+## The sections
+
+### Machines
+
+The list shows each machine with its provider's logo and its state, **Running** or **Paused**. It refreshes every five
+seconds. **New machine** takes:
+
+- a **name**: lowercase letters, digits and hyphens, starting with a letter, up to 63 characters;
+- a **provider**: the ones you have a key for, from the server;
+- a **size**. Providers that offer fixed sizes show a list of vCPU and memory pairs. Providers with ranges show two
+  boxes, one for vCPU and one for GB, with the allowed range in each. Fixed-size providers show none. Leave the size
+  on *Provider default* to take the provider's own.
+
+A machine's page shows its provider, its size, when its Composio tools last synced to it, and its ADEs. Sandbox
+machines have **Pause** and **Resume**; a paused sandbox also resumes when a session starts. **Delete machine** destroys
+the sandbox at its provider first, then removes the record. If the provider cannot destroy it, the machine stays. If a service app (T3 Code, Orca) still lists the machine, the app says where to remove it in
+that app.
+
+### ADEs on a machine
+
+An ADE is the tool you work in on top of a sandbox. There are two kinds.
+
+**Service apps** (T3 Code and Orca today) are desktop apps that pair with a sandbox.
+
+- **Install** installs the matching version of the app on this computer and pairs it with the machine. The row shows the
+  app's version here. If that app is not installed on this computer, the row says *Not installed* and Install is off.
+  The app never installs an older version over a newer one.
+- The pairing link opens in the service app. If the browser cannot open it, a dialog shows the link with **Copy link**.
+- Orca does not open links from the system. Its pairing dialog says where to paste the link in Orca (Settings → Remote
+  Orca Servers → Add Server).
+- Once paired, the row shows **Paired** with **Pair again**, which makes a new link without installing anything. Where the
+  app opens its own links, there is also **Open**.
+
+Pairing links are single-use. The app does not store or log them.
+
+**Terminal ADEs** (Herdr and Amp) start in a terminal inside the app: **Open** on the row. They need `agentbaseRepo` in
+`desktop.json`; without it, the page shows a notice and Open stays off.
+
+### Agents
+
+Lists Claude Code, Codex and Grok, each with a **Signed in** status or a **Sign in** button. Sign in runs
+`agentbase login <agent>` in a terminal inside the app. The app never sees the login itself: the CLI reads it from this
+computer and sends it to the server. **Cancel** closes the terminal; **Done** appears when the sign-in has finished.
+
+### Repos
+
+Lists the git forges the server knows: GitHub, GitLab and Bitbucket.
+
+- **Connect** opens a form. Paste an access token (typed hidden). GitLab also asks for a base URL; leave it blank for
+  gitlab.com.
+- A connected forge shows its account. It shows **Broken** when the saved token no longer works. Use **Disconnect** and
+  connect again with a new token.
+
+Tokens are scoped to what you choose when you create them. Use one scoped to the repositories you want sessions to
+touch.
+
+### Providers
+
+Lists the sandbox providers the server supports: E2B, Daytona, InstaBox, Freestyle, Agent37, boxd, Boat and Vercel
+Sandbox.
+
+- **Connect** opens a key form. Providers with a key in several parts, like Vercel's team, project and token, get one
+  box per part. The secret parts are hidden.
+- **Remove** deletes the stored key. A provider with a key shows **Signed in**.
+
+The app saves each key under the name `default`. To keep several keys for one provider (say a personal and a work
+account), use the CLI: `agentbase provider add e2b work`, then pick it with `--connection work` when you create a machine.
+
+### Tools
+
+Lists the toolkits Composio offers, with their logos, and the ones you have connected first.
+
+- Search by name or slug. The list shows the first 200 matches; search to narrow it.
+- **Connect** enables the toolkit and opens Composio's approval page in your browser. Approve it there, then come back to
+  the app. The list refreshes when the window regains focus, and the toolkit shows **Connected** once Composio has the
+  connection. If the page does not open, the notice under the list has the link.
+
+Each sandbox gets one MCP entry for these tools, with a session credential that expires and is renewed. The Composio key stays on the server.
+
+## Cloud (optional)
+
+**Upgrade to cloud** in the header starts in local mode and stays off until `desktop.json` has a `cloud` block:
+
+```json
+{ "agentbaseRepo": "/absolute/path/to/agentbase",
+  "cloud": {
+    "serverUrl": "https://agentbase.example.com",
+    "supabaseUrl": "https://<project>.supabase.co",
+    "publishableKey": "<the project's publishable key>",
+    "scheme": "agentbase"
+  } }
 ```
+
+Upgrade opens your browser for sign-in with GitHub or Google. When the browser returns to the app, the header shows your
+account, and the app talks to the cloud server. **Sign out** returns to local mode. Local mode sends nothing to the cloud.
+The `scheme` must match the deep-link scheme in `src-tauri/tauri.conf.json`, and the redirect `<scheme>://auth/callback`
+must be on the Supabase project's allowed list. The URLs must be https.
+
+## The tray and the window
+
+- The menu-bar (tray) icon lists your machines and the API state. Picking a machine opens its page in the window.
+- Opening the app again while it runs brings the window back.
+- If the window's page crashes, the app reloads it and ends the page's terminals. After three crashes in a minute it stops
+  reloading, so it never loops. A render error shows the message and a **Reload** button.
+- Errors go to `desktop.log` in the data folder, which moves to `desktop.log.1` past 1 MB. Run the app from a terminal to
+  see them live.
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| Header says **unreachable** | `agentbase serve` is not running, or it listens on another host or port. |
+| *not authorized: the server holds a different token* | The app and the server use different data folders. Set the same `AGENTBASE_HOME` for both and restart `agentbase serve`. |
+| Sign in does nothing or fails | The app cannot find `agentbase`. Run `npm link` in the checkout, then restart the app. |
+| **Open** is off on a terminal ADE | Add `agentbaseRepo` to `desktop.json`. |
+| **Install** is off, *Not installed* | The service app is not on this computer. Install it, then reopen the machine. |
+| **Upgrade to cloud** is greyed out | `desktop.json` has no `cloud` block. |
+| A forge shows **Broken** | Its token stopped working. Disconnect, then connect again with a new token. |
+| A tool stays unconnected after approving | Reopen the Composio link from the notice under the list, then come back to the app. |
+
+## Development
+
+Needs Node.js 22.18 or newer, and the Rust toolchain with the Tauri prerequisites for your OS.
+
+```bash
 npm install
 npm run tauri dev       # the app, with the web views hot-reloading
 npm run build           # typecheck and build the web views
 npm test                # API client and schema tests (node:test)
 cd src-tauri && cargo check
+npm run bundle:linux    # stages the server and builds the Linux bundles
 ```
 
-Needs the agentbase server set up and running (`agentbase init`, `agentbase serve`), Node 22.18+, and the Tauri prerequisites for your
-OS. The app reads `config.json` from the same data directory as the CLI: `$AGENTBASE_HOME`, else `~/.agentbase`.
+**Where things are.** One file per section in `src/views/` (`Machines.tsx`, `Agents.tsx`, `Repositories.tsx`,
+`Providers.tsx`, `Tools.tsx`). Shared pieces are in `src/components/ui.tsx`. `src/tauri.ts` is the only file that calls
+the Rust shell. `src/api/client.ts` is the API client, and `src/schemas.ts` checks every reply, value and file the app reads.
+The look is set by the tokens at the top of `src/styles.css`: black, hairline grids, square corners, mono type and one
+purple accent.
 
-## Screens
+**Service apps** live at the repository root in `src/ades`: the shared machinery is `core.ts`, each app is a folder
+(`t3`, `orca`, and the terminal ones `herdr` and `amp`), and `registry.ts` lists them. Each app's numbers are in
+`config.json` under `ades`, with defaults in `src/config.ts`. Adding one is a folder, its config block, and a line in
+the registry. The app list here comes from the server, so a new app shows up with no change to the desktop code.
 
-- **Machines**: the list, with each one's provider logo and status (Running or Paused), with Pause and Resume on its page. Open one for its status, its ADEs, or Delete. New
-  machine: a name, a provider, and a size the provider allows.
-- **Apps to pair** (on a machine's page): each service app in `src/ades/registry.ts`, today T3 Code. **Install** installs the version of the
-  desktop app on this computer, never a downgrade (a newer app on the machine is only paired), then pairs. **Pair again** makes a new link
-  without installing or restarting. The link is shown once in a dialog with a copy button; the app does not store or log it. Deleting a
-  machine paired with an app says where that app still lists it. The agents the app runs on the machine (T3's Claude and Codex) are signed
-  in with the logins under **Agents**, kept in step at each install, pairing, session, turn and new sign-in (`src/ades/logins.ts`). A key
-  or a home set in the app's own provider settings wins over them.
-- **Agents**: the agents the server lists (`GET /agents`): Claude Code, Codex and Grok today. Signed in, or Sign in, which runs
-  `agentbase login <agent>` in a terminal.
-- **Repos**: the git forges the server lists (`GET /connectors`, those with `git: true`): GitHub, GitLab and Bitbucket today. Connect
-  (a token, hidden, plus any field the forge asks for), with the account shown; Disconnect.
-- **Providers**: the sandbox providers the server lists (`GET /sandbox-providers`). Connect opens a key form (hidden, one field per key
-  part); Remove.
-- **ADEs** (on a machine's page): each ADE in `apps/ade/ades.ts` (Herdr, Ampcode). Open installs it on the machine if needed and starts it in
-  a terminal. Opening one needs `desktop.json` in the data directory with `{ "agentbaseRepo": "/absolute/path/to/agentbase" }`.
+**How it is built**
 
-## Service apps (src/ades)
+- **The webview never holds a token.** The Rust shell reads `config.json` and adds the token to each request, and it
+  keeps the cloud refresh token in the OS keychain.
+- **No duplicated registries.** Providers, agents, forges and ADEs come from the API. The few names and timings the app
+  needs are in `src/constants.ts`. The dev port is read from `src-tauri/tauri.conf.json`. The shell's host and port
+  defaults repeat the server's, because `init` writes only the token and the sealing key.
+- **Keys and tokens** are typed into hidden fields, cleared from the form before the request is sent, and never shown again.
+- **Logos** are in `src/assets/logos`: the agent marks from the Lobe icon set (MIT), GitHub, GitLab and Bitbucket from
+  Simple Icons (CC0), and the sandbox providers' own marks (see NOTICE). A provider with no logo file shows its name alone.
+- **Terminal keys** go to a writer thread, so a program that stops reading its input cannot freeze the app.
 
-A service app runs on the machine as a unit on a fixed port and pairs with this app. The shared machinery is `src/ades/core.ts`: install a
-pinned version under `prefix`, link it onto PATH, run the unit (it restarts only when the app's probe says it is idle), publish the port,
-and make the pairing link. An app's own facts are in its folder (`src/ades/<name>/index.ts`). Its numbers (prefix, binary link, unit, port,
-work directory, probe directory, releases, pairing label, timeouts) are in `config.json` under `ades`, with defaults in `src/config.ts`.
-
-Adding an app: a folder with its artifact, probe, launch and pairing commands and link format, its config block, and one line in
-`src/ades/registry.ts`.
-
-## How it is built
-
-- **The webview never holds the token.** The Rust shell reads `config.json` and adds the token to each request.
-- **zod checks** every reply from the API, every value from the shell, and `desktop.json`.
-- **No duplicated registries.** Providers, agents and forges come from the API, so one added to the server shows up here with no
-  change. The few names and timings the app needs are in `src/constants.ts`. The ADEs are `apps/ade/ades.ts`. The dev port is read from
-  `src-tauri/tauri.conf.json`. The shell's host and port defaults repeat the server's, because `init` writes only the token and seal key.
-- **Cloud mode** (Upgrade to cloud in the header). The app starts in local mode. Upgrade opens the browser sign-in (GitHub or Google, PKCE)
-  and the browser returns through the app's link scheme. The shell exchanges the code, keeps the refresh token in the OS keychain and the
-  access token in memory, and sends API calls to the cloud server while signed in. Sign out deletes the keychain item and returns to local
-  mode. Local mode sends nothing to the cloud. Cloud needs a `cloud` block in `desktop.json`:
-
-  ```json
-  { "agentbaseRepo": "/absolute/path/to/agentbase",
-    "cloud": {
-      "serverUrl": "https://agentbase.example.com",
-      "supabaseUrl": "https://<project>.supabase.co",
-      "publishableKey": "<the project's publishable key>",
-      "scheme": "agentbase"
-    } }
-  ```
-
-  `scheme` must match the deep-link scheme in `src-tauri/tauri.conf.json` (`plugins.deep-link.desktop.schemes`), and the redirect
-  `<scheme>://auth/callback` must be on the Supabase project's allowed list. The URLs must be https. Without the block, Upgrade is off.
-- **Logos** are in `src/assets/logos`: the agent marks from the Lobe icon set (MIT), GitHub, GitLab and Bitbucket from Simple Icons (CC0),
-  and the sandbox providers' own marks (see NOTICE). A provider with no logo file shows its name alone.
-- Keys and tokens are typed into hidden fields, cleared from the form before the request is awaited, and never shown again.
-- **When something fails.** Opening the app again while it runs brings its window back. If the page's own process crashes, the shell
-  ends the page's terminals and reloads it (on macOS and Linux; after three crashes in a minute it stops, so it never loops). A render
-  error shows the error and a Reload button instead of a blank window. Terminal keys go to a writer thread, so a program that stops
-  reading its input cannot freeze the app. Shell panics, page crashes and the page's uncaught errors go to `desktop.log` in the data
-  folder (`~/.agentbase`, or `AGENTBASE_HOME`), which moves to `desktop.log.1` past 1 MB. Run the app from a terminal to see them live.
-
-## Not built yet
+**Not built yet**
 
 - Chat, and the agent sessions it used: removed from the app.
-- T3 Code on Daytona and Freestyle: they cannot publish a port here. Daytona publishes a port without a token only for a public sandbox,
-  which agentbase does not make; Freestyle publishes one only under a domain the account verifies in its own DNS. The apps refuse these
-  providers by name. E2B and InstaBox publish a port.
-- T3 Code's local proxy (keeps a sandbox with T3 Code open asleep): not built. With T3 Code open, InstaBox counts the open connection as
-  use, so the sandbox does not sleep until it closes.
+- T3 Code on Daytona and Freestyle: they cannot publish a port here. Daytona publishes a port without a token only for a
+  public sandbox, which agentbase does not make; Freestyle publishes one only under a domain the account verifies in its
+  own DNS. The apps refuse these providers by name. E2B and InstaBox publish a port.
+- T3 Code's local proxy (keeps a sandbox with T3 Code open asleep): not built. With T3 Code open, InstaBox counts the open
+  connection as use, so the sandbox does not sleep until it closes.
 - The T3 Code ACP card: removed from the app; `agentbase acp` still works from the CLI.
 - Packaged installers: `tauri build` produces them, not yet checked.
