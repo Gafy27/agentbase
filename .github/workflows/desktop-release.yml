@@ -7,6 +7,8 @@ name: Desktop release
 on:
   push:
     tags: ["desktop-v*"]
+    # TEMPORARY: runs this branch's build and smoke test. Remove before merging.
+    branches: [t3/desktop-smoke-test]
   workflow_dispatch:
 
 permissions:
