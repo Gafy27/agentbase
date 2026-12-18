@@ -71,12 +71,18 @@ jobs:
         run: npx tauri build --bundles nsis,msi
 
       - name: Collect the bundles
+        # Plain sh loops: the macOS runner's bash is 3.2, which has no globstar.
         run: |
-          shopt -s globstar nullglob
           out=release-assets
           mkdir -p "$out"
-          for f in apps/desktop/src-tauri/target/**/release/bundle/**/*.{deb,rpm,AppImage,dmg,exe,msi}; do
-            cp "$f" "$out/"
+          for dir in apps/desktop/src-tauri/target/release/bundle apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle; do
+            for sub in deb rpm appimage dmg nsis msi; do
+              for f in "$dir/$sub"/*; do
+                case "$f" in
+                  *.deb|*.rpm|*.AppImage|*.dmg|*.exe|*.msi) [ -f "$f" ] && cp "$f" "$out/" ;;
+                esac
+              done
+            done
           done
           ls -l "$out"
           test -n "$(ls -A "$out")"
