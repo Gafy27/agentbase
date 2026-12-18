@@ -14,5 +14,8 @@ cp "$ROOT/packaging/linux/install.sh" "$ROOT/packaging/linux/uninstall.sh" "$ROO
 chmod 755 "$WORK/agentbase/install.sh" "$WORK/agentbase/uninstall.sh"
 
 find "$DEST" -mindepth 1 -maxdepth 1 ! -name README.md ! -name .gitignore -exec rm -rf {} +
+# The server package has its own README.md, which would replace the tracked one: keep the tracked one.
+cp "$DEST/README.md" "$WORK/README.md"
 cp -R "$WORK/agentbase/." "$DEST/"
+cp "$WORK/README.md" "$DEST/README.md"
 echo "$DEST"

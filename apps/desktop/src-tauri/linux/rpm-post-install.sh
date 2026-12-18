@@ -7,7 +7,7 @@ if [ -z "$U" ] || [ "$U" = root ]; then
   exit 0
 fi
 UID_NUM=$(id -u "$U") || exit 0
-INSTALLER="/usr/lib/agentbase Desktop/agentbase/install.sh"
+INSTALLER="/usr/lib/agentbase/agentbase/install.sh"
 [ -f "$INSTALLER" ] || exit 0
 runuser -u "$U" -- env XDG_RUNTIME_DIR="/run/user/$UID_NUM" sh "$INSTALLER" \
   || echo "agentbase: the server could not be restarted for $U (no login session?); open the app to finish" >&2
