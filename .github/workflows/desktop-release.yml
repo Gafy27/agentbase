@@ -94,10 +94,78 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Installs and starts the macOS and Windows bundles on their runners, the way a person would: the app must stay running
+  # for 20 seconds and leave no crash report. The screenshot is kept as an artifact for a look at the window.
+  smoke:
+    name: Launch the ${{ matrix.platform }} bundle
+    needs: bundle
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            os: macos-latest
+          - platform: windows
+            os: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundles-${{ matrix.platform }}
+          path: bundles
+
+      - name: Install and launch the macOS app
+        if: matrix.platform == 'macos'
+        run: |
+          set -eu
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" bundles/*.dmg
+          cp -R "$RUNNER_TEMP/dmg/agentbase.app" "$RUNNER_TEMP/"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          open -n "$RUNNER_TEMP/agentbase.app"
+          sleep 20
+          pid=$(pgrep -f 'agentbase.app/Contents/MacOS/' | head -n 1 || true)
+          if [ -z "$pid" ]; then echo "the app is not running"; exit 1; fi
+          if ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i agentbase; then echo "the app left a crash report"; exit 1; fi
+          screencapture -x smoke-macos.png || true
+          kill "$pid"
+
+      - name: Install and launch the Windows app
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-ChildItem bundles -Filter '*-setup.exe' | Select-Object -First 1).FullName
+          $install = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "the installer exited with $($install.ExitCode)" }
+          $exe = Get-ChildItem -Path "$env:LOCALAPPDATA\Programs", "$env:ProgramFiles" -Recurse -Filter 'agentbase-desktop.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw 'the installed program was not found' }
+          $app = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep -Seconds 20
+          if ($app.HasExited) { throw "the app exited with $($app.ExitCode)" }
+          try {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+            [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $bitmap.Save("$PWD/smoke-windows.png")
+          } catch { Write-Host "no screenshot: $_" }
+          Stop-Process -Id $app.Id -Force
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-${{ matrix.platform }}
+          path: smoke-*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
   release:
     name: Publish the release
     if: startsWith(github.ref, 'refs/tags/desktop-v')
-    needs: bundle
+    needs: [bundle, smoke]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
