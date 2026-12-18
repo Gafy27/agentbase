@@ -231,6 +231,11 @@ export const Config = z
         idleCheckSeconds: Positive.default(60),
         /** How long the CLI waits before it reattaches to a session whose connection dropped. */
         reattachSeconds: Positive.default(3),
+        /**
+         * How often the CLI's ssh checks that a sandbox still answers (ServerAliveInterval). Three checks in a row with no answer end the
+         * connection, so a sandbox that stopped without closing it is left in about three times this, not hung on.
+         */
+        sshAliveSeconds: Positive.default(15),
         /** The turn pump (src/agent/turns.ts): its first wait after a poll that read nothing, the longest wait, and the factor each wait grows by. */
         turnPollMs: Positive.default(250),
         turnPollMaxMs: Positive.default(5000),

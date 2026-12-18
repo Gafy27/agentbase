@@ -22,6 +22,12 @@ test("ssh runs the command on a tty with this run's key, and trusts only the pro
   assert.equal(args.at(-1), "herdr");
 });
 
+test("ssh checks that the sandbox still answers, so a stopped sandbox ends the connection instead of hanging it", () => {
+  const args = sshArgs(creds, paths, "herdr");
+  assert.ok(args.includes("ServerAliveInterval=15"));
+  assert.ok(args.includes("ServerAliveCountMax=3"));
+});
+
 test("the command is one argument, so nothing in it is split by the shell", () => {
   const command = 'export PATH="$HOME/.local/bin:$PATH"; herdr';
   assert.equal(sshArgs(creds, paths, command).at(-1), command);

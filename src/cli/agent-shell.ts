@@ -12,8 +12,14 @@ import { SessionStart } from "../session/interactive.ts";
 import { CLOSE_GONE, CLOSE_REFUSED, SshAttach } from "../session/terminal.ts";
 import { api, ApiError } from "./api.ts";
 import { CliError, describeError, settings } from "./config.ts";
+import { resetTerminal } from "./terminal-modes.ts";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+/**
+ * ssh's keepalive count: unanswered checks in a row before ssh gives up (its own default). The interval is config `timeouts.sshAliveSeconds`.
+ * A sandbox that stops without closing the connection then ends ssh (255, a lost connection) instead of leaving it hung in raw mode.
+ */
+const SSH_ALIVE_COUNT = 3;
 /** The exit code ssh gives when its own connection fails (not the remote command's). */
 const SSH_CONNECTION_FAILED = 255;
 /** The server answers 410 when the sandbox is gone. */
@@ -37,6 +43,8 @@ export interface SshTarget {
   host: string;
   port: number;
   username: string;
+  /** Seconds between keepalive checks (config `timeouts.sshAliveSeconds`). */
+  aliveSeconds: number;
 }
 
 export interface SshFiles {
@@ -64,6 +72,10 @@ export function sshArgs(target: SshTarget, files: SshFiles, remote: string): str
     "StrictHostKeyChecking=yes",
     "-o",
     "IdentitiesOnly=yes",
+    "-o",
+    `ServerAliveInterval=${target.aliveSeconds}`,
+    "-o",
+    `ServerAliveCountMax=${SSH_ALIVE_COUNT}`,
     `${target.username}@${target.host}`,
     remote,
   ];
@@ -96,7 +108,8 @@ function runPty(name: string, session: string): Promise<Attach> {
     const cleanup = () => {
       stdin.off("data", onInput);
       stdout.off("resize", onResize);
-      if (raw) stdin.setRawMode(false);
+      // The remote session's modes (mouse, paste, kitty, alternate screen) die with it: put this terminal back before it is used again.
+      resetTerminal({ stdin, stdout });
     };
     socket.on("error", (err) => {
       // Before the connection opens, an error is a refusal (for example a bad token). After it, the close says what happened.
@@ -105,6 +118,7 @@ function runPty(name: string, session: string): Promise<Attach> {
     socket.on("open", () => {
       opened = true;
       if (raw) stdin.setRawMode(true);
+      stdin.resume();
       stdin.on("data", onInput);
       stdout.on("resize", onResize);
     });
@@ -141,13 +155,16 @@ async function runSsh(name: string, session: string): Promise<Attach> {
       writeFileSync(files.cert, attach.certificate);
     }
     writeFileSync(files.knownHosts, `${attach.knownHostsLine}\n`);
-    const child = spawn(SSH, sshArgs({ host: attach.host, port: attach.port, username: attach.username }, files, attach.command), { stdio: "inherit" });
+    const target = { host: attach.host, port: attach.port, username: attach.username, aliveSeconds: settings().config.timeouts.sshAliveSeconds };
+    const child = spawn(SSH, sshArgs(target, files, attach.command), { stdio: "inherit" });
     const code = await new Promise<number>((resolve, reject) => {
       child.on("error", reject);
       child.on("exit", (exit) => resolve(exit ?? 1));
     });
     return code === SSH_CONNECTION_FAILED ? { kind: "lost" } : { kind: "ended", code };
   } finally {
+    // ssh restores its own tty settings, but not the modes the remote session set, and a dropped connection never sends the resets.
+    resetTerminal({ stdin: process.stdin, stdout: process.stdout });
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -180,7 +197,10 @@ export async function attach(name: string, options: AttachOptions = {}): Promise
     );
     return ended;
   };
-  const onSignal = () => void end().then(() => process.exit(1));
+  const onSignal = () => {
+    resetTerminal({ stdin: process.stdin, stdout: process.stdout });
+    void end().then(() => process.exit(1));
+  };
   for (const signal of SIGNALS) process.on(signal, onSignal);
   try {
     for (;;) {
@@ -195,6 +215,7 @@ export async function attach(name: string, options: AttachOptions = {}): Promise
     }
   } finally {
     for (const signal of SIGNALS) process.off(signal, onSignal);
+    resetTerminal({ stdin: process.stdin, stdout: process.stdout });
     await end();
   }
 }

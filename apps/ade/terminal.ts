@@ -4,8 +4,10 @@
 import { spawn } from "node:child_process";
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { Config } from "../../src/config.ts";
 import { attachKindOf, type SshCredentials } from "../../src/sandbox/attach.ts";
 import type { Driver } from "../../src/sandbox/adapter.ts";
+import { resetTerminal } from "../../src/cli/terminal-modes.ts";
 import { makeRunDir } from "./lock.ts";
 import { ephemeralKey } from "./ssh-key.ts";
 import { adeDir } from "./state.ts";
@@ -13,6 +15,9 @@ import { adeDir } from "./state.ts";
 const KEY_FILE = "id";
 const CERT_FILE = "id-cert.pub";
 const KNOWN_FILE = "known_hosts";
+/** ssh's keepalive: the interval is config `timeouts.sshAliveSeconds`; unanswered checks in a row before ssh gives up. */
+const SSH_ALIVE_SECONDS = Config.parse({}).timeouts.sshAliveSeconds;
+const SSH_ALIVE_COUNT = 3;
 
 /** The ssh argv for one command: this run's key (with its certificate, when the provider signs one), the pinned host key only, and the command as the remote command. */
 export function sshArgs(creds: SshCredentials, paths: { key: string; cert?: string; known: string }, command: string): string[] {
@@ -26,6 +31,8 @@ export function sshArgs(creds: SshCredentials, paths: { key: string; cert?: stri
     "-o", `UserKnownHostsFile=${paths.known}`,
     "-o", "GlobalKnownHostsFile=/dev/null",
     "-o", "StrictHostKeyChecking=yes",
+    "-o", `ServerAliveInterval=${SSH_ALIVE_SECONDS}`,
+    "-o", `ServerAliveCountMax=${SSH_ALIVE_COUNT}`,
     `${creds.username}@${creds.host}`,
     command,
   ];
@@ -50,6 +57,7 @@ async function sshTerminal(driver: Driver, id: string, command: string, ttlSecon
       proc.once("close", () => resolve());
     });
   } finally {
+    resetTerminal({ stdin: process.stdin, stdout: process.stdout });
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -67,8 +75,7 @@ async function ptyTerminal(driver: Driver, id: string, command: string): Promise
     await pty.exited;
   } finally {
     process.stdin.off("data", input);
-    if (raw) process.stdin.setRawMode(false);
-    process.stdin.pause();
+    resetTerminal({ stdin: process.stdin, stdout: process.stdout });
   }
 }
 
