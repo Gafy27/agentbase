@@ -39,6 +39,8 @@
     },
     "linux": {
       "deb": {
+        "conflicts": ["agentbase-desktop"],
+        "replaces": ["agentbase-desktop"],
         "preInstallScript": "linux/deb-pre-install.sh",
         "postInstallScript": "linux/deb-post-install.sh"
       },

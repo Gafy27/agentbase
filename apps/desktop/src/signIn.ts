@@ -4,7 +4,7 @@
 export const GITHUB_SITE = "https://github.com";
 
 /** Whether the page the code is typed at is GitHub's own: https, on the GitHub the sign-in is for (github.com, or the Enterprise Server named). */
-export function signInPageOk(verificationUri: string, baseUrl: string | undefined): boolean {
+export function signInPageOk(verificationUri: string, baseUrl?: string): boolean {
   try {
     const expected = new URL(baseUrl || GITHUB_SITE).host;
     const page = new URL(verificationUri);

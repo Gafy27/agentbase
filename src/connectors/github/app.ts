@@ -6,6 +6,7 @@
 import { createSign } from "node:crypto";
 import { z } from "zod";
 import { Protocol } from "../../config.ts";
+import { GITHUB_DEFAULT_BASE, githubApiBase } from "../git/github.ts";
 
 /** The App as the control plane has it: its id and private key (from the control plane's env), and the API it is called at. */
 export interface GitHubApp {
@@ -25,7 +26,8 @@ const { maxSeconds: JWT_MAX_SECONDS, skewSeconds: JWT_SKEW_SECONDS } = Protocol.
 /** A connection to a GitHub App installation: its id, and the repositories the person selected, as `owner/name`. */
 export const GitHubInstallation = z.object({
   installation_id: z.number().int().positive(),
-  repositories: z.array(z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)).min(1).max(500),
+  /** The repositories to name, as `owner/name`. Absent: every repository the App is installed on. */
+  repositories: z.array(z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)).min(1).max(500).optional(),
 });
 export type GitHubInstallation = z.output<typeof GitHubInstallation>;
 
@@ -60,11 +62,11 @@ async function refusal(res: Response, what: string): Promise<GitHubAppError> {
  */
 export async function installationToken(app: GitHubApp, installation: GitHubInstallation, now: Date = new Date()): Promise<{ token: string; expiresAt: string }> {
   const jwt = appJwt(app.appId, app.privateKey, Math.floor(now.getTime() / 1000));
-  const repositories = installation.repositories.map((full) => full.split("/")[1]!);
+  const repositories = installation.repositories?.map((full) => full.split("/")[1]!);
   const res = await (app.fetch ?? fetch)(`${app.apiBase}/app/installations/${installation.installation_id}/access_tokens`, {
     method: "POST",
     headers: { ...headers(app, jwt), "content-type": "application/json" },
-    body: JSON.stringify({ repositories, permissions: app.permissions }),
+    body: JSON.stringify({ ...(repositories ? { repositories } : {}), permissions: app.permissions }),
     signal: AbortSignal.timeout(app.timeoutMs),
   });
   if (!res.ok) throw await refusal(res, "an installation token");
@@ -82,4 +84,37 @@ export async function installationAccount(app: GitHubApp, installationId: number
   });
   if (!res.ok) throw await refusal(res, "the installation");
   return z.object({ account: z.object({ login: z.string().min(1) }) }).parse(await res.json()).account.login;
+}
+
+/**
+ * The App as the control plane has it, from its env (AGENTBASE_GITHUB_APP_ID, AGENTBASE_GITHUB_APP_PRIVATE_KEY, the key with its line breaks
+ * written as \n). Null when either is unset. Read at each mint, so the key is never kept in memory beyond the call that needs it.
+ */
+export function githubAppFromEnv(env: NodeJS.ProcessEnv, settings: { callSeconds: number; appPermissions: Record<string, string> }): GitHubApp | null {
+  const appId = env.AGENTBASE_GITHUB_APP_ID;
+  const pem = env.AGENTBASE_GITHUB_APP_PRIVATE_KEY;
+  if (!appId || !pem) return null;
+  return {
+    appId,
+    privateKey: pem.replace(/\\n/g, "\n"),
+    apiBase: githubApiBase(GITHUB_DEFAULT_BASE),
+    apiVersion: "2022-11-28",
+    timeoutMs: settings.callSeconds * 1000,
+    permissions: settings.appPermissions,
+  };
+}
+
+/** The installation of the App on the account `login` (a user or an organization). Refused when the App is not installed there. */
+export async function installationIdFor(app: GitHubApp, login: string, now: Date = new Date()): Promise<number> {
+  const jwt = appJwt(app.appId, app.privateKey, Math.floor(now.getTime() / 1000));
+  const res = await (app.fetch ?? fetch)(`${app.apiBase}/app/installations?per_page=100`, {
+    method: "GET",
+    headers: headers(app, jwt),
+    signal: AbortSignal.timeout(app.timeoutMs),
+  });
+  if (!res.ok) throw await refusal(res, "the App's installations");
+  const found = z.array(z.object({ id: z.number().int().positive(), account: z.object({ login: z.string().min(1) }) })).parse(await res.json())
+    .find((installation) => installation.account.login.toLowerCase() === login.toLowerCase());
+  if (!found) throw new GitHubAppError(`the GitHub App is not installed on ${login}: install it on that account, or sign in as an account it is installed on`);
+  return found.id;
 }

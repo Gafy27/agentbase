@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Config } from "../config.ts";
 import { AGENTBASE_PROBE_DIR, AdeBusyError, BUSY_MARK, PROBE_FAILED_MARK, compareVersions, installService, installScript, pairService, parseVersion, readServer, readStaged, rootScript, serviceSettings, ServiceAdeSettingsSchema, setupId, stageScript, STAGED_MARK, startScript, Version, type AdeOps, type ServiceAde, type ServiceAdeDef, type Staged } from "./core.ts";
-import { asRoot } from "../sandbox/adapter.ts";
+import { asRoot, quote } from "../sandbox/adapter.ts";
 import type { RelayFlow } from "./core.ts";
 
 const V = (v: string) => Version.parse(v);
@@ -175,6 +175,17 @@ test("a fresh install runs the install and the service steps, the system ones as
   assert.ok(!ran.some((c) => /\bsudo\b/.test(c)), "nothing calls sudo");
   assert.ok(ran.some((c) => c.includes("rm -rf '/tmp/tmp.AbC123'")), "the staging directory is removed");
   assert.equal(link, `demo://pair?url=${encodeURIComponent(`https://${svc.port}-x.example.test`)}&code=ABC123`);
+});
+
+test("the install makes its prefix before it opens the log under it, so a fresh machine still starts the install", async () => {
+  const { ops, root } = fake();
+  await installService({ ops, provider: "instabox", supervisor: "systemd", id: "s", def, svc, desktop: V("0.1.12"), wait: INSTALL_WAIT });
+  const launch = root.find((c) => c.includes(".install-0.1.12.log") && c.includes("setsid"));
+  assert.ok(launch, "the background install is started");
+  const made = launch.indexOf(`mkdir -p ${quote(svc.prefix)}`);
+  assert.ok(made >= 0, "the prefix is created");
+  const redirect = launch.indexOf(`>${quote(`${svc.prefix}/.install-0.1.12.log`)}`);
+  assert.ok(redirect > made, "the prefix exists before the log redirect opens a file under it");
 });
 
 test("a server newer than the desktop app is only paired, never downgraded", async () => {

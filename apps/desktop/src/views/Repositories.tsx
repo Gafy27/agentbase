@@ -69,38 +69,37 @@ export function RepositoriesView() {
   );
 }
 
-/** A forge with a sign-in offers it first, and a pasted token as the other way; any other forge takes a token. */
+/** A forge with a sign-in signs in with its GitHub App only; any other forge takes a token. */
 function ConnectChoice({ connector, onSaved }: { connector: Connector; onSaved: () => void }) {
-  const [token, setToken] = useState(false);
-  if (!connector.sign_in || token) return <ConnectForm connector={connector} onSaved={onSaved} />;
-  return <SignInForm connector={connector} onSaved={onSaved} onToken={() => setToken(true)} />;
+  if (!connector.sign_in) return <ConnectForm connector={connector} onSaved={onSaved} />;
+  return <SignInForm connector={connector} onSaved={onSaved} />;
 }
 
 /**
  * GitHub's device flow: Start asks the server for a code, the person opens GitHub, types it and approves the App, and this form asks the
  * server at the interval GitHub set until they did. Closing the window stops the asking.
  */
-function SignInForm({ connector, onSaved, onToken }: { connector: Connector; onSaved: () => void; onToken: () => void }) {
+function SignInForm({ connector, onSaved }: { connector: Connector; onSaved: () => void }) {
   const [error, setError] = useState<string | undefined>();
-  const [started, setStarted] = useState<(SignInStarted & { base?: string }) | null>(null);
+  const [started, setStarted] = useState<SignInStarted | null>(null);
   const [copied, setCopied] = useState(false);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
   const needsClientId = connector.sign_in?.app_client_id === null;
-  const baseField = (connector.fields ?? []).find((f) => f.name === "base_url");
 
   async function start(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(undefined);
     const data = new FormData(e.currentTarget);
     const clientId = String(data.get("client_id") ?? "").trim();
-    const base = String(data.get("base_url") ?? "").trim();
     try {
-      const body = { ...(clientId ? { client_id: clientId } : {}), ...(base ? { base_url: base } : {}) };
+      const body = clientId ? { client_id: clientId } : {};
       const made = await api.call("POST", `/connections/${seg(connector.name)}/sign-in`, SignInStarted, body);
-      if (!signInPageOk(made.verification_uri, base || undefined)) throw new Error(`the sign-in page ${made.verification_uri} is not on the GitHub you named`);
-      setStarted({ ...made, base: base || undefined });
+      if (!signInPageOk(made.verification_uri)) throw new Error(`the sign-in page ${made.verification_uri} is not on github.com`);
+      setStarted(made);
       void poll(made.flow, made.interval);
+      // GitHub opens by itself: the code is the only thing this window shows.
+      openExternal(made.verification_uri).catch((err) => setError(String(err)));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -135,11 +134,10 @@ function SignInForm({ connector, onSaved, onToken }: { connector: Connector; onS
   if (started) {
     return (
       <div className="form sign-in">
-        <p>Open GitHub, type this code, and approve the App. This window finishes by itself.</p>
+        <p>GitHub opened in your browser. Type this code there and approve the App. This window finishes by itself.</p>
         <code className="sign-in-code">{started.user_code}</code>
         <div className="actions wrap">
           <Button onClick={() => copy(started.user_code)}>{copied ? "Copied" : "Copy code"}</Button>
-          <Button variant="solid" onClick={() => openExternal(started.verification_uri).catch((err) => setError(String(err)))}>Open GitHub</Button>
         </div>
         <p className="muted">Waiting for GitHub…</p>
         {error && <Notice tone="error">{error}</Notice>}
@@ -150,10 +148,8 @@ function SignInForm({ connector, onSaved, onToken }: { connector: Connector; onS
     <form onSubmit={start} className="form" autoComplete="off">
       <p className="muted">Sign in with your GitHub App. Sessions get a token that lasts eight hours and renews itself, and only for the repositories the App is installed on.</p>
       {needsClientId && <input name="client_id" required placeholder="GitHub App Client ID" className="input" autoComplete="off" />}
-      {baseField && <input name="base_url" placeholder={baseField.label} className="input" autoComplete="off" />}
       <div className="actions wrap">
         <Button type="submit" variant="solid">Sign in with GitHub</Button>
-        <Button onClick={onToken}>Use a token instead</Button>
       </div>
       {error && <Notice tone="error">{error}</Notice>}
     </form>

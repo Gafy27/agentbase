@@ -20,7 +20,14 @@
   "github": {
     "renewMarginMinutes": 60,
     "renewSweepSeconds": 300,
-    "callSeconds": 30
+    "callSeconds": 30,
+    "mode": "app",
+    "appPermissions": {
+      "contents": "write",
+      "pull_requests": "write",
+      "metadata": "read"
+    },
+    "appTokenMarginMinutes": 10
   },
   "sandbox": {
     "pollChunkBytes": 262144,

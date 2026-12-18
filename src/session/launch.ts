@@ -13,6 +13,7 @@ import { agentNamed } from "../agents/registry.ts";
 import type { AgentConfigFile, HarnessSpec } from "../agents/agent.ts";
 import type { McpServerEntry } from "../composio/box.ts";
 import { usableToolConnections, type Db } from "../storage/store.ts";
+import { GITHUB_CONNECTOR, gitHubToken } from "../connectors/github/token.ts";
 import { renewGitHubSignIns } from "../connectors/github/sign-in.ts";
 import { DEFAULT_PERMISSIONS } from "./defaults.ts";
 
@@ -106,7 +107,9 @@ export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput, 
     // A forge's own environment (Bitbucket's API key and URL) still comes from its hooks.
     if (isGitProvider(tool.name)) {
       if (tool.key === undefined) throw new Error(`${tool.name}: the connection's token was not opened`);
-      gitBindings.push({ provider: gitProvider(tool.name)!, token: tool.key, details: tool.connection.details });
+      // In app mode a GitHub session gets an installation token of the App, not the person's own (src/connectors/github/token.ts).
+      const token = tool.name === GITHUB_CONNECTOR ? (await gitHubToken(cfg.secret, tool.connection))?.token ?? tool.key : tool.key;
+      gitBindings.push({ provider: gitProvider(tool.name)!, token, details: tool.connection.details });
       Object.assign(env, tool.hooks.sandbox?.(given) ?? {});
       continue;
     }

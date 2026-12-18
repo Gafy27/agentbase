@@ -1,6 +1,7 @@
 // The one config. Every default value a person may change lives in this schema, except an ADE's, which its folder declares
-// (src/ades/<name>/) and validates with its own zod schema. Code reads values from a parsed Config and never from a literal. The file is config.json in the data directory, written by `init` with mode 0600. The one environment variable read is
-// AGENTBASE_HOME, which moves the data directory (default ~/.agentbase); everything else is in the file.
+// (src/ades/<name>/) and validates with its own zod schema. Code reads values from a parsed Config and never from a literal. The file is config.json in the data directory, written by `init` with mode 0600. The environment variables read are
+// AGENTBASE_HOME, which moves the data directory (default ~/.agentbase), and the GitHub App's ID and private key (src/connectors/github/app.ts);
+// everything else is in the file.
 
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -93,6 +94,12 @@ const GitHubSettings = z.object({
   renewSweepSeconds: Positive.default(300),
   /** How long one call to GitHub may take. */
   callSeconds: Positive.default(30),
+  /** "app": a session's git token is an installation token of the GitHub App named by AGENTBASE_GITHUB_APP_ID and AGENTBASE_GITHUB_APP_PRIVATE_KEY in the control plane's env. "token": the sign-in's own token. */
+  mode: z.enum(["token", "app"]).default("app"),
+  /** The permissions an App installation token is given, as GitHub names them: never more than the App itself is granted. */
+  appPermissions: z.record(z.string(), z.enum(["read", "write"])).default({ contents: "write", pull_requests: "write", metadata: "read" }),
+  /** An App installation token (GitHub gives it an hour) is minted again when less than this many minutes of it remain. */
+  appTokenMarginMinutes: Positive.default(10),
 }).prefault({});
 
 /** A provider's allowed sizes, as config.json overrides them: pairs of vCPU and GiB, or a range for each. */

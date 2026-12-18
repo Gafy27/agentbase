@@ -704,9 +704,11 @@ async function runInstall(ops: AdeOps, id: string, def: ServiceAdeDef, svc: Serv
   const base = `${svc.prefix}/.install-${version}`;
   const status = quote(`${base}.status`);
   const log = quote(`${base}.log`);
+  // The prefix is made first: the shell opens the log's redirect before the install script runs, so a prefix that does not exist yet
+  // (a fresh machine) would stop the install before it starts, with nothing written back.
   await ops.runAsRoot(
     id,
-    `rm -f ${status}; setsid sh -c ${quote(`(${installScript(def, svc, version)}); echo $? > ${status}`)} </dev/null >${log} 2>&1 &`,
+    `mkdir -p ${quote(svc.prefix)}; rm -f ${status}; setsid sh -c ${quote(`(${installScript(def, svc, version)}); echo $? > ${status}`)} </dev/null >${log} 2>&1 &`,
   );
   const exit = await waitFor(`the install of ${def.label} ${version}`, async () => {
     const out = (await ops.run(id, `cat ${status} 2>/dev/null || true`)).trim();
