@@ -126,7 +126,7 @@ and `GET /ades` returns it, so the desktop app keeps no copy. Each entry has a `
   and [Orca](https://github.com/stablyai/orca)).
   The desktop app's `install-ade` and `pair-ade` actions install the pinned version under its `prefix`, run it as a service,
   publish its port, and return a pairing link once. Its settings are its defaults in its folder, with a person's `ades.<name>` block
-  over them ([configuration.md](configuration.md#service-ades-adesname)). Only providers that publish ports can serve one: E2B, InstaBox,
+  over them ([configuration.md](configuration.md#service-ades-adesname)). Only providers that publish ports can serve one: E2B, Daytona, InstaBox,
   Agent37, boxd, Boat and Vercel. T3 Code's link opens in T3 Code. Orca does not open its own pairing links, so the desktop app
   shows Orca's link to paste into Orca's Settings → Remote Orca Servers → Add Server (the ADE's `pasteInto`).
 - **`terminal`**: an app that runs in the machine's terminal, opened from this computer by `apps/ade` (today: Herdr and Amp). Its
