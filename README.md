@@ -1,4 +1,6 @@
 <div align="center">
+  <img src="docs/images/icon.png" alt="agentbase icon" width="96">
+
   <a href="docs/images/logo.svg"><img src="docs/images/logo.svg" alt="agentbase" width="560"></a>
 
   <p><strong>Run coding agents in cloud sandboxes, from your terminal, your editor or a menu-bar app.</strong></p>
