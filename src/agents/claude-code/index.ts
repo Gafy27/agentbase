@@ -97,6 +97,9 @@ export const claudeCode: AgentProvider = {
     };
     // the flags are the session's own. The login is in launch.configDir, placed there before the command runs (src/agents/login.ts).
     const mode = headless ? CLAUDE_MODE[headless.policy] : BASELINE_MODE;
+    // Claude Code refuses bypass mode for root unless IS_SANDBOX=1. A sandbox runs as root (Daytona's does), and bypass is only for sandboxes (src/agent/approvals.ts),
+    // so the launch says it is one. The other modes keep the check.
+    const env = mode === ClaudeMode.enum.bypassPermissions ? "IS_SANDBOX=1 " : "";
     // The MCP servers are read from the file the launch placed in the config dir: its path is a shell word, so no credential is on the command line.
     const mcp = spec.mcp_servers.length > 0 ? `--mcp-config ${launch.configDir}/${MCP_FILE}` : null;
     const flags = [
@@ -107,7 +110,7 @@ export const claudeCode: AgentProvider = {
     ];
     const { id, resume } = launch.harnessSession;
     const conversation = resume ? `--resume ${quote(id)}` : `--session-id ${quote(id)}`;
-    if (launch.mode === "interactive") return [`CLAUDE_CONFIG_DIR=${launch.configDir} claude`, ...flags, conversation].join(" ");
-    return [`CLAUDE_CONFIG_DIR=${launch.configDir} claude -p --output-format ${OutputFormat.enum["stream-json"]} --verbose`, ...flags, conversation, `< ${launch.promptFile}`].join(" ");
+    if (launch.mode === "interactive") return [`${env}CLAUDE_CONFIG_DIR=${launch.configDir} claude`, ...flags, conversation].join(" ");
+    return [`${env}CLAUDE_CONFIG_DIR=${launch.configDir} claude -p --output-format ${OutputFormat.enum["stream-json"]} --verbose`, ...flags, conversation, `< ${launch.promptFile}`].join(" ");
   },
 };

@@ -36,6 +36,16 @@ function run(command: string, env: Record<string, string> = {}) {
 }
 const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
 
+test("claude code marks a bypass launch as a sandbox (IS_SANDBOX=1), since Claude Code refuses bypass as root without it; other launches are unchanged", () => {
+  const session = { id: "s-4", resume: false };
+  const headless = (policy: "ask" | "edits" | "all") => claudeCode.command(spec, { mode: "headless", promptFile: "$HOME/prompt", harnessSession: session, configDir: "$HOME/claude", policy, approval: null });
+  assert.ok(headless("all").startsWith("IS_SANDBOX=1 CLAUDE_CONFIG_DIR="));
+  assert.match(headless("all"), /--permission-mode bypassPermissions/);
+  assert.ok(!headless("edits").includes("IS_SANDBOX"));
+  assert.ok(!headless("ask").includes("IS_SANDBOX"));
+  assert.ok(!claudeCode.command(spec, { mode: "interactive", harnessSession: session, configDir: "$HOME/claude" }).includes("IS_SANDBOX"));
+});
+
 test("claude code interactive: no print mode and no prompt; the connectors and permissions the spec names; a new or resumed session id", () => {
   const dir = '"$HOME/.agentbase/sessions/0b6f2c1e-2d4a-4c55-9a0e-6f1f2a3b4c5d/claude"';
   const own = run(claudeCode.command(spec, { mode: "interactive", harnessSession: { id: "s-2", resume: false }, configDir: dir }));
