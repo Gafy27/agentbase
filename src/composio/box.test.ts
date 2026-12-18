@@ -189,18 +189,28 @@ test("no enabled tools: no session is made and no MCP entry is written", async (
   assert.equal(router.creates.length, 0);
 });
 
-test("tools enabled without a Composio key say so, and an agent with no MCP support is refused before anything is made", async (t) => {
+test("tools enabled without a Composio key say so", async (t) => {
   const { db, user, machine } = setup(t);
   await assert.rejects(
     boxTools({ db, router: null, settings: settings(), user, machine, agentTakesTools: true, agentLabel: "Claude Code" }),
     /COMPOSIO_API_KEY/,
   );
+});
+
+test("an agent that takes no tools starts without the enabled ones: no session is made, and the launch says which were left out", async (t) => {
+  const { db, user, machine } = setup(t);
   const router = fakeRouter();
-  await assert.rejects(
-    boxTools({ db, router, settings: settings(), user, machine, agentTakesTools: false, agentLabel: "Grok" }),
-    /Grok takes no tools/,
-  );
+  const report = await boxToolsReport({ db, router, settings: settings(), user, machine, agentTakesTools: false, agentLabel: "Grok" });
+  assert.equal(report.entry, null);
+  assert.deepEqual(report.withheld, ["gmail"]);
+  assert.equal(report.withheldNotice, "gmail: Grok takes no tools from agentbase yet, so this session starts without it");
   assert.equal(router.creates.length, 0);
+});
+
+test("an agent that takes no tools starts without a Composio key too, since it never reaches Composio", async (t) => {
+  const { db, user, machine } = setup(t);
+  const report = await boxToolsReport({ db, router: null, settings: settings(), user, machine, agentTakesTools: false, agentLabel: "Grok" });
+  assert.deepEqual(report.withheld, ["gmail"]);
 });
 
 test("a tool is a Composio slug: enabled slugs are sorted and unique, and a slug that is not well formed is refused, not sent", () => {

@@ -59,11 +59,19 @@ export interface BoxTools {
   toolkits: string[];
   /** The toolkits the person enabled and has not connected. The box starts without them. */
   unconnected: string[];
+  /** The toolkits the person enabled, but the agent takes no tools from agentbase: the box starts without them. Sorted. */
+  withheld: string[];
+  /** The notice for the withheld tools, naming the agent, or null when none are withheld. */
+  withheldNotice: string | null;
 }
 
 /** The notice a launch shows for tools it started without, so the person knows which to connect in the Tools tab. */
 export const unconnectedNotice = (unconnected: readonly string[]): string =>
   `${unconnected.join(", ")}: not connected, so this session starts without ${unconnected.length === 1 ? "it" : "them"}; connect in the Tools tab`;
+
+/** The notice for enabled tools an agent takes none of: the session starts without them, and the person can turn them off for this agent. */
+export const withheldNotice = (agentLabel: string, withheld: readonly string[]): string =>
+  `${withheld.join(", ")}: ${agentLabel} takes no tools from agentbase yet, so this session starts without ${withheld.length === 1 ? "it" : "them"}`;
 
 /** The box's MCP entry for the person's enabled tools that are connected, or null. See boxToolsReport. */
 export async function boxTools(i: BoxToolsInput): Promise<McpServerEntry | null> {
@@ -72,16 +80,18 @@ export async function boxTools(i: BoxToolsInput): Promise<McpServerEntry | null>
 
 /**
  * The box's MCP entry for the enabled tools the person has connected, and the names of the enabled ones they have not. A missing
- * connection no longer stops the launch: the box gets the connected tools only, and the launch reports the rest. The session is kept
- * per box and recreated when its set of connected toolkits changes. Nothing here starts a box.
+ * connection no longer stops the launch: the box gets the connected tools only, and the launch reports the rest. An agent that takes no
+ * tools from agentbase starts without the enabled ones, and the launch says so. The session is kept per box and recreated when its set
+ * of connected toolkits changes. Nothing here starts a box.
  */
 export async function boxToolsReport(i: BoxToolsInput): Promise<BoxTools> {
   const { db, settings, user, machine } = i;
   const composioUser = ensureToolIdentity(db, user);
   const enabled = toolkitsOf(enabledToolIds(db, user));
-  if (enabled.length === 0) return { entry: null, toolkits: [], unconnected: [] };
+  const none = { entry: null, toolkits: [], unconnected: [], withheld: [], withheldNotice: null };
+  if (enabled.length === 0) return none;
   if (!i.agentTakesTools) {
-    throw new ConflictError(`${i.agentLabel} takes no tools from agentbase yet: disable the tools or choose another agent`);
+    return { ...none, withheld: enabled, withheldNotice: withheldNotice(i.agentLabel, enabled) };
   }
   const router = i.router;
   if (!router) throw new ConflictError("the enabled tools run on Composio, which this control plane has no key for: set COMPOSIO_API_KEY");
@@ -89,7 +99,7 @@ export async function boxToolsReport(i: BoxToolsInput): Promise<BoxTools> {
   const connected = new Set(await router.connectedToolkits(composioUser));
   const toolkits = enabled.filter((toolkit) => connected.has(toolkit));
   const unconnected = enabled.filter((toolkit) => !connected.has(toolkit));
-  if (toolkits.length === 0) return { entry: null, toolkits, unconnected };
+  if (toolkits.length === 0) return { ...none, toolkits, unconnected };
 
   const now = i.now ?? new Date();
   const stored = machineToolSession(db, user, machine.id);
@@ -114,5 +124,5 @@ export async function boxToolsReport(i: BoxToolsInput): Promise<BoxTools> {
     });
   }
   const endpoint = endpointOf(session, settings);
-  return { entry: { name: settings.serverName, url: endpoint.url, headers: endpoint.headers }, toolkits, unconnected };
+  return { entry: { name: settings.serverName, url: endpoint.url, headers: endpoint.headers }, toolkits, unconnected, withheld: [], withheldNotice: null };
 }

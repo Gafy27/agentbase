@@ -222,7 +222,7 @@ async function startHeld(db: Db, deps: SessionDeps, user: string, name: string, 
   const login = loginFor(db, deps.secret, user, agent);
   if (!login) throw new ConflictError(`no ${agent.name} login: run login ${agent.name} first`);
   // The box's tools are decided before the box starts. A tool the person has not connected is left out, and the session says so.
-  const { entry: tools, unconnected } = await boxToolsReport({ db, router: deps.tools.router, settings: deps.tools.composio, user, machine, agentTakesTools: agent.mcpFile !== undefined, agentLabel: agent.label });
+  const { entry: tools, unconnected, withheldNotice } = await boxToolsReport({ db, router: deps.tools.router, settings: deps.tools.composio, user, machine, agentTakesTools: agent.mcpFile !== undefined, agentLabel: agent.label });
 
   const sandbox = adapterOf(db, deps, user, machine);
   // A provider with no terminal path is refused before any sandbox starts, so no session is left running that the CLI cannot attach to.
@@ -250,6 +250,7 @@ async function startHeld(db: Db, deps: SessionDeps, user: string, name: string, 
   // The plan comes first: its helper files go into the sandbox with the workspace and the login.
   const plan = await planLaunch(db, { tools: { env: deps.tools.env }, secret: deps.secret }, { user, machine: machine.id, session, agent: agent.name, model: chosen, config_dir: dir }, tools);
   if (unconnected.length > 0) plan.notices.push(unconnectedNotice(unconnected));
+  if (withheldNotice !== null) plan.notices.push(withheldNotice);
   // The files come before the setup, which seeds the GitHub token with the helpers it runs; the setup comes before the agent starts.
   // The seed goes into the config dir, once: a start later keeps the files the session already has.
   // The connector values go into the session's env file, written here rather than typed into the terminal (ENV_FILE).

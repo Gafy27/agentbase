@@ -363,8 +363,9 @@ export function createAgent(d: AgentDeps) {
     const headless = headlessOf(agent.name);
     if (session.model === null) throw new ConflictError("this session has no model");
     // The box's tools are decided before the box starts. A tool the person has not connected is left out, and the turn's stream says so.
-    const { entry: tools, unconnected } = await boxToolsReport({ db, router: deps.tools.router, settings: deps.tools.composio, user, machine, agentTakesTools: agent.mcpFile !== undefined, agentLabel: agent.label });
+    const { entry: tools, unconnected, withheldNotice } = await boxToolsReport({ db, router: deps.tools.router, settings: deps.tools.composio, user, machine, agentTakesTools: agent.mcpFile !== undefined, agentLabel: agent.label });
     if (unconnected.length > 0) note(user, turn.id, unconnectedNotice(unconnected));
+    if (withheldNotice !== null) note(user, turn.id, withheldNotice);
     const sandbox = await runner.ensure();
     // A login an ADE's agent refreshed on the machine is stored before this turn's copy is made, so the turn gets the live one (src/ades/logins.ts).
     await keepAdeLogins(
