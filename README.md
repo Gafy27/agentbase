@@ -185,6 +185,8 @@ apps/
   ade/          opens a terminal ADE (Herdr, Amp) on an existing machine
 docs/           documentation, and docs/images (logo, screenshots)
 image/          the base image recipe every sandbox is built from
+packaging/      Linux, Debian and Windows package files
+scripts/        builds the npm package and the Linux, Debian and Windows packages
 ```
 
 ## Status
