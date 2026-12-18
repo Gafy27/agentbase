@@ -1,5 +1,6 @@
-// GitHub as a connector: a personal access token, sealed and given to the sandbox for git and gh. Optional base_url for GitHub Enterprise
-// Server. The token is a long-lived credential in the sandbox; it stays until a GitHub App replaces it (the person's decision, for now).
+// GitHub as a connector, given to the sandbox for git and gh. Either a sign-in through a GitHub App (GitHub's device flow, no key pasted:
+// a user token of eight hours that the server renews, src/connectors/github/sign-in.ts), or a pasted personal access token, sealed.
+// Optional base_url for GitHub Enterprise Server.
 
 import { defineConnector } from "../definition.ts";
 import { githubHooks, GitHubOptions } from "./hooks.ts";
@@ -8,6 +9,7 @@ export default defineConnector({
   name: "github",
   env: {},
   connect: "secret",
+  signIn: "github-app",
   fields: [
     { name: "base_url", label: "GitHub Enterprise Server URL (default https://github.com)", secret: false },
   ],

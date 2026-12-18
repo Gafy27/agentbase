@@ -65,8 +65,10 @@ input the server cannot run (a refused provider key, a model the agent does not 
 
 | Route | Body | Does |
 |---|---|---|
-| `GET /connections` | | Connector connections, with account, access and whether broken. |
+| `GET /connections` | | Connector connections, with account, access and whether broken. A sign-in also has `signed_in_as` and `expires_at` (when its token ends; the server renews it before then). |
 | `POST /connections` | `{ connector, key, ...fields }` or `{ connector, ...fields }` | Adds a connection. |
+| `POST /connections/:connector/sign-in` | `{ client_id?, base_url? }` | Starts a sign-in with no key, for a connector whose `GET /connectors` entry has `sign_in` (GitHub's device flow through a GitHub App). Returns `{ flow, user_code, verification_uri, expires_in, interval }`. `client_id` defaults to `github.appClientId`; with neither, 409. A refusal from GitHub (a wrong Client ID, device flow turned off) is a 422. |
+| `POST /connections/sign-ins/:flow` | | Asks GitHub once whether the person approved: `{ state: "pending", interval }`, `"denied"`, `"expired"`, or `{ state: "connected", id, connector, login }`. GitHub is not asked sooner than its interval. An unknown or finished flow is a 404. |
 | `DELETE /connections/:id` | | Removes it. |
 | `GET /tools` | | The tools this person has enabled, as `{ tool }` (a Composio toolkit slug). |
 | `POST /tools/:id/enable` | | Enables a tool. The slug is checked with Composio: one it does not have is a 404. |

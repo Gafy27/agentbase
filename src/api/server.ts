@@ -45,6 +45,9 @@ import { syncAdeGit } from "../ades/git.ts";
 import { keepAdeLogins, syncAdeLogins } from "../ades/logins.ts";
 import { DEFAULT_GIT_PROVIDER, isGitProvider } from "../connectors/git/registry.ts";
 import { listGitRepos } from "../connectors/git/repos.ts";
+import { forgeDetails } from "../connectors/git/provider.ts";
+import { DeviceSignIns, SignInRefusedError } from "../connectors/github/sign-in.ts";
+import { githubKeeper } from "../connectors/github/keep.ts";
 import { adapterOf, runningSandbox } from "../session/interactive.ts";
 
 // --- Request shapes ---
@@ -64,6 +67,8 @@ const ProviderAdd = z
 // a secret connector takes its key once; an upstream connector takes its name, address and header.
 const ConnectionAdd = z.looseObject({ connector: ConnectorName });
 const ConnectionKey = z.strictObject({ key: z.string().min(1) });
+/** A sign-in's start: the App's Client ID (config github.appClientId when absent) and a GitHub Enterprise Server URL (github.com when absent). */
+const SignInStart = z.strictObject({ client_id: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/).optional(), base_url: z.string().min(1).optional() });
 const ProviderQuery = z.strictObject({ name: ConnectionName.default(DEFAULT_CONNECTION) });
 const AgentSessionBody = z.strictObject({ name: SandboxId, agent: AgentChoice.optional(), model: z.string().min(1).optional(), repo: RepoUrl.optional(), resume: z.uuid().optional() });
 const AgentSessionEndBody = z.strictObject({ name: SandboxId, session: z.uuid() });
@@ -102,6 +107,8 @@ interface Ctx {
   agent: Agent;
   /** The relays the paired apps pair through on this computer, by ADE name (src/ades/registry.ts relayHubsOf). */
   relays: Map<string, AdeRelay>;
+  /** The GitHub App sign-ins in progress (src/connectors/github/sign-in.ts). */
+  signIns: DeviceSignIns;
 }
 
 const body = <T extends z.ZodType>(c: Ctx, schema: T) => json(c.req).then((raw) => schema.parse(raw));
@@ -275,8 +282,29 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   // Creates a new pairing link for an ADE already on the machine. It never installs or restarts the ADE while it is busy.
   "POST /machines/:id/pair-ade": async (c) => [200, { link: await adeLink(c, false) }],
 
-  "GET /connections": async (c) => [200, listToolConnections(c.db, c.user)],
-  "GET /connectors": async () => [200, registry.filter((d) => d.connect !== "none").map((d) => ({ name: d.name, connect: d.connect, fields: d.fields, git: isGitProvider(d.name) }))],
+  // A connection never shows its key. A sign-in shows the account it signed in as and when its token ends (the server renews it before then).
+  "GET /connections": async (c) => [200, listToolConnections(c.db, c.user).map(({ details, ...row }) => {
+    const signedInAs = forgeDetails(row.connector, details)?.app?.login;
+    return { ...row, ...(signedInAs ? { signed_in_as: signedInAs } : {}) };
+  })],
+  // signIn names a way to connect with no key pasted; a GitHub App sign-in also says whether the server has the App's Client ID configured.
+  "GET /connectors": async (c) => [200, registry.filter((d) => d.connect !== "none").map((d) => ({
+    name: d.name, connect: d.connect, fields: d.fields, git: isGitProvider(d.name),
+    ...(d.signIn ? { sign_in: { kind: d.signIn, app_client_id: c.config.github.appClientId ?? null } } : {}),
+  }))],
+  // A sign-in with no key pasted (src/connectors/github/sign-in.ts): the start gives the code the person types at GitHub; each poll asks
+  // GitHub once whether they approved, and saves the connection when they did.
+  "POST /connections/:id/sign-in": async (c) => {
+    const def = registry.find((d) => d.name === c.id && d.signIn === "github-app");
+    if (!def) throw new NotFoundError(`no connector named ${c.id} signs in without a key`);
+    return [200, await c.signIns.start(c.user, await body(c, SignInStart))];
+  },
+  "POST /connections/sign-ins/:id": async (c) => {
+    const answer = await c.signIns.poll(c.db, c.session.secret, c.user, c.id);
+    // A forge sign-in reaches paired T3 agents now, not at the next session (src/ades/git.ts).
+    if (answer.state === "connected") void keepRunningAdeLogins(c);
+    return [200, answer];
+  },
   "POST /connections": async (c) => {
     const { connector, ...fields } = await body(c, ConnectionAdd);
     const def = registry.find((d) => d.name === connector && d.connect === "secret");
@@ -455,7 +483,7 @@ function statusOf(err: unknown): number {
   if (err instanceof z.ZodError || err instanceof SyntaxError) return 400;
   if (err instanceof NotFoundError) return 404;
   if (err instanceof ConflictError) return 409;
-  if (err instanceof KeyRefusedError || err instanceof ModelRefusedError) return 422;
+  if (err instanceof KeyRefusedError || err instanceof ModelRefusedError || err instanceof SignInRefusedError) return 422;
   if (err instanceof SandboxGoneError) return 410;
   return 500;
 }
@@ -499,9 +527,10 @@ const tokenMatches = (given: string, token: string | undefined): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
-export function createServer(db: Db, { config, secret, probe = checkKey, router = null, sandbox = sandboxAdapters(config), hub = new DeviceHub(), relays = relayHubsOf(config, secret), idle = false }:
+export function createServer(db: Db, { config, secret, probe = checkKey, router = null, sandbox = sandboxAdapters(config), hub = new DeviceHub(), relays = relayHubsOf(config, secret), signIns = new DeviceSignIns(), idle = false }:
   {
     config: Config; secret: Buffer; probe?: Probe; router?: ToolRouter | null; sandbox?: Adapters["sandbox"]; hub?: DeviceHub; relays?: Map<string, AdeRelay>;
+    signIns?: DeviceSignIns;
     /** Runs the idle check, which pauses the user's idle sandboxes (src/session/idle.ts), while the server is open. The server process sets it. */
     idle?: boolean;
   }): Server {
@@ -538,7 +567,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, router 
       const reply = await matched.handler({
         db, user, probe, env: config.connectors, session, config, req, res, url, id: matched.id,
         commands, sshSeconds: config.timeouts.sshCertificateSeconds,
-        device: device?.id ?? null, hub, pollMs: config.timeouts.devicePollSeconds * 1000, agent, relays,
+        device: device?.id ?? null, hub, pollMs: config.timeouts.devicePollSeconds * 1000, agent, relays, signIns,
       });
       if (reply) send(res, ...reply);
     } catch (err) {
@@ -572,13 +601,24 @@ export function createServer(db: Db, { config, secret, probe = checkKey, router 
         return (command) => adapter.run(id, command);
       },
     });
+    // GitHub App sign-ins are renewed before their token ends, and each renewed token reaches the running sandboxes (src/connectors/github/keep.ts).
+    const keeper = githubKeeper({
+      db, secret, sweepSeconds: config.github.renewSweepSeconds,
+      runner: (owner, machine) => {
+        const adapter = adapterOf(db, session, owner, machine);
+        const id = machine.provider_sandbox_id!;
+        return (command) => adapter.run(id, command);
+      },
+    });
     server.on("listening", () => {
       check.start();
       sweep.start();
+      keeper.start();
     });
     server.on("close", () => {
       check.stop();
       sweep.stop();
+      keeper.stop();
       for (const relay of relays.values()) void relay.close();
     });
   }

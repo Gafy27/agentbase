@@ -7,8 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { defaultIdleMinutes, Slug, type SandboxRecord } from "../sandbox/record.ts";
 import {
-  AgentSessionRow, ConnectionAccess, ConnectorName, EventRow, Json, MachineRow, pairedAdesOf, ProviderConnection, SandboxKey, SubscriptionSealed, ToolConnection,
-  SubscriptionView, Timestamp, ToolConnectionView, TurnRow, UserRow,
+  AgentSessionRow, ConnectionAccess, ConnectorName, EventRow, Json, MachineRow, pairedAdesOf, ProviderConnection, SandboxKey, SubscriptionSealed, ToolConnection, RenewableConnection,
+  SubscriptionView, Timestamp, ToolConnectionListed, TurnRow, UserRow,
 } from "./entities.ts";
 import { type NewEvent, EventKind, StoredEvent, TurnState } from "../agent/events.ts";
 import { PermissionMode } from "../agent/approvals.ts";
@@ -92,6 +92,8 @@ const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
   ["agent_sessions", "bundle", "BLOB"],
   ["agent_sessions", "patch", "BLOB"],
   ["turns", "approval_offset", "INTEGER NOT NULL DEFAULT 0"],
+  ["connections", "expires_at", "TEXT"],
+  ["connections", "renewal", "BLOB"],
 ];
 
 /** Runs schema.sql in one transaction, then adds the columns an older database lacks. Safe on every start. */
@@ -422,20 +424,54 @@ export function updateSubscriptionSealed(db: Db, user: string, provider: string,
 // --- Tool connections. A connection is one connector's, with one account. The caller seals a key before it gets here. ---
 
 export const listToolConnections = (db: Db, user: string) =>
-  many(db, ToolConnectionView, "SELECT id, connector, account, access, broken, created_at FROM connections WHERE user_id = ? ORDER BY connector, account", [user]);
+  many(db, ToolConnectionListed, "SELECT id, connector, account, access, broken, created_at, expires_at, details FROM connections WHERE user_id = ? ORDER BY connector, account", [user]);
 
-/** Adds a connection, or replaces the one with the same connector and account. Returns its id. */
+/**
+ * Adds a connection, or replaces the one with the same connector and account. Returns its id. `expires_at` and `renewal` are a sign-in's
+ * (the sealed token's end, and its sealed refresh token); a connection saved without them, such as a pasted token, clears them.
+ */
 export function saveToolConnection(db: Db, user: string, c: {
   connector: string; account: string; sealed?: Uint8Array; details?: unknown; access?: z.output<typeof ConnectionAccess>;
+  expires_at?: string; renewal?: Uint8Array;
 }): string {
   const { id } = one(db, z.object({ id: z.uuid() }),
-    `INSERT INTO connections (id, user_id, connector, account, sealed, details, access) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO connections (id, user_id, connector, account, sealed, details, access, expires_at, renewal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (user_id, connector, account) DO UPDATE SET sealed = excluded.sealed, details = excluded.details,
-       access = excluded.access, broken = NULL
+       access = excluded.access, broken = NULL, expires_at = excluded.expires_at, renewal = excluded.renewal
      RETURNING id`,
     [randomUUID(), user, ConnectorName.parse(c.connector), c.account, c.sealed ?? null,
-      c.details === undefined ? null : JSON.stringify(c.details), ConnectionAccess.parse(c.access ?? "read")]);
+      c.details === undefined ? null : JSON.stringify(c.details), ConnectionAccess.parse(c.access ?? "read"),
+      c.expires_at ?? null, c.renewal ?? null]);
   return id;
+}
+
+/** The sign-ins of one connector whose token ends before `before` (ISO time), and that are not broken: the ones to renew. */
+export const renewableToolConnections = (db: Db, user: string, connector: string, before: string) =>
+  many(db, RenewableConnection,
+    `SELECT id, account, sealed, details, expires_at, renewal FROM connections
+     WHERE user_id = ? AND connector = ? AND broken IS NULL AND renewal IS NOT NULL AND expires_at < ? ORDER BY account`,
+    [user, connector, before]);
+
+/** The users with a sign-in of one connector that can be renewed, for the server's renewal sweep. */
+export const usersWithRenewals = (db: Db, connector: string): string[] =>
+  many(db, z.object({ user_id: z.string() }),
+    "SELECT DISTINCT user_id FROM connections WHERE connector = ? AND renewal IS NOT NULL AND broken IS NULL", [connector]).map((r) => r.user_id);
+
+/** One connection's sign-in as it is now, for a renewal to start from. Null when it is gone, broken, or has no renewal. */
+export const renewableToolConnection = (db: Db, user: string, id: string) =>
+  many(db, RenewableConnection,
+    "SELECT id, account, sealed, details, expires_at, renewal FROM connections WHERE id = ? AND user_id = ? AND broken IS NULL AND renewal IS NOT NULL",
+    [id, user])[0] ?? null;
+
+/**
+ * Writes a renewed sign-in back, only while the stored token is still `expected` (the one the renewal started from): a sign-in the person
+ * made again in the meantime, or another renewal that won, is not overwritten. Returns whether the row was updated.
+ */
+export function renewToolConnection(db: Db, user: string, id: string, expected: Uint8Array, next: { sealed: Uint8Array; expires_at: string | null; renewal: Uint8Array | null }): boolean {
+  const { changes } = db.run(
+    "UPDATE connections SET sealed = ?, expires_at = ?, renewal = ? WHERE id = ? AND user_id = ? AND sealed = ? AND broken IS NULL",
+    [next.sealed, next.expires_at, next.renewal, id, user, expected]);
+  return changes > 0;
 }
 
 export function removeToolConnection(db: Db, user: string, id: string): void {

@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   PRIMARY KEY (user_id, provider)
 );
 
--- One connection per connector and account. Sealed credential, plus the connector's own details as JSON.
+-- One connection per connector and account. Sealed credential, plus the connector's own details as JSON. A sign-in whose token ends
+-- (GitHub App, src/connectors/github/sign-in.ts) also has expires_at, when the sealed token ends, and renewal, its sealed refresh token.
 CREATE TABLE IF NOT EXISTS connections (
   id         TEXT PRIMARY KEY,
   user_id    TEXT NOT NULL REFERENCES users,
@@ -60,6 +61,8 @@ CREATE TABLE IF NOT EXISTS connections (
   details    TEXT,
   access     TEXT NOT NULL DEFAULT 'read' CHECK (access IN ('read', 'write')),
   broken     TEXT,
+  expires_at TEXT,
+  renewal    BLOB,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   UNIQUE (user_id, connector, account)
 );

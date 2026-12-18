@@ -10,6 +10,7 @@ import { placeFiles } from "../session/launch.ts";
 import { pairedAdesOf, type MachineRow } from "../storage/entities.ts";
 import { usableToolConnections, type Db } from "../storage/store.ts";
 import { messageOf } from "../acp/core/protocol.ts";
+import { renewGitHubSignIns } from "../connectors/github/sign-in.ts";
 
 /** User-level gitconfig include that names the helper; T3's agents read this without any session env. */
 const AGENTBASE_GITCONFIG = '"$HOME/.agentbase/gitconfig"';
@@ -64,6 +65,7 @@ export async function syncAdeGit(
   run: (command: string) => Promise<string>,
   runAsRoot?: (command: string) => Promise<string>,
 ): Promise<{ placed: string[] }> {
+  for (const notice of await renewGitHubSignIns(db, secret, user)) console.error(notice);
   const bindings = gitBindingsFor(db, secret, user);
   if (bindings.length === 0) return { placed: [] };
   const assembled = assembleGitSandbox(bindings);

@@ -269,9 +269,10 @@ async function toolsDisable(args: string[]): Promise<void> {
 }
 
 async function connectList(): Promise<void> {
-  const rows = await api("GET", "/connections", z.array(ToolConnectionView));
+  // A GitHub App sign-in (made in the desktop app) names the login it signed in as.
+  const rows = await api("GET", "/connections", z.array(ToolConnectionView.extend({ signed_in_as: z.string().optional() })));
   if (rows.length === 0) console.log("no connections yet: connect <connector>");
-  for (const r of rows) console.log(columns([r.connector, r.account || "-", r.access, r.broken ? `broken: ${r.broken}` : "ok"]));
+  for (const r of rows) console.log(columns([r.connector, r.signed_in_as ?? (r.account || "-"), r.access, r.broken ? `broken: ${r.broken}` : "ok"]));
 }
 
 async function disconnect(args: string[]): Promise<void> {

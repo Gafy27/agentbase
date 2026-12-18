@@ -6,6 +6,7 @@ import { Config } from "../config.ts";
 import { tempDb } from "../test-db.ts";
 import { createServer } from "./server.ts";
 import { DeviceHub, hashToken } from "./device.ts";
+import { DeviceSignIns } from "../connectors/github/sign-in.ts";
 
 const TOKEN = randomBytes(32).toString("base64url");
 const probe = async (_provider: string, key: string) => { if (key !== "e2b-good-key") throw new Error(`unknown key ${key}`); };
@@ -122,6 +123,57 @@ test("GitHub is a token connection like Bitbucket; the connector list names the 
   const call = await setup(t);
   const kinds = (await call("GET", "/connectors")).body.map((c: { name: string; connect: string }) => [c.name, c.connect]);
   assert.deepEqual(kinds, [["github", "secret"], ["gitlab", "secret"], ["bitbucket", "secret"]]);
+});
+
+test("GitHub signs in through a GitHub App: the routes start and poll the device flow, and the connection shows who signed in", async (t) => {
+  const db = tempDb();
+  const config = Config.parse({ dataDir: db.dir, token: TOKEN, sealKey: randomBytes(32).toString("base64"), github: { appClientId: "Iv23liTest" } });
+  const answers: Record<string, unknown> = {
+    "https://github.com/login/device/code": { device_code: "dc", user_code: "ABCD-1234", verification_uri: "https://github.com/login/device", expires_in: 900, interval: 5 },
+    "https://github.com/login/oauth/access_token": { access_token: "ghu_routes", expires_in: 28800, refresh_token: "ghr_routes" },
+    "https://api.github.com/user": { login: "octocat" },
+  };
+  const sent: string[] = [];
+  const fetch = (async (url: string, init?: RequestInit) => {
+    sent.push(`${url} ${init?.body ?? ""}`);
+    return new Response(JSON.stringify(answers[url]), { status: 200 });
+  }) as unknown as typeof globalThis.fetch;
+  const server = createServer(db, { config, secret: Buffer.alloc(32, 1), probe, signIns: new DeviceSignIns({ fetch }) }).listen(0);
+  t.after(() => {
+    server.close();
+    db.close();
+  });
+  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await globalThis.fetch(base + path, { method, headers: { authorization: `Bearer ${TOKEN}` }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: res.status, body: await res.json().catch(() => undefined) as any };
+  };
+  const github = (await call("GET", "/connectors")).body.find((c: { name: string }) => c.name === "github");
+  assert.deepEqual(github.sign_in, { kind: "github-app", app_client_id: "Iv23liTest" });
+  assert.equal((await call("POST", "/connections/gitlab/sign-in", {})).status, 404, "only a connector with a sign-in has one");
+
+  const started = await call("POST", "/connections/github/sign-in", {});
+  assert.equal(started.status, 200);
+  assert.equal(started.body.user_code, "ABCD-1234");
+  assert.ok(sent[0]!.endsWith("client_id=Iv23liTest"), "the configured Client ID is used");
+  const done = await call("POST", `/connections/sign-ins/${started.body.flow}`);
+  assert.deepEqual({ ...done.body, id: undefined }, { state: "connected", connector: "github", login: "octocat", id: undefined });
+
+  const [listed] = (await call("GET", "/connections")).body;
+  assert.equal(listed.signed_in_as, "octocat");
+  assert.equal(typeof listed.expires_at, "string");
+  assert.equal(listed.details, undefined, "the stored details are not listed");
+  assert.ok(!JSON.stringify(listed).includes("ghu_routes"));
+  assert.equal((await call("POST", "/connections/sign-ins/not-a-flow")).status, 404);
+});
+
+test("a GitHub sign-in with no Client ID configured or given is refused with what to set", async (t) => {
+  const call = await setup(t);
+  const github = (await call("GET", "/connectors")).body.find((c: { name: string }) => c.name === "github");
+  assert.deepEqual(github.sign_in, { kind: "github-app", app_client_id: null });
+  const refused = await call("POST", "/connections/github/sign-in", {});
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.error, /github\.appClientId/);
 });
 
 test("tools: a tool is its Composio slug; with no Composio key, enabling and connecting say so, and disabling still works", async (t) => {

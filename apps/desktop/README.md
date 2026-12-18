@@ -34,7 +34,8 @@ This guide covers how to use it. The developer notes (build, tests, layout) are 
 3. **Machines** → **New machine** → a name, a provider and a size → **Create**. The sandbox itself is created when the
    first session needs it.
 4. Open the machine and pair an ADE on it (see [ADEs on a machine](#ades-on-a-machine)).
-5. Optional: **Repos** → **Connect** GitHub with a token, so sessions can clone private repositories.
+5. Optional: **Repos** → **Connect** GitHub (sign in through your GitHub App, or paste a token), so sessions can clone private
+   repositories.
 
 ## The sections
 
@@ -86,8 +87,13 @@ Lists the git forges the server knows: GitHub, GitLab and Bitbucket.
 
 - **Connect** opens a form. Paste an access token (typed hidden). GitLab also asks for a base URL; leave it blank for
   gitlab.com.
-- A connected forge shows its account. It shows **Broken** when the saved token no longer works. Use **Disconnect** and
-  connect again with a new token.
+- GitHub offers **Sign in with GitHub** first. It shows a code; **Open GitHub**, type the code there and approve your
+  GitHub App, and the form finishes by itself. No token is pasted, and sessions get one that lasts eight hours and renews
+  itself. The form asks for the App's Client ID when the server's `config.json` has none (`github.appClientId`). Setting up
+  the App: [docs/connectors.md](../../docs/connectors.md#sign-in-with-a-github-app). **Use a token instead** gives the
+  token form.
+- A connected forge shows its account (for a sign-in, the GitHub login). It shows **Broken**, with the reason, when the
+  saved token no longer works or a sign-in has ended; **Connect again** replaces it.
 
 Tokens are scoped to what you choose when you create them. Use one scoped to the repositories you want sessions to
 touch.

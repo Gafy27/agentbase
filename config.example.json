@@ -17,6 +17,11 @@
     "syncBackoffMaxSeconds": 900,
     "homeFileMode": "600"
   },
+  "github": {
+    "renewMarginMinutes": 60,
+    "renewSweepSeconds": 300,
+    "callSeconds": 30
+  },
   "sandbox": {
     "pollChunkBytes": 262144,
     "idleMinutes": 10,

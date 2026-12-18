@@ -131,6 +131,11 @@ owner-only file in the sandbox, and git's credential helper answers for that for
 `git push` and (for GitHub) `gh` work without the token in the environment. Use tokens scoped to the
 repositories the agent should touch. Details, and how to add a forge, are in [docs/connectors.md](docs/connectors.md).
 
+GitHub can also be connected with no token at all: the desktop app's **Repos** tab signs in through a GitHub App you own
+(GitHub's device flow). Sessions then get a user token that lasts eight hours and that the server renews, and it reaches
+only the repositories the App is installed on. Setting up the App takes five steps:
+[docs/connectors.md](docs/connectors.md#sign-in-with-a-github-app).
+
 ## Configuration
 
 Settings live in `config.json` in the data directory (`~/.agentbase`, or `AGENTBASE_HOME`). `init` writes only

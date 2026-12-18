@@ -1,5 +1,6 @@
-// GitHub as a git provider: personal token, username x-access-token, gh CLI wrapper. github.com by default; a connection may name a
-// GitHub Enterprise Server base URL, which git's helper answers for and gh is pointed at (GH_HOST, GH_ENTERPRISE_TOKEN).
+// GitHub as a git provider: a personal token, or the user token of a GitHub App sign-in (src/connectors/github/sign-in.ts); username
+// x-access-token; gh CLI wrapper. github.com by default; a connection may name a GitHub Enterprise Server base URL, which git's helper
+// answers for and gh is pointed at (GH_HOST, GH_ENTERPRISE_TOKEN).
 
 import { z } from "zod";
 import { forgeBase, forgeHost, storeForge, type GitCliIntegration, type GitHttpsCredential, type GitProvider, type GitRepo } from "./provider.ts";
@@ -7,6 +8,12 @@ import { forgeBase, forgeHost, storeForge, type GitCliIntegration, type GitHttps
 /** GitHub's public site. A connection with no base URL of its own uses it. */
 export const GITHUB_DEFAULT_BASE = "https://github.com";
 const PUBLIC_HOST = forgeHost(GITHUB_DEFAULT_BASE);
+
+/** The REST API of a GitHub base URL: api.github.com for the public site, `<base>/api/v3` for GitHub Enterprise Server. */
+export const githubApiBase = (base: string): string => {
+  const trimmed = base.replace(/\/+$/, "");
+  return trimmed === GITHUB_DEFAULT_BASE ? "https://api.github.com" : `${trimmed}/api/v3`;
+};
 
 export const githubHosts = (details?: unknown): string[] => [forgeHost(forgeBase("github", GITHUB_DEFAULT_BASE, details))];
 
@@ -65,7 +72,7 @@ export const githubGitProvider: GitProvider = {
   // The repositories the token's user can reach, most recently updated first. A self-managed instance answers under /api/v3.
   async listRepos(token, details): Promise<GitRepo[]> {
     const base = forgeBase("github", GITHUB_DEFAULT_BASE, details);
-    const api = base === GITHUB_DEFAULT_BASE ? "https://api.github.com" : `${base}/api/v3`;
+    const api = githubApiBase(base);
     const repos: GitRepo[] = [];
     let url: string | null = `${api}/user/repos?per_page=100&sort=updated`;
     for (let page = 0; url !== null && page < REPO_PAGES; page++) {

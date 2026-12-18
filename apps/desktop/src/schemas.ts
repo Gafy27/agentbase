@@ -59,6 +59,11 @@ export const Connector = z.object({
   fields: z.array(z.object({ name: z.string(), label: z.string(), secret: z.boolean().default(false) })).optional(),
   /** Whether the connector is a git forge (src/connectors/git/registry.ts). The Repositories view lists these. */
   git: z.boolean().default(false),
+  /**
+   * A way to connect with no key pasted. `github-app`: GitHub's device flow through a GitHub App (src/connectors/github/sign-in.ts);
+   * `app_client_id` is the App the server is set up with, or null when the form asks for one.
+   */
+  sign_in: z.object({ kind: z.literal("github-app"), app_client_id: z.string().nullable() }).optional(),
 });
 export type Connector = z.infer<typeof Connector>;
 export const Connectors = z.array(Connector);
@@ -70,12 +75,34 @@ export const Connection = z.object({
   account: z.string().nullish(),
   access: z.string().nullish(),
   broken: z.string().nullish(),
+  /** A sign-in's account at the forge (a GitHub App sign-in), and when its token ends; the server renews it before then. */
+  signed_in_as: z.string().optional(),
+  expires_at: z.string().nullish(),
 });
 export type Connection = z.infer<typeof Connection>;
 export const Connections = z.array(Connection);
 
 /** POST /connections: the saved connection. */
 export const ConnectionSaved = z.object({ id: z.string(), connector: z.string() });
+
+/** POST /connections/:connector/sign-in: the code the person types at GitHub's page, how long it lasts, and how often to ask. */
+export const SignInStarted = z.object({
+  flow: z.string().min(1),
+  user_code: z.string().min(1),
+  verification_uri: z.url({ protocol: /^https$/ }),
+  expires_in: z.number().int().positive(),
+  interval: z.number().int().positive(),
+});
+export type SignInStarted = z.infer<typeof SignInStarted>;
+
+/** POST /connections/sign-ins/:flow: whether the person approved yet. */
+export const SignInPoll = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("pending"), interval: z.number().int().positive() }),
+  z.object({ state: z.literal("denied") }),
+  z.object({ state: z.literal("expired") }),
+  z.object({ state: z.literal("connected"), id: z.string(), connector: z.string(), login: z.string() }),
+]);
+export type SignInPoll = z.infer<typeof SignInPoll>;
 
 /** GET /agents: an agent the server runs, the CLI binary its login command takes, and the provider its login is stored under. */
 export const AgentEntry = z.object({ name: z.string().min(1), label: z.string().min(1), binary: z.string().min(1), provider: z.string().min(1) });

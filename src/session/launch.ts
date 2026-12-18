@@ -13,6 +13,7 @@ import { agentNamed } from "../agents/registry.ts";
 import type { AgentConfigFile, HarnessSpec } from "../agents/agent.ts";
 import type { McpServerEntry } from "../composio/box.ts";
 import { usableToolConnections, type Db } from "../storage/store.ts";
+import { renewGitHubSignIns } from "../connectors/github/sign-in.ts";
 import { DEFAULT_PERMISSIONS } from "./defaults.ts";
 
 /** The settings the planner reads: the connector env (the addresses the hooks may read), and the key the vault seals with. */
@@ -90,7 +91,10 @@ function planConnectors(db: Db, cfg: LaunchConfig, user: string) {
  * `tools` is the box's one MCP entry (McpServerEntry) when the person has enabled tools, or null. The agent gets its config file for it.
  */
 export async function planLaunch(db: Db, cfg: LaunchConfig, input: LaunchInput, tools: McpServerEntry | null): Promise<LaunchPlan> {
+  // A GitHub App sign-in near its end is renewed first, so the session starts with a token that lasts (src/connectors/github/sign-in.ts).
+  const renewal = await renewGitHubSignIns(db, cfg.secret, input.user);
   const { planned, notices } = planConnectors(db, cfg, input.user);
+  notices.push(...renewal);
   const env: Record<string, string> = {};
   const files: SandboxFile[] = [];
   const path: string[] = [];

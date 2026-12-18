@@ -1,6 +1,7 @@
 // Shared sandbox credential injection for every git provider. Builds one helper, one cache dir, git config, and optional CLI wrappers.
 // No provider-specific host or username appears here; those come from GitProvider.
 
+import { quote } from "../../sandbox/shell.ts";
 import type { SandboxFile } from "../definition.ts";
 import type { GitCacheEntry, GitProvider } from "./provider.ts";
 
@@ -97,6 +98,20 @@ export function sandboxEnv(bindings: GitBinding[]): Record<string, string> {
   }
   env.GIT_CONFIG_COUNT = String(n);
   return env;
+}
+
+/**
+ * Shell that writes each binding's new token over the cache file a launch placed, where there is one, so a running session's git and gh
+ * use it at their next call. A sandbox the binding was never placed in is left as it is. The file is replaced whole, owner-only.
+ */
+export function cacheRefreshScript(bindings: GitBinding[]): string {
+  const lines = bindings.map((b) => {
+    const entry = b.provider.cacheEntry(b.token, b.details);
+    const path = cachePath(entry.id);
+    const b64 = Buffer.from(JSON.stringify(entry), "utf8").toString("base64");
+    return `if [ -f ${quote(path)} ]; then (umask 077 && printf %s ${quote(b64)} | base64 -d > ${quote(`${path}.next`)}) && mv -f ${quote(`${path}.next`)} ${quote(path)}; fi`;
+  });
+  return [...lines, "true"].join("\n");
 }
 
 /** Cache files (owner-only), the shared helper, and CLI wrappers under the helper dir (no root needed). */

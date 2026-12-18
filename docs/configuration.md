@@ -68,6 +68,15 @@ git credential helper.
 | `composio.syncBackoffMaxSeconds` | `900` | The longest that wait grows to. |
 | `composio.homeFileMode` | `"600"` | The mode of an ADE agent's MCP config file on the sandbox. It holds the box's credential, so it is never looser than `600`. |
 
+### GitHub App sign-in (`github`)
+
+| Key | Default | What it does |
+|---|---|---|
+| `github.appClientId` | unset | The Client ID of the GitHub App people sign in with ([connectors.md](connectors.md#sign-in-with-a-github-app)). Not a secret. Unset: the sign-in form asks for one. |
+| `github.renewMarginMinutes` | `60` | A sign-in whose token ends sooner than this is renewed. |
+| `github.renewSweepSeconds` | `300` | How often the server renews the sign-ins near their end and gives the new token to the running sandboxes. Keep it well under the margin. |
+| `github.callSeconds` | `30` | How long one call to GitHub may take. |
+
 ## Sandbox providers
 
 Each provider's API key is stored with `agentbase provider add`. The blocks below only hold provider settings

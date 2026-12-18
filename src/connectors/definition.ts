@@ -45,6 +45,11 @@ export const ConnectorDefinition = z.object({
   connect: z.enum(["none", "secret"]),
   /** The fields a client asks for when it makes a `secret` connection, in order. A `secret` field is typed hidden. */
   fields: z.array(z.object({ name: z.string(), label: z.string(), secret: z.boolean().default(false) })).optional(),
+  /**
+   * A way to connect with no key pasted, beside `secret`. `github-app`: GitHub's device flow through a GitHub App, which gives a user token
+   * that renews itself (src/connectors/github/sign-in.ts).
+   */
+  signIn: z.enum(["github-app"]).optional(),
   /** The connector's options, parsed by its own schema. */
   options: z.custom<z.ZodType>((v) => v instanceof z.ZodType).optional(),
   /** The options a launch wires the connector with. Absent: the connector is not wired by default. */

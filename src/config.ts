@@ -33,6 +33,8 @@ export const Protocol = {
   httpsBase: "https://",
   /** GitHub's rules for an App's JWT (src/connectors/github/app.ts): the longest it may last, and how far back its issue time is set. */
   githubAppJwt: { maxSeconds: 600, skewSeconds: 60 },
+  /** GitHub's device flow (RFC 8628, src/connectors/github/sign-in.ts): its grant type, and the seconds a client told to slow down adds to its wait. */
+  githubDeviceFlow: { grantType: "urn:ietf:params:oauth:grant-type:device_code", slowDownSeconds: 5 },
 } as const;
 
 /** The connector settings, named as the connector definitions name them (src/connectors/*\/definition.ts). */
@@ -77,6 +79,22 @@ const ComposioSettings = z.object({
   catalogLimit: Positive.default(1000),
 }).prefault({});
 
+/**
+ * Signing in to GitHub with a GitHub App (src/connectors/github/sign-in.ts): GitHub's device flow gives the person a user token that lasts
+ * eight hours and a refresh token that renews it, so no key is pasted and none is long-lived. Only the App's Client ID is needed, which is
+ * not a secret: the device flow takes no client secret, and the App's private key is never used.
+ */
+const GitHubSettings = z.object({
+  /** The Client ID of the GitHub App people sign in with (its settings page names it). Unset: the sign-in form asks for one. */
+  appClientId: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/).optional(),
+  /** A sign-in whose token ends sooner than this is renewed: before a launch, a repository list, an ADE sync, and by the server's sweep. */
+  renewMarginMinutes: Positive.default(60),
+  /** How often the server renews the sign-ins near their end and gives the new token to the running sandboxes. Keep it well under the margin. */
+  renewSweepSeconds: Positive.default(300),
+  /** How long one call to GitHub may take. */
+  callSeconds: Positive.default(30),
+}).prefault({});
+
 /** A provider's allowed sizes, as config.json overrides them: pairs of vCPU and GiB, or a range for each. */
 const SizesOverride = z.union([
   z.strictObject({ pairs: z.array(z.tuple([Positive, Positive])).min(1) }),
@@ -100,6 +118,7 @@ export const Config = z
     sealKey: z.string().min(1).optional(),
     connectors: Connectors.prefault({}),
     composio: ComposioSettings,
+    github: GitHubSettings,
     /** Settings every sandbox provider shares (src/sandbox/adapter.ts). */
     sandbox: z
       .object({

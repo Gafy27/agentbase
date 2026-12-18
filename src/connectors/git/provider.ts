@@ -67,12 +67,14 @@ export interface GitProvider {
 
 /**
  * A forge connection's stored details: the provider, the forge's base URL (a self-managed instance: GitHub Enterprise Server, GitLab
- * self-managed, Bitbucket Data Center), and the git username where the forge takes the person's own.
+ * self-managed, Bitbucket Data Center), the git username where the forge takes the person's own, and, for a sign-in through an App
+ * (GitHub, src/connectors/github/sign-in.ts), the App's Client ID its token renews with and the login it signed in as.
  */
 export const ForgeDetails = z.strictObject({
   provider: z.string(),
   base_url: z.url(),
   username: z.string().min(1).optional(),
+  app: z.strictObject({ client_id: z.string().min(1), login: z.string().min(1) }).optional(),
 });
 export type ForgeDetails = z.infer<typeof ForgeDetails>;
 

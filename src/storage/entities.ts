@@ -97,12 +97,20 @@ export const ConnectionRow = z.object({
   access: ConnectionAccess,
   broken: z.string().nullable(),
   created_at: Timestamp,
+  /** When the sealed token ends, for a sign-in whose token does (GitHub App); null for a pasted token. */
+  expires_at: z.string().nullable(),
+  /** The sign-in's refresh token, sealed; null when there is none. */
+  renewal: Sealed.nullable(),
 });
 export type ConnectionRow = z.infer<typeof ConnectionRow>;
 
 /** What the API shows for a connection: its kind and account, never its key. */
-export const ToolConnectionView = ConnectionRow.pick({ id: true, connector: true, account: true, access: true, broken: true, created_at: true });
+export const ToolConnectionView = ConnectionRow.pick({ id: true, connector: true, account: true, access: true, broken: true, created_at: true, expires_at: true });
+/** A connection as the list reads it: the view, and its details, from which the API names who a sign-in signed in as. */
+export const ToolConnectionListed = ToolConnectionView.extend({ details: ConnectionRow.shape.details });
 export const ToolConnection = ConnectionRow.pick({ id: true, account: true, sealed: true, details: true, access: true });
+/** A sign-in with a refresh token, as a renewal reads it. */
+export const RenewableConnection = ConnectionRow.pick({ id: true, account: true, sealed: true, details: true, expires_at: true, renewal: true });
 
 /** What `/machines` shows as a machine's state. `running` while its sandbox runs; otherwise `paused`, and the next turn or resume starts it. */
 export const MachineStatus = z.enum(["running", "paused"]);

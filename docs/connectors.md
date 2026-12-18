@@ -11,7 +11,7 @@ agentbase disconnect github
 
 | Connector | What it gives the agent | You enter | How the sandbox gets it |
 |---|---|---|---|
-| `github` | `git` over HTTPS and `gh` for github.com | A token | Direct: git credential helper and `gh` wrapper |
+| `github` | `git` over HTTPS and `gh` for github.com | A sign-in through your GitHub App (no key), or a token | Direct: git credential helper and `gh` wrapper |
 | `gitlab` | `git` over HTTPS for gitlab.com or a self-managed GitLab | Optional base URL, then a token | Direct: git credential helper |
 | `bitbucket` | `git` over HTTPS for bitbucket.org, and `BITBUCKET_API_KEY` / `BITBUCKET_API_URL` | A token | Direct: git credential helper and environment |
 
@@ -40,6 +40,43 @@ Self-managed forges: `agentbase connect github`, `gitlab` or `bitbucket` asks fo
 A token placed in the sandbox can be read by the agent. Scope it to what the agent should be able to do. Disconnecting
 removes it from agentbase; sandboxes that already received it keep it until the session ends, so revoke the token at
 the forge if it may have leaked.
+
+## Sign in with a GitHub App
+
+GitHub can be connected with no key pasted: the desktop app's **Repos** tab offers **Sign in with GitHub**, which uses
+GitHub's [device flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token)
+through a GitHub App you own ([`src/connectors/github/sign-in.ts`](../src/connectors/github/sign-in.ts)). You type a code at
+GitHub's page and approve the App; the server then keeps a user token (`ghu_`) that lasts eight hours, and a refresh token
+(`ghr_`) that renews it. Both are sealed like any other key.
+
+- **No secret in the app.** The sign-in needs only the App's Client ID, which is not a secret. The device flow takes no
+  client secret, and the App's private key is never used, so nothing of the App's is on your computer.
+- **Short-lived tokens.** A session gets the current user token. The server renews a token in its last
+  `github.renewMarginMinutes` (before a launch, a repository list, an ADE sync, and every `github.renewSweepSeconds`), and
+  writes the new one over the token cache in each running sandbox that had one, since GitHub ends the old token as soon
+  as it issues a new one. Git and `gh` read the cache at each call.
+- **What it can reach.** A user token can do only what both the App's permissions and your own access allow, and only on
+  the repositories the App is installed on.
+- **When it ends.** A refresh token lasts six months and is replaced at each renewal. If GitHub refuses one (you revoked the
+  App, or the server was off for six months), the connection is marked broken and the **Repos** tab offers
+  **Connect again**.
+
+Setting up the App once, on GitHub (Settings, Developer settings, GitHub Apps, New GitHub App; or the organization's):
+
+1. Give it a name and a homepage URL (any page of yours). No callback URL and no webhook are needed: untick **Active**
+   under Webhook.
+2. Tick **Enable Device Flow**. Keep **Expire user authorization tokens** ticked (it is the default), so tokens last eight
+   hours and renew.
+3. Repository permissions: **Contents** read and write, **Pull requests** read and write (for `gh pr create`), and
+   **Metadata** read (GitHub adds it). Add any other the agents should have, such as **Issues** or **Workflows**.
+4. Create it, then **Install App** on the account or organization, for all repositories or the ones the agents may use.
+5. Copy its **Client ID** (it starts with `Iv`). Put it in `config.json` as `github.appClientId`, or type it in the sign-in
+   form. No private key or client secret needs to be made.
+
+A pasted token still works (**Use a token instead**), and a sign-in replaces a token connection to the same GitHub, and the
+other way round. GitHub Enterprise Server works the same way: name its URL in the form, and make the App there.
+Disconnecting removes the tokens from agentbase but cannot end them at GitHub (that needs the App's client secret): revoke
+the App's access under your GitHub settings, Applications, Authorized GitHub Apps, if a token may have leaked.
 
 ## Adding a git connector
 
