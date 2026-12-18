@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { Daytona, DaytonaNotFoundError, Image, type SandboxState } from "@daytonaio/sdk";
 import type { Config } from "../../config.ts";
 import { imageName, TAG, type Driver, type ListedState } from "../adapter.ts";
+import { PortAddress } from "../port.ts";
 import { dockerfileText } from "../provision.ts";
 
 /** The states a listing reports. A sandbox between states (starting, stopping, archiving, ...) reports none: the next sync reads it again. */
@@ -72,6 +73,14 @@ export function daytonaDriver(cfg: Config, apiKey: string, base: string): Driver
         close: () => pty.kill(),
         exited: pty.wait().then(() => undefined, () => undefined),
       };
+    },
+    async publishPort(id, port) {
+      // Public, as the other providers publish a port: the port's own protocol (T3 Code's DPoP, for one) is what checks a caller.
+      // Daytona's preview links are private by default and need a token, so the sandbox's previews are made public first.
+      const box = await daytona.get(id);
+      if (!box.public) await box.setPublic(true);
+      const preview = await box.getPreviewLink(port);
+      return PortAddress.parse({ url: preview.url, port });
     },
     async suspend(id) {
       await daytona.stop(await daytona.get(id));
