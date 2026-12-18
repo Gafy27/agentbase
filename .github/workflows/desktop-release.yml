@@ -1,0 +1,144 @@
+name: Desktop release
+
+# Builds the agentbase desktop app for Linux, macOS and Windows. Pushing a desktop-v<version> tag builds all three and publishes
+# them as a GitHub release; the release is made only when every build succeeds. Run it by hand (workflow_dispatch) to build the
+# bundles without a release: they are kept as workflow artifacts for 7 days.
+
+on:
+  push:
+    tags: ["desktop-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    name: Bundle ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-24.04
+          - platform: macos
+            os: macos-latest
+          - platform: windows
+            os: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Install the Linux system libraries
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf libfuse2
+
+      # The Linux bundles carry the agentbase server, which is staged from the repository root (scripts/stage-desktop-linux.sh).
+      - name: Install the repository's dependencies
+        if: matrix.platform == 'linux'
+        run: npm ci
+
+      - name: Install the desktop app's dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Build the Linux bundles
+        if: matrix.platform == 'linux'
+        working-directory: apps/desktop
+        run: npm run bundle:linux
+
+      - name: Build the macOS bundle
+        if: matrix.platform == 'macos'
+        working-directory: apps/desktop
+        run: npx tauri build --target universal-apple-darwin --bundles dmg
+
+      - name: Build the Windows bundles
+        if: matrix.platform == 'windows'
+        working-directory: apps/desktop
+        run: npx tauri build --bundles nsis,msi
+
+      - name: Collect the bundles
+        # Plain sh loops: the macOS runner's bash is 3.2, which has no globstar.
+        run: |
+          out=release-assets
+          mkdir -p "$out"
+          for dir in apps/desktop/src-tauri/target/release/bundle apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle; do
+            for sub in deb rpm appimage dmg nsis msi; do
+              for f in "$dir/$sub"/*; do
+                case "$f" in
+                  *.deb|*.rpm|*.AppImage|*.dmg|*.exe|*.msi) [ -f "$f" ] && cp "$f" "$out/" ;;
+                esac
+              done
+            done
+          done
+          ls -l "$out"
+          test -n "$(ls -A "$out")"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundles-${{ matrix.platform }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: bundle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundles-*
+          path: assets
+          merge-multiple: true
+
+      - name: Write the checksums
+        working-directory: assets
+        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Create the release
+        working-directory: assets
+        run: |
+          VERSION=${TAG#desktop-v}
+          cat > ../notes.md <<EOF
+          The agentbase desktop app, version $VERSION, for Linux, macOS and Windows.
+
+          - **Linux** (x86_64): the \`.deb\` for Debian and Ubuntu (\`sudo apt install ./<file>\`), the \`.rpm\` for Fedora and RHEL
+            (\`sudo dnf install ./<file>\`), and the \`.AppImage\`, which runs on any distribution with no install. On first launch the
+            app installs the agentbase server for your user: the CLI in \`~/.local/share/agentbase\` and a systemd user service that
+            starts at login.
+          - **macOS**: the \`.dmg\` is a universal build for Apple silicon and Intel. It is not signed with an Apple developer ID or
+            notarized, so the first launch needs *Open* from the context menu (or \`xattr -dr com.apple.quarantine\` on the app).
+          - **Windows** (x64): the \`-setup.exe\` installer or the \`.msi\`. They are not code-signed, so Windows SmartScreen may warn
+            before the first run.
+
+          On macOS and Windows the app does not install the agentbase server yet. Install the server separately first; see the
+          deployment guide.
+
+          SHA-256 checksums are listed below.
+
+          \`\`\`
+          $(cat SHA256SUMS.txt)
+          \`\`\`
+          EOF
+          gh release create "$TAG" ./* --title "agentbase desktop $VERSION" --notes-file ../notes.md
