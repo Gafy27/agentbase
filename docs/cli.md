@@ -37,6 +37,9 @@ Providers: `e2b`, `daytona`, `instabox`, `freestyle`, `agent37`, `boxd`, `boat`,
 | `agentbase machines create <name> --provider <p> [flags]` | Creates a machine. Flags: `--cpu N`, `--memory-gib N`, `--timeout-minutes N`, `--image I`, `--connection C`. With `--provider device` it registers a device and prints its token once ([devices.md](devices.md)). |
 | `agentbase machines list` | Lists machines with provider, size and state (`running`, `paused`). |
 | `agentbase machines delete <name>` | Ends the machine's sessions and deletes the machine and its sandbox. |
+| `agentbase token new <name>` | Makes an API token for another client (a second computer, a script). Its value is printed once; copy it then. A name in use is refused. |
+| `agentbase token list` | Lists the API tokens: name, whether it is active, and when it was last used. Never a value. |
+| `agentbase token revoke <name>` | Revokes a token at once. The last one that works cannot be revoked. |
 
 Machine names are lowercase letters, digits and dashes.
 

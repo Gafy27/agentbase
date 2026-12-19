@@ -145,3 +145,16 @@ CREATE TABLE IF NOT EXISTS machine_tool_syncs (
   note       TEXT,
   PRIMARY KEY (user_id, machine_id)
 );
+
+-- A bearer token for the API. Only its SHA-256 is stored (src/api/tokens.ts): the value is shown once, when it is made. revoked_at
+-- stops it at once and keeps the row, so a revoked token cannot be re-added by the start-up check (src/api/server.ts).
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id           TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL REFERENCES users,
+  name         TEXT NOT NULL,
+  token_hash   TEXT NOT NULL UNIQUE,
+  created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  last_used_at TEXT,
+  revoked_at   TEXT,
+  UNIQUE (user_id, name)
+);

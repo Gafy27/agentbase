@@ -36,7 +36,7 @@ the two variables above.
 |---|---|---|
 | `host` | `127.0.0.1` | The address the API listens on. |
 | `port` | `3000` | The API port. The CLI and the desktop app call `http://<host>:<port>`. |
-| `token` | written by `init` | The bearer token every API call carries. 32 random bytes. |
+| `token` | written by `init` | The bearer token the CLI and desktop app send. 32 random bytes. The server keeps only its SHA-256 in the database (`api_tokens`), so a revoked one stays refused after a restart. Replacing the value and restarting makes the new one the `config` token and refuses the old one. |
 | `sealKey` | written by `init` | The AES-256-GCM key that seals stored secrets. Losing it makes every stored secret unreadable. |
 | `dataDir` | see above | Overrides the data directory from inside the file. Rarely useful. |
 | `dbFile` | `<data dir>/agentbase.db` | The SQLite file. |

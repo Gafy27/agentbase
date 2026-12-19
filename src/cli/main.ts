@@ -107,6 +107,25 @@ async function machinesList(): Promise<void> {
   for (const m of rows) console.log(columns([m.name, m.provider, m.state]));
 }
 
+const ApiTokenNew = z.object({ name: z.string(), token: z.string() });
+const ApiTokenView = z.object({ name: z.string(), created_at: z.string(), last_used_at: z.string().nullable(), revoked_at: z.string().nullable() });
+
+/** Makes an API token. Its value is printed once, here, and the server keeps only its hash. */
+async function tokenNew([name]: string[]): Promise<void> {
+  const made = await api("POST", "/tokens", ApiTokenNew, { body: { name: need(name, "token name") } });
+  console.log(`token ${made.name}. Its value is shown once; copy it now:\n${made.token}`);
+}
+
+async function tokenList(): Promise<void> {
+  const rows = await api("GET", "/tokens", z.array(ApiTokenView));
+  for (const t of rows) console.log(columns([t.name, t.revoked_at ? "revoked" : "active", t.last_used_at ?? "never used"]));
+}
+
+async function tokenRevoke([name]: string[]): Promise<void> {
+  await api("DELETE", `/tokens/${encodeURIComponent(need(name, "token name"))}`, z.unknown());
+  console.log(`revoked ${name}`);
+}
+
 async function machinesDelete([name]: string[]): Promise<void> {
   await api("DELETE", `/machines/${encodeURIComponent(need(name, "machine name"))}`, z.unknown());
   console.log(`deleted ${name}`);
@@ -368,6 +387,9 @@ const commands = new Map<string, CommandEntry>([
   ["machines create", { run: machinesCreate, args: "<name> --provider <provider> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]", help: "create a machine on a sandbox provider, or register a device" }],
   ["machines list", { run: machinesList, args: "", help: "list machines and their state" }],
   ["machines delete", { run: machinesDelete, args: "<name>", help: "delete a machine and its sandbox" }],
+  ["token new", { run: tokenNew, args: "<name>", help: "make an API token for another client; its value is shown once" }],
+  ["token list", { run: tokenList, args: "", help: "list API tokens: name, whether active, when last used" }],
+  ["token revoke", { run: tokenRevoke, args: "<name>", help: "revoke an API token; the last working one cannot be revoked" }],
   ...AGENT_LIST.map((a) => [`login ${a.binary}`, { run: (args: string[]) => login(a, args), args: a.login.fromApiKey ? "[--api-key]" : "", help: a.login.fromApiKey ? `store your ${a.name} sign-in from this computer, or an API key with --api-key` : `store your ${a.name} sign-in from this computer` }] as const),
   ...AGENT_LIST.map((a) => [a.binary, { run: agentCommand(a), args: "<machine> [--repo <url> | --pick] [--resume <session>] [--verbose]", help: `run ${a.name} on a machine in this terminal` }] as const),
   ["sessions", { run: sessions, args: "<machine>", help: "list agent sessions on a machine, newest first" }],

@@ -1,7 +1,6 @@
 // The session API for one local user. Every call is the local user, who presents the token in the config.
 // Requests are parsed with zod, rows are zod-parsed by the store, and the only other input is the config.
 
-import { timingSafeEqual } from "node:crypto";
 import { createServer as httpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { json } from "node:stream/consumers";
 import { WebSocketServer } from "ws";
@@ -23,7 +22,8 @@ import type { ToolRouter } from "../composio/port.ts";
 import { ToolSlug } from "../composio/slug.ts";
 import { ConnectorName } from "../storage/entities.ts";
 import {
-  ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, enabledToolIds, ensureToolIdentity, getMachine, init,
+  apiTokenUser, ConflictError, connectSubscription, createApiToken, createDeviceMachine, createMachine, deviceByToken, enabledToolIds, ensureApiToken,
+  ensureToolIdentity, getMachine, init, listApiTokens, revokeApiToken,
   listAgentSessions, listConnections, listMachines, listSubscriptions, listToolConnections, markPaired, NotFoundError, putConnection, removeConnection,
   removeToolConnection, requestToolSync, saveToolConnection, sessionById, setToolEnabled, toolSyncOf, turnById, type Db,
 } from "../storage/store.ts";
@@ -39,6 +39,7 @@ import { serveTerminal, sshAttach } from "../session/terminal.ts";
 import { RepoUrl } from "../session/workspace.ts";
 import { dockerfileText, memoryBuildLock } from "../sandbox/provision.ts";
 import { DeviceHub, DeviceResult, hashToken, newDeviceToken } from "./device.ts";
+import { newApiToken } from "./tokens.ts";
 import { ADES, PairAdeName, pairAdeNamed, relayHubsOf, type AdeDef } from "../ades/registry.ts";
 import { installService, pairService, relayFlowOf, restoreRelay, serviceSettings, settingsOf, type AdeRelay } from "../ades/core.ts";
 import { syncAdeGit } from "../ades/git.ts";
@@ -55,6 +56,7 @@ import { listLiveSandboxMachines } from "../storage/store.ts";
 
 const MachineCreate = z.looseObject({ name: SandboxId, provider: ProviderName.optional() });
 const SubscriptionAdd = z.strictObject({ provider: ModelProvider, credentials: z.string().min(1) });
+const ApiTokenAdd = z.strictObject({ name: z.string().trim().min(1).max(60) });
 // the key arrives once, in this body, and is never returned. Its shape is checked by the provider.
 /** A key as one string, or, for a provider whose key has parts (its keyFields), the parts by field name, which the service joins. */
 const ProviderAdd = z
@@ -177,6 +179,19 @@ const routes: Record<string, (c: Ctx) => Promise<Reply | void>> = {
   },
 
   "GET /subscriptions": async (c) => [200, listSubscriptions(c.db, c.user)],
+
+  // The API's tokens: names, and when each was made, last used and revoked. A value is shown once, when it is made, and never again.
+  "GET /tokens": async (c) => [200, listApiTokens(c.db, c.user)],
+  "POST /tokens": async (c) => {
+    const { name } = await body(c, ApiTokenAdd);
+    const token = newApiToken();
+    createApiToken(c.db, c.user, name, hashToken(token));
+    return [201, { name, token }];
+  },
+  "DELETE /tokens/:name": async (c) => {
+    revokeApiToken(c.db, c.user, c.id);
+    return [204, undefined];
+  },
   // The registered agents, so clients list them instead of keeping their own copy: name, label, CLI binary, login provider and models.
   "GET /agents": async () => [200, configuredAgents().map((a) => ({ name: a.name, label: a.label, binary: a.binary, provider: a.login.provider, apiKey: a.login.fromApiKey !== undefined, models: a.models }))],
   // The sizes each sandbox provider allows (src/sandbox/sandbox.ts), so a form offers only those, and the fields of a key with several.
@@ -538,14 +553,6 @@ function checkNames(config: Config): void {
   dockerfileText(config.image.args); // throws on an ARG image/Dockerfile does not declare
 }
 
-/** The config's token must be presented as the bearer. Without one in the config (before `init`), nothing is let in. */
-const tokenMatches = (given: string, token: string | undefined): boolean => {
-  if (!token) return false;
-  const a = Buffer.from(given);
-  const b = Buffer.from(token);
-  return a.length === b.length && timingSafeEqual(a, b);
-};
-
 export function createServer(db: Db, { config, secret, probe = checkKey, router = null, sandbox = sandboxAdapters(config), hub = new DeviceHub(), relays = relayHubsOf(config, secret), signIns = new DeviceSignIns(), idle = false }:
   {
     config: Config; secret: Buffer; probe?: Probe; router?: ToolRouter | null; sandbox?: Adapters["sandbox"]; hub?: DeviceHub; relays?: Map<string, AdeRelay>;
@@ -556,6 +563,8 @@ export function createServer(db: Db, { config, secret, probe = checkKey, router 
   checkNames(config);
   setRuntimeConfig(config);
   const user = init(db);
+  // The config's token is one of the API's tokens, kept as its hash (src/api/tokens.ts). A token revoked since stays revoked.
+  if (config.token) ensureApiToken(db, user, hashToken(config.token));
   const session: SessionDeps = {
     secret, tools: { env: config.connectors, router, composio: config.composio }, sandbox, defaultAgent: config.defaultAgent ?? DEFAULT_AGENT, buildLock: memoryBuildLock(),
     machineSyncMs: config.timeouts.machineSyncSeconds * 1000,
@@ -577,7 +586,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, router 
       const bearer = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
       // A device call carries the device's own token; every other call carries the config's token.
       const device = url.pathname.startsWith("/device/") ? deviceByToken(db, hashToken(bearer)) : null;
-      const allowed = url.pathname.startsWith("/device/") ? device !== null : tokenMatches(bearer, config.token);
+      const allowed = url.pathname.startsWith("/device/") ? device !== null : apiTokenUser(db, hashToken(bearer)) === user;
       if (!allowed) return void res.writeHead(401).end();
 
       const matched = matchRoute(req.method ?? "", url.pathname);
@@ -604,7 +613,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, router 
   server.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     if (url.pathname !== "/agent-session/terminal") return void socket.destroy();
-    if (!tokenMatches(req.headers.authorization?.replace(/^Bearer /, "") ?? "", config.token)) {
+    if (apiTokenUser(db, hashToken(req.headers.authorization?.replace(/^Bearer /, "") ?? "")) !== user) {
       return void socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
     }
     terminals.handleUpgrade(req, socket, head, (ws) => void serveTerminal(ws, db, session, user, Object.fromEntries(url.searchParams), commands));

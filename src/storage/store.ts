@@ -585,3 +585,44 @@ export function setMachineToolSession(db: Db, user: string, machine: string, ses
   db.query("UPDATE machines SET composio_session_id = ?, composio_mcp_url = ?, composio_expires_at = ?, composio_toolkits = ? WHERE user_id = ? AND id = ?",
     [session.session_id, session.mcp_url, session.expires_at, JSON.stringify(session.toolkits), user, machine]);
 }
+
+// --- API tokens: the bearer tokens the API accepts. Only the SHA-256 of each is stored; see src/api/tokens.ts. ---
+
+const ApiTokenRow = z.object({ id: z.uuid(), name: z.string(), created_at: z.string(), last_used_at: z.string().nullable(), revoked_at: z.string().nullable() });
+export type ApiTokenView = z.infer<typeof ApiTokenRow>;
+
+/**
+ * Makes sure the config's token, given as its hash, is the user's "config" token. The same hash as the row already there is left alone,
+ * so a revoked one stays revoked across restarts. A different hash means config.json was changed to a new token: that hash replaces the
+ * old one, which is then refused, and the new one works even if the old one had been revoked.
+ */
+export function ensureApiToken(db: Db, user: string, tokenHash: string): void {
+  const [row] = many(db, z.object({ token_hash: z.string() }), "SELECT token_hash FROM api_tokens WHERE user_id = ? AND name = 'config'", [user]);
+  if (!row) db.run("INSERT INTO api_tokens (id, user_id, name, token_hash) VALUES (?, ?, 'config', ?)", [randomUUID(), user, tokenHash]);
+  else if (row.token_hash !== tokenHash) db.run("UPDATE api_tokens SET token_hash = ?, revoked_at = NULL WHERE user_id = ? AND name = 'config'", [tokenHash, user]);
+}
+
+/** The user a token hash belongs to, when that token is not revoked. Records the use. */
+export function apiTokenUser(db: Db, tokenHash: string): string | null {
+  const [row] = many(db, z.object({ user_id: z.uuid(), id: z.uuid() }), "SELECT user_id, id FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL", [tokenHash]);
+  if (!row) return null;
+  db.run("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", [new Date().toISOString(), row.id]);
+  return row.user_id;
+}
+
+export const listApiTokens = (db: Db, user: string) =>
+  many(db, ApiTokenRow, "SELECT id, name, created_at, last_used_at, revoked_at FROM api_tokens WHERE user_id = ? ORDER BY created_at", [user]);
+
+/** Stores a new token's hash under a name. A name already in use is a conflict. */
+export function createApiToken(db: Db, user: string, name: string, tokenHash: string): void {
+  if (many(db, z.object({ id: z.uuid() }), "SELECT id FROM api_tokens WHERE user_id = ? AND name = ?", [user, name]).length > 0) throw new ConflictError(`a token named ${name} exists`);
+  db.run("INSERT INTO api_tokens (id, user_id, name, token_hash) VALUES (?, ?, ?, ?)", [randomUUID(), user, name, tokenHash]);
+}
+
+/** Revokes a token by name. The last one that still works cannot be revoked: that would lock every client out. */
+export function revokeApiToken(db: Db, user: string, name: string): void {
+  const active = many(db, z.object({ name: z.string() }), "SELECT name FROM api_tokens WHERE user_id = ? AND revoked_at IS NULL", [user]);
+  if (!active.some((t) => t.name === name)) throw new NotFoundError(`no active token named ${name}`);
+  if (active.length === 1) throw new ConflictError("that is the last token that works; make another before revoking it");
+  db.run("UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND name = ? AND revoked_at IS NULL", [new Date().toISOString(), user, name]);
+}

@@ -8,7 +8,10 @@ The API is for one local user. It is not versioned yet and may change between re
 
 ## Authentication
 
-Every request carries the token from `config.json`:
+Every request carries a bearer token. The config's token is the first one; the server keeps only its SHA-256, so
+`config.json` is the only place it is written. More tokens are made for other clients with `agentbase token new <name>`
+(shown once), listed with `agentbase token list`, and revoked with `agentbase token revoke <name>`. The last working token
+cannot be revoked. A request carries the token from `config.json`:
 
 ```bash
 TOKEN=$(jq -r .token ~/.agentbase/config.json)
@@ -37,6 +40,20 @@ input the server cannot run (a refused provider key, a model the agent does not 
 | `GET /agents` | Each agent's `name`, `label`, `binary`, login `provider`, whether it takes an `apiKey`, and its `models`. |
 | `GET /connectors` | Each connectable git connector's `name`, `connect` kind, `fields`, and whether it is a `git` forge. Tools are `/tools`. |
 | `GET /ades` | Every ADE: its `name`, `label` and `kind` (`pair` or `terminal`). A paired ADE also gives its `removeFrom`, its pairing link's `scheme`, and its desktop app's `desktop` version on this computer (null when none). |
+
+### API tokens
+
+The bearer tokens this API accepts. The `config` token is the one in `config.json`; the others are made here or with
+`agentbase token new`. Only each token's SHA-256 is stored.
+
+| Route | Body | Does |
+|---|---|---|
+| `GET /tokens` | | Each token's `name`, `created_at`, `last_used_at` and `revoked_at` (null while it works). Never a value. |
+| `POST /tokens` | `{ name }` | Makes a token and returns `{ name, token }` (201). The value is shown only in this reply. A name in use is 409. |
+| `DELETE /tokens/:name` | | Revokes it (204). Revoking the last token that works is 409; an unknown or already revoked name is 404. |
+
+A revoked token is refused at once and stays refused after a restart. If `config.json` gets a new token, the server
+replaces the `config` token with it on the next start, so the old value is refused.
 
 ### Machines
 

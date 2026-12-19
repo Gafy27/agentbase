@@ -12,16 +12,10 @@ const TOKEN = randomBytes(32).toString("base64url");
 const probe = async (_provider: string, key: string) => { if (key !== "e2b-good-key") throw new Error(`unknown key ${key}`); };
 const CREDENTIALS = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-subscription-token", refreshToken: "sk-ant-ort01-refresh", expiresAt: Date.now() + 3_600_000 } });
 
-/** One server over a temporary SQLite file, listening on a free port. Closed when the test ends. `db` and `hub` are the server's own. */
-async function setupWith(t: { after: (fn: () => void) => void }, timeouts: Record<string, number> = {}, composio: Record<string, unknown> = {}) {
-  const db = tempDb();
-  const config = Config.parse({ dataDir: db.dir, token: TOKEN, sealKey: randomBytes(32).toString("base64"), timeouts, composio });
-  const hub = new DeviceHub();
+/** A server over `db`, listening on a free port. Closed when the test ends; the database is the caller's. Returns a client for its calls. */
+function serve(t: { after: (fn: () => void) => void }, db: ReturnType<typeof tempDb>, config: Config, hub = new DeviceHub()) {
   const server = createServer(db, { config, secret: Buffer.alloc(32, 1), probe, hub }).listen(0);
-  t.after(() => {
-    server.close();
-    db.close();
-  });
+  t.after(() => server.close());
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   const call = async (method: string, path: string, body?: unknown, token = TOKEN) => {
     const res = await fetch(base + path, {
@@ -31,7 +25,15 @@ async function setupWith(t: { after: (fn: () => void) => void }, timeouts: Recor
     const text = await res.text();
     return { status: res.status, text, body: text ? JSON.parse(text) as any : undefined };
   };
-  return { call, db, hub };
+  return { call, hub };
+}
+
+/** One server over a temporary SQLite file, closed when the test ends. `db` and `hub` are the server's own. */
+async function setupWith(t: { after: (fn: () => void) => void }, timeouts: Record<string, number> = {}, composio: Record<string, unknown> = {}) {
+  const db = tempDb();
+  t.after(() => db.close());
+  const config = Config.parse({ dataDir: db.dir, token: TOKEN, sealKey: randomBytes(32).toString("base64"), timeouts, composio });
+  return { ...serve(t, db, config), db, config };
 }
 
 async function setup(t: { after: (fn: () => void) => void }) {
@@ -312,4 +314,62 @@ test("GET /git/repos: a repo list needs a connected forge that has one, and send
   assert.equal(seen.length, 1);
   assert.match(seen[0], /^https:\/\/api\.github\.com\/user\/repos\?per_page=100&sort=updated Bearer ghp_secret_for_pick$/);
   assert.ok(!picked.text.includes("ghp_secret_for_pick"));
+});
+
+test("API tokens: the config's token is one of them; a made token works until revoked, and its value is never shown again", async (t) => {
+  const { call, db } = await setupWith(t);
+  // the server stores the config token only as its hash
+  const stored = db.query("SELECT name, token_hash FROM api_tokens") as { name: string; token_hash: string }[];
+  assert.deepEqual(stored.map((row) => row.name), ["config"]);
+  assert.equal(stored[0]!.token_hash, hashToken(TOKEN));
+  assert.ok(!JSON.stringify(stored).includes(TOKEN), "the plain token is not in the database");
+
+  const made = await call("POST", "/tokens", { name: "laptop" });
+  assert.equal(made.status, 201);
+  assert.equal(made.body.name, "laptop");
+  assert.equal((await call("GET", "/machines", undefined, made.body.token)).status, 200, "the new token is accepted");
+
+  const listed = await call("GET", "/tokens");
+  assert.deepEqual(listed.body.map((t: { name: string }) => t.name), ["config", "laptop"]);
+  assert.ok(!listed.text.includes(made.body.token), "a listing never shows a value");
+  assert.ok(!db.query("SELECT token_hash FROM api_tokens").some((row) => (row as { token_hash: string }).token_hash === made.body.token), "the new token is stored as a hash");
+
+  const [used] = db.query("SELECT last_used_at FROM api_tokens WHERE name = 'laptop'") as { last_used_at: string | null }[];
+  assert.ok(used!.last_used_at !== null, "a use is recorded");
+  assert.equal((await call("DELETE", "/tokens/laptop")).status, 204);
+  assert.equal((await call("GET", "/machines", undefined, made.body.token)).status, 401, "a revoked token is refused");
+  assert.equal((await call("GET", "/machines")).status, 200, "the other token still works");
+});
+
+test("API tokens: the last working token cannot be revoked, and a revoked name stays revoked", async (t) => {
+  const { call } = await setupWith(t);
+  assert.equal((await call("DELETE", "/tokens/config")).status, 409, "the only working token is kept");
+  const made = await call("POST", "/tokens", { name: "spare" });
+  assert.equal((await call("DELETE", "/tokens/config")).status, 204);
+  assert.equal((await call("GET", "/machines")).status, 401, "the config token is revoked");
+  assert.equal((await call("GET", "/machines", undefined, made.body.token)).status, 200);
+  assert.equal((await call("POST", "/tokens", { name: "spare" }, made.body.token)).status, 409, "a name in use is refused");
+});
+
+test("API tokens: a revoked config token stays refused across a restart", async (t) => {
+  const { call, db, config } = await setupWith(t);
+  const spare = await call("POST", "/tokens", { name: "spare" });
+  assert.equal((await call("DELETE", "/tokens/config")).status, 204);
+  // a restart: a new server over the same database, with the same config.json
+  const restarted = serve(t, db, config);
+  assert.equal((await restarted.call("GET", "/machines")).status, 401, "the revoked config token is still refused");
+  assert.equal((await restarted.call("GET", "/machines", undefined, spare.body.token)).status, 200, "the other token still works");
+  assert.deepEqual((await restarted.call("GET", "/tokens", undefined, spare.body.token)).body.map((t: { name: string; revoked_at: string | null }) => [t.name, t.revoked_at !== null]), [["config", true], ["spare", false]]);
+});
+
+test("API tokens: a config token changed in config.json replaces the old one, which is then refused", async (t) => {
+  const { call, db, config } = await setupWith(t);
+  const spare = await call("POST", "/tokens", { name: "spare" });
+  const NEW = randomBytes(32).toString("base64url");
+  const changed = serve(t, db, { ...config, token: NEW } as Config);
+  assert.equal((await changed.call("GET", "/machines", undefined, TOKEN)).status, 401, "the old config token is refused");
+  assert.equal((await changed.call("GET", "/machines", undefined, NEW)).status, 200, "the new config token works");
+  assert.equal((await changed.call("GET", "/machines", undefined, spare.body.token)).status, 200, "the other token still works");
+  const [configRows] = db.query("SELECT COUNT(*) AS n FROM api_tokens WHERE name = 'config'") as { n: number }[];
+  assert.equal(configRows!.n, 1, "the config row is replaced, not added to");
 });
