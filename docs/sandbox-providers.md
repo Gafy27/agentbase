@@ -8,6 +8,7 @@ A machine runs in a sandbox at one of these providers, in your own account. You 
 | [E2B](https://e2b.dev) | `e2b` | 2×4, 4×8 | template's own | 1–1440 | pty | API key |
 | [Daytona](https://daytona.io) | `daytona` | 1–4 vCPU, 1–8 GiB | 1×1 | ≥1 | pty | API key |
 | InstaBox | `instabox` | 2×4, 4×8, 8×16 | 4×8 | 5–30 | ssh | API key |
+| [SandboxPlease](https://sandboxplease.com) → InstaBox | `sandboxplease` | 1×2, 2×4, 8×16 | 2×4 | 5–1440 | headless only | SandboxPlease key (`sp-v1-…`) |
 | [Freestyle](https://freestyle.sh) | `freestyle` | 1–32 vCPU, 1–64 GiB | image's own | ≥1 | headless only | API key |
 | [Agent37](https://agent37.com) | `agent37` | 2×4, 4×8, 4×16, 4×32 | image's own | ≥1 | headless only | API key |
 | [boxd](https://boxd.sh) | `boxd` | 1×4, 2×8, 4×16, 8×32 | image's own | ≥1 | pty | API key |
@@ -19,6 +20,10 @@ A machine runs in a sandbox at one of these providers, in your own account. You 
   on the sandbox (it stays there until the sandbox stops). **Headless only** providers run agents through [ACP](acp.md) but have no
   interactive terminal yet.
 - Sizes are each provider's own; `sandbox.sizes` and `sandbox.defaultSizes` in config.json override them ([configuration.md](configuration.md#sandbox-providers)).
+- **SandboxPlease** runs sandboxes on InstaBox through SandboxPlease's API, billed per second from prepaid credits, with no InstaBox
+  subscription. Routing is pinned to InstaBox with fallbacks off. It has no SSH or terminal endpoint, so its machines run headless
+  only. Its snapshots (the base image) expire after seven days; the next machine built after that rebuilds the base image.
+  Machine tags and image names are kept in agentbase's database (`sandbox_labels`), since SandboxPlease keeps neither on a sandbox.
 - **Idle timeout** (`--timeout-minutes`, default `sandbox.idleMinutes`, 10) is how long the sandbox runs unused before the server pauses
   it, on every provider: no turn running, no terminal output, no ADE events ([architecture.md](architecture.md#machines-and-sandboxes)).
   Each provider also gets a hard lifetime (`timeouts.safetyNetMinutes`).

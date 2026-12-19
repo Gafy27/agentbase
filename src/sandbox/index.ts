@@ -14,6 +14,7 @@ import { daytona } from "./daytona/index.ts";
 import { e2b } from "./e2b/index.ts";
 import { freestyle } from "./freestyle/index.ts";
 import { instabox } from "./instabox/index.ts";
+import { sandboxplease } from "./sandboxplease/index.ts";
 import { loadRecipe } from "./provision.ts";
 import type { SandboxProvider } from "./sandbox.ts";
 import { runtimeConfig } from "../runtime.ts";
@@ -21,7 +22,7 @@ import { runtimeConfig } from "../runtime.ts";
 export type { KeyField, Limits, Sizes, SandboxProvider } from "./sandbox.ts";
 export { composeKey } from "./sandbox.ts";
 
-export const SANDBOX_LIST: readonly SandboxProvider[] = [e2b, daytona, instabox, freestyle, agent37, boxd, boat, vercel];
+export const SANDBOX_LIST: readonly SandboxProvider[] = [e2b, daytona, instabox, sandboxplease, freestyle, agent37, boxd, boat, vercel];
 
 // One name per provider: a second one with the same name would make the lookups below ambiguous, so it fails at load.
 const NAMES = SANDBOX_LIST.map((p) => p.name);

@@ -40,6 +40,7 @@ import { RepoUrl } from "../session/workspace.ts";
 import { dockerfileText, memoryBuildLock } from "../sandbox/provision.ts";
 import { DeviceHub, DeviceResult, hashToken, newDeviceToken } from "./device.ts";
 import { newApiToken } from "./tokens.ts";
+import { bindLabels } from "../sandbox/sandboxplease/labels.ts";
 import { ADES, PairAdeName, pairAdeNamed, relayHubsOf, type AdeDef } from "../ades/registry.ts";
 import { installService, pairService, relayFlowOf, restoreRelay, serviceSettings, settingsOf, type AdeRelay } from "../ades/core.ts";
 import { syncAdeGit } from "../ades/git.ts";
@@ -562,6 +563,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, router 
   }): Server {
   checkNames(config);
   setRuntimeConfig(config);
+  bindLabels(db); // the provider labels a provider cannot keep (src/sandbox/sandboxplease/labels.ts)
   const user = init(db);
   // The config's token is one of the API's tokens, kept as its hash (src/api/tokens.ts). A token revoked since stays revoked.
   if (config.token) ensureApiToken(db, user, hashToken(config.token));

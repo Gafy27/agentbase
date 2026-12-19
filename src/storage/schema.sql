@@ -158,3 +158,13 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   revoked_at   TEXT,
   UNIQUE (user_id, name)
 );
+
+-- The labels a provider cannot keep for us: SandboxPlease keeps no tag on a sandbox and no name on a snapshot, so the
+-- machine tag of each sandbox and the image name of each snapshot live here (src/sandbox/sandboxplease/labels.ts).
+CREATE TABLE IF NOT EXISTS sandbox_labels (
+  provider  TEXT NOT NULL,
+  kind      TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  label     TEXT NOT NULL,
+  PRIMARY KEY (provider, kind, object_id)
+);
