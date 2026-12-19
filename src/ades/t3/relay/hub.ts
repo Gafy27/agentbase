@@ -9,7 +9,7 @@ import { z } from "zod";
 import { MAX_PORT } from "../../../config.ts";
 import type { RelaySettings } from "../settings.ts";
 import { open, seal } from "../../../credentials/vault.ts";
-import { Credential, startRelay, type Relay, type RelayOps } from "./relay.ts";
+import { Cache, Credential, startRelay, type Relay, type RelayOps } from "./relay.ts";
 import { AppliedProjects } from "./projects.ts";
 
 /** Files that hold a credential or the port list: readable only by this user. */
@@ -53,9 +53,42 @@ export class RelayHub {
   async start(sandbox: string, upstream: string, ops: RelayOps): Promise<Relay> {
     const port = await this.portOf(sandbox);
     await this.stop(sandbox);
-    const relay = await startRelay({ port, upstream, settings: this.settings, callMs: this.callMs, ops, store: this.store(sandbox), projects: this.projectStore(sandbox) });
+    const relay = await startRelay({ port, upstream, settings: this.settings, callMs: this.callMs, ops, store: this.store(sandbox), projects: this.projectStore(sandbox), cache: this.cacheStore(sandbox) });
     this.running.set(sandbox, relay);
     return relay;
+  }
+
+  /**
+   * Restores the sandbox's relay after the server restarted, on the port it was given, released and from its saved cache, so T3 Code's
+   * connection and token carry over. Null when nothing was saved for it (it was never paired, or its cache is gone) or one already runs.
+   */
+  async restore(sandbox: string, ops: RelayOps): Promise<Relay | null> {
+    if (this.running.has(sandbox)) return null;
+    const saved = await this.cacheStore(sandbox).load();
+    const port = (await this.readPorts())[sandbox];
+    if (saved === null || port === undefined) return null;
+    const relay = await startRelay({ port, upstream: saved.upstream, settings: this.settings, callMs: this.callMs, ops, store: this.store(sandbox), projects: this.projectStore(sandbox), cache: this.cacheStore(sandbox), restore: true });
+    this.running.set(sandbox, relay);
+    return relay;
+  }
+
+  /** The sandbox's cache (see Cache in relay.ts), sealed under the key. A cache that cannot be opened is none. */
+  private cacheStore(sandbox: string) {
+    const file = join(this.dir, `${createHash("sha256").update(sandbox).digest("hex")}.cache.sealed`);
+    return {
+      load: async (): Promise<Cache | null> => {
+        try {
+          return Cache.parse(JSON.parse(open(this.key, await readFile(file))));
+        } catch {
+          return null;
+        }
+      },
+      save: async (cache: Cache): Promise<void> => {
+        await mkdir(this.dir, { recursive: true });
+        await writeFile(`${file}.tmp`, seal(this.key, JSON.stringify(cache)), { mode: PRIVATE_MODE });
+        await rename(`${file}.tmp`, file);
+      },
+    };
   }
 
   /** Closes every relay. The held sockets end; the downstream ones are closed with them. */

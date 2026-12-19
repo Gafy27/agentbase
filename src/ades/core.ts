@@ -161,6 +161,7 @@ export interface ServiceAdeDef {
 export interface AdeRelay {
   takes(desktop: string): boolean;
   start(sandbox: string, upstream: string, ops: RelayOps): Promise<{ url: string; code: string }>;
+  restore(sandbox: string, ops: RelayOps): Promise<unknown>;
   stop(sandbox: string): Promise<void>;
   close(): Promise<void>;
 }
@@ -646,6 +647,21 @@ export function relayFlowOf(def: ServiceAdeDef, cfg: Config, hub: AdeRelay | und
     pairing: (svc) => relay.pairing(svc, cfg),
     start: (sandbox, upstream, ops) => hub.start(sandbox, upstream, ops),
   };
+}
+
+/**
+ * Restores a machine's relay for one service ADE after the server restarted: on its saved port, released and from its saved cache, so
+ * T3 Code's connection carries over (RelayHub.restore). Sends nothing to the sandbox. Resolves to null when nothing was saved for it.
+ */
+export async function restoreRelay(input: { ops: AdeOps; id: string; def: ServiceAdeDef; cfg: Config; hub: AdeRelay; provider: { activityProbeDir?(cfg: Config): string }; label: string }): Promise<unknown> {
+  const { ops, id, def, cfg, hub, provider, label } = input;
+  const relay = def.relay;
+  if (!relay) return null;
+  const svc = { ...serviceSettings(def, cfg, provider), pairLabel: label };
+  return hub.restore(id, {
+    resume: () => ops.resume(id),
+    pair: () => ops.run(id, [...identityLines(def), relay.pairing(svc, cfg)].join("\n")),
+  });
 }
 
 export interface FlowInput {

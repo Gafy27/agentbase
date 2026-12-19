@@ -40,7 +40,7 @@ import { RepoUrl } from "../session/workspace.ts";
 import { dockerfileText, memoryBuildLock } from "../sandbox/provision.ts";
 import { DeviceHub, DeviceResult, hashToken, newDeviceToken } from "./device.ts";
 import { ADES, PairAdeName, pairAdeNamed, relayHubsOf, type AdeDef } from "../ades/registry.ts";
-import { installService, pairService, relayFlowOf, serviceSettings, settingsOf, type AdeRelay } from "../ades/core.ts";
+import { installService, pairService, relayFlowOf, restoreRelay, serviceSettings, settingsOf, type AdeRelay } from "../ades/core.ts";
 import { syncAdeGit } from "../ades/git.ts";
 import { keepAdeLogins, syncAdeLogins } from "../ades/logins.ts";
 import { DEFAULT_GIT_PROVIDER, isGitProvider } from "../connectors/git/registry.ts";
@@ -49,6 +49,7 @@ import { forgeDetails } from "../connectors/git/provider.ts";
 import { DeviceSignIns, SignInRefusedError } from "../connectors/github/sign-in.ts";
 import { githubKeeper } from "../connectors/github/keep.ts";
 import { adapterOf, runningSandbox } from "../session/interactive.ts";
+import { listLiveSandboxMachines } from "../storage/store.ts";
 
 // --- Request shapes ---
 
@@ -419,6 +420,24 @@ async function adeLinkHeld(c: Ctx, ade: string, install: boolean): Promise<strin
   return link;
 }
 
+/**
+ * Restores each live machine's relays after the server restarted, so T3 Code stays connected without a new pairing (core.ts restoreRelay).
+ * Nothing is sent to the sandboxes. One that cannot be restored is logged, and the rest go on.
+ */
+async function restoreRelays(db: Db, session: SessionDeps, cfg: Config, relays: Map<string, AdeRelay>): Promise<void> {
+  for (const machine of listLiveSandboxMachines(db)) {
+    for (const [name, hub] of relays) {
+      if (!pairedAdesOf(machine.paired_ades).includes(name)) continue;
+      const def = pairAdeNamed(name);
+      try {
+        await restoreRelay({ ops: adapterOf(db, session, machine.user_id, machine), id: machine.provider_sandbox_id!, def, cfg, hub, provider: sandboxNamed(machine.provider), label: machine.name });
+      } catch (err) {
+        console.error(`machine ${machine.name}: ${def.label} relay not restored: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+}
+
 /** A device is a machine whose computer runs the daemon. Its token is returned here once; only its hash is stored. */
 function deviceMachine(c: Ctx, name: string): Reply {
   const token = newDeviceToken();
@@ -614,6 +633,7 @@ export function createServer(db: Db, { config, secret, probe = checkKey, router 
       check.start();
       sweep.start();
       keeper.start();
+      void restoreRelays(db, session, config, relays);
     });
     server.on("close", () => {
       check.stop();

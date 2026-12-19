@@ -136,6 +136,10 @@ export const listMachines = (db: Db, user: string) =>
 export const listSandboxMachines = (db: Db, user: string) =>
   many(db, MachineRow, `SELECT ${MACHINE_COLUMNS} FROM machines WHERE user_id = ? AND provider_sandbox_id IS NOT NULL ORDER BY name`, [user]);
 
+/** Every live machine with a provider sandbox, of every user: the server restores their relays when it starts (src/api/server.ts). */
+export const listLiveSandboxMachines = (db: Db) =>
+  many(db, MachineRow, `SELECT ${MACHINE_COLUMNS} FROM machines WHERE provider_sandbox_id IS NOT NULL AND ${LIVE} ORDER BY user_id, name`, []);
+
 /** Records that the machine's sandbox was paired with a service ADE (src/ades/core.ts). A delete says where the ADE still lists it. */
 export function markPaired(db: Db, user: string, name: string, ade: string): void {
   const row = getMachine(db, user, name);

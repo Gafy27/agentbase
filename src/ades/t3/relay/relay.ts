@@ -37,6 +37,13 @@ const RESPONSE_DROP = new Set(["connection", "keep-alive", "transfer-encoding", 
 export const Credential = z.object({ key: z.string().min(1), token: z.string().min(1).nullable(), expiresAt: z.number() });
 export type Credential = z.output<typeof Credential>;
 
+/**
+ * What a restart needs to keep T3 Code connected without the sandbox: the upstream it was reached at, T3's descriptor and session (what
+ * T3 Code is shown while the sandbox sleeps), and the client tokens the relay gave T3 Code (unix ms, by token).
+ */
+export const Cache = z.object({ upstream: z.string().min(1), descriptor: JsonObject, session: JsonObject, clients: z.record(z.string(), z.number()) });
+export type Cache = z.output<typeof Cache>;
+
 /** What the relay asks of the sandbox: resume it when the user acts while it sleeps, and run the pairing command, whose output holds a credential. */
 export interface RelayOps {
   resume(): Promise<void>;
@@ -55,6 +62,10 @@ interface RelayOptions {
   store: { load(): Promise<Credential | null>; save(credential: Credential): Promise<void> };
   /** Where the ids of the projects whose default the relay has set are kept between starts (projects.ts). */
   projects: { load(): Promise<string[]>; save(ids: string[]): Promise<void> };
+  /** Where the cache (see Cache) is kept, so a restart can restore the relay. Absent: nothing is kept. */
+  cache?: { load(): Promise<Cache | null>; save(cache: Cache): Promise<void> };
+  /** Starts from the cache, released, without contacting the sandbox: a relay restored after the server restarted. */
+  restore?: boolean;
 }
 
 export interface Relay {
@@ -144,16 +155,21 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   const pairingMs = settings.pairingTtlMinutes * MS_PER_MINUTE;
   const clientTokenMs = settings.clientTokenSeconds * MS_PER_SECOND;
   const ticketMs = settings.ticketSeconds * MS_PER_SECOND;
+  const restoring = options.restore === true;
+  const cache = options.cache ?? { load: async () => null, save: async () => undefined };
 
   let credential: Credential = (await store.load()) ?? { key: newKey(), token: null, expiresAt: 0 };
+  // A restored relay needs its saved cache and a credential that was paired before; it is refused without them.
+  const saved = restoring ? await cache.load() : null;
+  if (restoring && (saved === null || credential.token === null)) throw new Error("no saved relay state to restore");
   let authorizing: Promise<void> | null = null;
   let waking: Promise<void> | null = null;
-  let descriptor: z.output<typeof JsonObject> | null = null;
-  let session: z.output<typeof JsonObject> | null = null;
+  let descriptor: z.output<typeof JsonObject> | null = saved?.descriptor ?? null;
+  let session: z.output<typeof JsonObject> | null = saved?.session ?? null;
   /** The one-time code the desktop app gets in the link. */
   const code = { value: randomBytes(RANDOM_BYTES).toString("hex"), expiresAt: Date.now() + pairingMs, spent: false };
   /** The tokens the relay gave T3 Code, and the tickets for its sockets: each with when it ends. */
-  const clientTokens = new Map<string, number>();
+  const clientTokens = new Map<string, number>(Object.entries(saved?.clients ?? {}));
   const tickets = new Map<string, number>();
   const pipes = new Set<Pipe>();
   /** The projects whose default the relay has set (projects.ts), kept with the store so a restart does not set them again. */
@@ -169,8 +185,20 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   let lastBusy: number | null = null;
   /** The check in flight, if any: a tick does not start another. */
   let checking: Promise<void> | null = null;
-  let released = false;
+  // A restored relay starts released: the sandbox is asleep, and nothing reaches it until T3 Code acts.
+  let released = restoring;
   let ticker: NodeJS.Timeout | null = null;
+
+  /**
+   * Saves the cache (see Cache) after a change to what a restart needs. A failed save is logged, and the relay keeps running on what it has.
+   */
+  function persist(): void {
+    if (descriptor === null || session === null) return;
+    prune(clientTokens);
+    cache.save({ upstream, descriptor, session, clients: Object.fromEntries(clientTokens) }).catch((err: unknown) => {
+      console.log(`t3 relay on port ${port}: could not save its state: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
 
   const token = (): string => {
     if (credential.token === null) throw new Error("T3 on the sandbox gave no session");
@@ -230,6 +258,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     const res = await fetch(url, { headers: upstreamAuth("GET", url), signal: AbortSignal.timeout(callMs) });
     if (!res.ok) throw new Error(`${Paths.session}: HTTP ${res.status}`);
     session = JsonObject.parse(await res.json());
+    persist();
   }
 
   function startTicker(): void {
@@ -522,6 +551,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     const value = randomBytes(RANDOM_BYTES).toString("hex");
     prune(clientTokens);
     clientTokens.set(value, Date.now() + clientTokenMs);
+    persist();
     // T3 0.1.16 also requires a non-empty scope; the scope T3 asked for is echoed, else the default.
     const scope = fields.get("scope")?.trim() || DEFAULT_TOKEN_SCOPE;
     sendJson(res, 200, { access_token: value, issued_token_type: ACCESS_TOKEN_TYPE, token_type: "Bearer", expires_in: settings.clientTokenSeconds, scope });
@@ -615,9 +645,12 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     sockets.handleUpgrade(req, socket, head, (down) => attach(down, url.searchParams));
   });
 
-  // The sandbox is awake now: pair (or renew) and read what T3 Code will be shown, before the relay answers anything.
-  await authorize();
-  await refreshCache();
+  // The sandbox is awake now: pair (or renew) and read what T3 Code will be shown, before the relay answers anything. A restored relay
+  // does none of this: it answers from its cache, released, until T3 Code acts.
+  if (!restoring) {
+    await authorize();
+    await refreshCache();
+  }
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, LOOPBACK, () => {
@@ -625,7 +658,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       resolve();
     });
   });
-  startTicker();
+  if (!restoring) startTicker();
 
   return {
     url: base,

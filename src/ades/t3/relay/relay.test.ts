@@ -7,9 +7,9 @@ import { test } from "node:test";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { Config } from "../../../config.ts";
 import { t3Relay } from "../settings.ts";
-import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, RPC_PROTOCOL, RPC_PROTOCOL_HEADER, TOKEN_EXCHANGE } from "./protocol.ts";
+import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, Paths, RPC_PROTOCOL, RPC_PROTOCOL_HEADER, TOKEN_EXCHANGE } from "./protocol.ts";
 import { startRelay, type Relay, type RelayOps } from "./index.ts";
-import type { Credential } from "./relay.ts";
+import type { Cache, Credential } from "./relay.ts";
 
 // The numbers below are passed through the config schema, as the relay gets them. Short values keep the tests quick.
 const IDLE_MS = 400;
@@ -536,6 +536,57 @@ test("a project in the shell gets the worktree thread default once, its answer s
     socket.close();
   } finally {
     await relay.close();
+    await fake.close();
+  }
+});
+
+test("a relay restarted after the server keeps T3 Code's token and answers from its cache, without contacting the sandbox", async () => {
+  const fake = await fakeT3();
+  const port = await freePort();
+  const calls = { resumes: 0, pairs: 0 };
+  const ops: RelayOps = {
+    resume: async () => {
+      calls.resumes += 1;
+    },
+    pair: async () => {
+      calls.pairs += 1;
+      return `Pairing created\n${JSON.stringify({ credential: fake.issue() })}\n`;
+    },
+  };
+  let credential: Credential | null = null;
+  const store = {
+    load: async () => credential,
+    save: async (next: Credential) => {
+      credential = next;
+    },
+  };
+  let cache: Cache | null = null;
+  const cacheStore = {
+    load: async () => cache,
+    save: async (next: Cache) => {
+      cache = next;
+    },
+  };
+  const projects = { load: async () => [], save: async () => undefined };
+  const base = { port, upstream: fake.url, settings: settings({}), callMs, ops, store, projects, cache: cacheStore };
+  const first = await startRelay(base);
+  const token = await pairT3Code(first);
+  await first.close();
+  await until(() => fake.connections() === 0);
+
+  const requests = fake.requests();
+  const before = { ...calls };
+  const restored = await startRelay({ ...base, restore: true });
+  try {
+    const session = await fetch(`${restored.url}${Paths.session}`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(session.status, 200, "T3 Code's token is still accepted by the restored relay");
+    const environment = await fetch(`${restored.url}${Paths.environment}`);
+    assert.equal(environment.status, 200, "the environment is answered from the cache");
+    assert.equal(fake.requests(), requests, "a restored relay does not contact the sandbox");
+    assert.equal(calls.resumes, before.resumes, "a restart does not wake the sandbox");
+    assert.equal(calls.pairs, before.pairs, "a restart does not pair again");
+  } finally {
+    await restored.close();
     await fake.close();
   }
 });
