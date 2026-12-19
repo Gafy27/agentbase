@@ -91,8 +91,6 @@ export default function App() {
   return (
     <div className="app">
       <header className="chrome">
-        <span className="chrome-squares" aria-hidden="true"><i /><i /><i /></span>
-        <span className="brand">agentbase</span>
         <span className={`api api-${apiState}`}><i aria-hidden="true" />{API_TEXT[apiState]}</span>
         <CloudControl cloud={cloud} onError={setNotice} />
       </header>
