@@ -112,11 +112,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: bundles-${{ matrix.platform }}
-          path: bundles
-
+      # The macOS checkout below cleans untracked files, so the bundles are downloaded after it.
       # The macOS app does not install the server (the release notes say so), so a Mac needs the server set up first. This
       # follows the deployment guide: init writes ~/.agentbase/config.json, and serve listens on the address the app reads.
       # The app's own request (GET /machines with the config's token) must then succeed, or the app shows "unreachable".
@@ -144,6 +140,11 @@ jobs:
           echo "the server did not answer GET /machines with the config's token (last status: $code)"
           cat "$RUNNER_TEMP/server.log"
           exit 1
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundles-${{ matrix.platform }}
+          path: bundles
 
       - name: Install and launch the macOS app
         if: matrix.platform == 'macos'
