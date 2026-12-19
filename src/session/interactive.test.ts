@@ -42,7 +42,7 @@ test("a machine that is not running is created, recorded as running, and attache
   const started = await startAgentSession(db, deps, user, "dev");
 
   assert.equal(started.sandboxId, "sbx-1");
-  assert.deepEqual(fake.calls, ["ensureImage", `create:${machine.id}:4x8`, "run:sbx-1", "run:sbx-1", "run:sbx-1"], "the image is built, the sandbox created, the stored logins copied in (read, then write), then the session's login placed");
+  assert.deepEqual(fake.calls, ["ensureImage", `create:${machine.id}:4x8`, "run:sbx-1", "run:sbx-1", "run:sbx-1", "run:sbx-1"], "the image is built, the sandbox created, the stored logins copied in (read, then write), then the session's login placed and its launch placed");
   const after = getMachine(db, user, "dev");
   assert.equal(after.state, "running");
   assert.equal(after.provider_sandbox_id, "sbx-1");
@@ -69,7 +69,7 @@ test("a second session on a running machine reuses its sandbox and creates nothi
 
   assert.equal(again.sandboxId, "sbx-1");
   assert.equal(fake.created(), 1, "only the first session created a sandbox");
-  assert.deepEqual(fake.calls, ["run:sbx-1"], "no build, no create: the login is placed in the running sandbox");
+  assert.deepEqual(fake.calls, ["run:sbx-1", "run:sbx-1"], "no build, no create: the login is placed in the running sandbox, then the launch");
 });
 
 test("two sessions on one machine share the sandbox but get their own session id and config directory", async (t) => {

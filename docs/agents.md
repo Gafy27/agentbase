@@ -16,9 +16,13 @@ The models each agent offers are listed by `GET /agents`; the first is the defau
 
 1. `agentbase login <agent>` reads the login file the agent keeps on this computer and sends it to the server, which
    seals and stores it. You need to be signed in to the agent locally first.
-2. Each session gets a copy in its own config directory in the sandbox (`$HOME/.agentbase/native/...`), so sessions
-   on one machine do not share state.
-3. The agent refreshes its token in the sandbox as it normally would. When the session ends, the server reads the file
+2. Before a run, the server refreshes a Codex sign-in whose access token runs out within `limits.loginRefreshHours`
+   (48 by default), and stores the new tokens. OpenAI rotates the refresh token on each refresh, so the copies in
+   sandboxes are replaced on the next sync rather than refreshed there.
+3. Each session gets a copy in its own config directory in the sandbox (`$HOME/.agentbase/sessions/<id>/...`), so
+   sessions on one machine do not share state. Where the provider has a file API (E2B, Vercel Sandbox) the login is
+   written through it, so it never appears in a command line; other providers place it by a command.
+4. The agent refreshes its token in the sandbox as it normally would. When the session ends, the server reads the file
    back and stores the refreshed login, so the next session starts current.
 
 Run `agentbase login <agent>` again whenever you sign in again locally.

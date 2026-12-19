@@ -97,6 +97,7 @@
   },
   "limits": {
     "retryAfterSeconds": 1,
-    "loginDays": 365
+    "loginDays": 365,
+    "loginRefreshHours": 48
   }
 }

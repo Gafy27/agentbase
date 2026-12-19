@@ -3,10 +3,10 @@
 
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { keepRefreshedLogin, loginFor, placeLogin } from "../agents/login.ts";
+import { freshenLogins, keepRefreshedLogin, loginFor, placeLoginFile } from "../agents/login.ts";
 import { keepAdeLogins, syncAdeLogins } from "../ades/logins.ts";
 import { messageOf } from "../acp/core/protocol.ts";
-import { CONFIG_DIR_WORD, sessionDir, sessionHome, sessionRoot, sessionWorkdir } from "../agents/paths.ts";
+import { CONFIG_DIR_WORD, sessionDir, sessionDirPath, sessionHome, sessionRoot, sessionWorkdir } from "../agents/paths.ts";
 import { seedCommand } from "../agents/seed.ts";
 import { agentNamed } from "../agents/registry.ts";
 import { runtimeConfig } from "../runtime.ts";
@@ -219,6 +219,8 @@ async function startHeld(db: Db, deps: SessionDeps, user: string, name: string, 
   const agent = agentNamed(old?.agent ?? options.agent ?? deps.defaultAgent);
   const chosen = options.model ?? agent.models[0]?.id;
   if (chosen === undefined || !agent.models.some((m) => m.id === chosen)) throw new ConflictError(`${options.model ?? "no model"} is not a model ${agent.name} runs`);
+  // A login that is near its expiry is refreshed before this session takes its copy (src/agents/login.ts freshenLogins).
+  await freshenLogins(db, deps.secret, user, [agent]);
   const login = loginFor(db, deps.secret, user, agent);
   if (!login) throw new ConflictError(`no ${agent.name} login: run login ${agent.name} first`);
   // The box's tools are decided before the box starts. A tool the person has not connected is left out, and the session says so.
@@ -255,13 +257,16 @@ async function startHeld(db: Db, deps: SessionDeps, user: string, name: string, 
   // The seed goes into the config dir, once: a start later keeps the files the session already has.
   // The connector values go into the session's env file, written here rather than typed into the terminal (ENV_FILE).
   const placement = [
-    workspaceCommand(session, repo), placeFile(sessionRoot(session), ENV_FILE, envFile(plan)), seedCommand(agent.templates, dir), placeLogin(agent, live, dir),
+    workspaceCommand(session, repo), placeFile(sessionRoot(session), ENV_FILE, envFile(plan)), seedCommand(agent.templates, dir),
     placeFiles(plan.files), ...plan.configFiles.map((file) => placeFile(dir, file.name, file.content)),
   ]
     .filter(Boolean)
     .join(" && ");
   let target = sandboxId;
+  // The login goes in through the provider's file API where it has one, else by a command (src/agents/login.ts placeLoginFile).
+  const place = () => placeLoginFile(sandbox, target, agent, live, sessionDirPath(agent.dir, session));
   try {
+    await place();
     await sandbox.run(target, placement);
   } catch (err) {
     if (!(err instanceof SandboxGoneError)) throw err;
@@ -270,6 +275,7 @@ async function startHeld(db: Db, deps: SessionDeps, user: string, name: string, 
     // A resumed session's files and conversation were on that sandbox, so they are gone.
     if (old) throw new ConflictError(`the sandbox of ${name} was removed, so this session's conversation is gone: start a new session`);
     target = await newSandbox(db, deps, sandbox, user, machine);
+    await place();
     await sandbox.run(target, placement);
   }
 

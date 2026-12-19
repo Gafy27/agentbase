@@ -265,6 +265,8 @@ export const Config = z
         retryAfterSeconds: Positive.default(1),
         /** How long a stored agent login stays usable. Its access token expires sooner; the refresh token keeps it current. */
         loginDays: Positive.default(365),
+        /** A stored Codex sign-in whose access token runs out within this many hours is refreshed before a run takes its copy. */
+        loginRefreshHours: Positive.default(48),
       })
       .prefault({}),
     /** The agent a session runs when it names none. Unset: the first agent in the registry (src/agents/registry.ts). */

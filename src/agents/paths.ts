@@ -9,7 +9,9 @@ export const CONFIG_DIR_WORD = '"$AGENT_CONFIG_DIR"';
 
 export const sessionRoot = (id: string) => `"$HOME/.agentbase/sessions/${id}"`;
 /** The config directory of one interactive session on a shared machine: its own login and its own conversation files. `id` is a UUID the server made. */
-export const sessionDir = (dir: string, id: string) => `"$HOME/.agentbase/sessions/${id}/${dir}"`;
+export const sessionDir = (dir: string, id: string) => `"$HOME/${sessionDirPath(dir, id)}"`;
+/** The same directory as sessionDir, relative to HOME, for a place that writes a file through the provider's API (src/agents/login.ts placeLoginFile). */
+export const sessionDirPath = (dir: string, id: string) => `.agentbase/sessions/${id}/${dir}`;
 /** The OS-level home of one session: git config, gh and caches. It is set as HOME in the session's terminal, and the work dir is under it. */
 export const sessionHome = (id: string) => `"$HOME/.agentbase/sessions/${id}/home"`;
 /** The working directory of one session: its own git worktree, or an empty directory when no repo is named (src/session/workspace.ts). */

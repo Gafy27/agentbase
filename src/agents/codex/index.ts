@@ -4,7 +4,7 @@
 import { quote } from "../../sandbox/shell.ts";
 import { nativeDir } from "../paths.ts";
 import { instructionText, type AgentProvider, type HarnessSpec, type Launch } from "../agent.ts";
-import { AUTH_FILE, fromApiKey, kindOf, localLogin, parseAuth, tokenOf } from "./login.ts";
+import { AUTH_FILE, fromApiKey, kindOf, localLogin, parseAuth, refreshDue, refreshLogin, tokenOf } from "./login.ts";
 
 /** The file Codex reads its config from, in its home (CODEX_HOME). Its MCP servers are the `mcp_servers` tables in it. */
 export const CONFIG_FILE = "config.toml";
@@ -50,6 +50,8 @@ export const codex: AgentProvider = {
     local: localLogin,
     fromApiKey,
     kindOf,
+    refreshDue,
+    refresh: (text, now) => refreshLogin(text, fetch, now),
   },
   headless: null,
   mcpFile: (servers) => ({ name: CONFIG_FILE, content: mcpToml(servers) }),

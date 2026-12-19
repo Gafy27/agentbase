@@ -16,6 +16,8 @@ export interface Runner {
   ensure(): Promise<string>;
   /** Runs a command to completion in the sandbox and returns its stdout. */
   run(sandbox: string, command: string): Promise<string>;
+  /** Writes a text file through the provider's file API. Optional: a runner without it places a login by a command (src/agents/login.ts). */
+  writeFile?(sandbox: string, path: string, text: string): Promise<void>;
   /** Runs a command as root to completion. Optional: a runner without it places no system files (a test's fake, for one). */
   runAsRoot?(sandbox: string, command: string): Promise<string>;
   /** Starts `command` detached, its log under `key`. Returns the process id and the log's path. */
@@ -28,6 +30,7 @@ export interface Runner {
 export const sandboxRunner = (adapter: SandboxAdapter, ensure: () => Promise<string>): Runner => ({
   ensure,
   run: (sandbox, command) => adapter.run(sandbox, command),
+  ...(adapter.writeFile && { writeFile: (sandbox: string, path: string, text: string) => adapter.writeFile!(sandbox, path, text) }),
   runAsRoot: (sandbox, command) => adapter.runAsRoot(sandbox, command),
   start: (sandbox, command, key) => adapter.start(sandbox, command, key),
   poll: (sandbox, pid, path, offset) => adapter.poll(sandbox, pid, path, offset),

@@ -175,6 +175,7 @@ The relay also sets each T3 project's thread default to `worktree`, once per pro
 | Key | Default | Meaning |
 |---|---|---|
 | `loginDays` | `365` | How long a stored agent login is kept. |
+| `loginRefreshHours` | `48` | A stored Codex sign-in whose access token runs out within this many hours is refreshed before a run takes its copy. |
 | `retryAfterSeconds` | `1` | The `Retry-After` a 429 carries, and Agent37's retry wait. |
 
 ## Example

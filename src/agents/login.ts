@@ -2,7 +2,10 @@
 // the provider the agent names. It is opened here, just before a run, and copied into the sandbox by a command (src/agents/files.ts).
 // Nothing else holds it in the clear.
 
+import { messageOf } from "../acp/core/protocol.ts";
 import { open, seal } from "../credentials/vault.ts";
+import { runtimeConfig } from "../runtime.ts";
+import { quote } from "../sandbox/shell.ts";
 import { subscriptionSealed, updateSubscriptionSealed, type Db } from "../storage/store.ts";
 import type { AgentProvider } from "./agent.ts";
 import { placeFile, readBackFile } from "./files.ts";
@@ -48,4 +51,63 @@ export function writeBack(db: Db, key: Buffer, login: Login, user: string, agent
  */
 export async function keepRefreshedLogin(db: Db, key: Buffer, login: Login, user: string, agent: AgentProvider, dir: string, run: (command: string) => Promise<string>): Promise<boolean> {
   return writeBack(db, key, login, user, agent, await run(readBackFile(dir, agent.login.file)));
+}
+
+/** The refresh in progress per user and provider: the next one waits for it (freshenLogins). */
+const refreshing = new Map<string, Promise<unknown>>();
+
+/**
+ * Refreshes the stored login of each agent whose sign-in is due (AgentLogin.refreshDue), before a run takes its copy. The new login is
+ * stored only while the one it started from is still stored (updateSubscriptionSealed), so a login connected meanwhile is not overwritten.
+ * Refreshes of one user's login run one at a time: OpenAI rotates the refresh token, so two at once would retire each other's. Never
+ * throws: a refresh that fails keeps the stored login, is logged, and the run goes on with the tokens it has.
+ */
+export async function freshenLogins(db: Db, key: Buffer, user: string, agents: readonly AgentProvider[], now: Date = new Date()): Promise<void> {
+  // The margin is config (limits.loginRefreshHours): a sign-in this close to its expiry is refreshed before a run.
+  const marginMs = runtimeConfig().limits.loginRefreshHours * 60 * 60_000;
+  for (const agent of agents) {
+    const lock = `${user}\0${agent.login.provider}`;
+    const next = (refreshing.get(lock) ?? Promise.resolve()).then(() => refreshStored(db, key, user, agent, now, marginMs));
+    refreshing.set(lock, next.catch(() => undefined));
+    await next.catch((err: unknown) => console.error(`agent login ${agent.name}: ${messageOf(err)}`));
+  }
+}
+
+async function refreshStored(db: Db, key: Buffer, user: string, agent: AgentProvider, now: Date, marginMs: number): Promise<boolean> {
+  const login = loginFor(db, key, user, agent);
+  if (!login || !agent.login.refresh || !agent.login.refreshDue?.(login.plain, now.getTime(), marginMs)) return false;
+  try {
+    const fresh = await agent.login.refresh(login.plain, now);
+    return updateSubscriptionSealed(db, user, agent.login.provider, login.sealed, seal(key, fresh));
+  } catch (err) {
+    // The message names the cause (a refused sign-in, a network failure) and never the login.
+    console.error(`agent login ${agent.name}: ${messageOf(err)}`);
+    return false;
+  }
+}
+
+/** The part of a sandbox runner a login is placed through: a command, and where the provider has one, a file write (src/agent/runner.ts). */
+export interface LoginIo {
+  run(sandbox: string, command: string): Promise<string>;
+  writeFile?(sandbox: string, path: string, text: string): Promise<void>;
+}
+
+/**
+ * Places a login in `relDir`, a directory relative to the sandbox user's HOME (src/agents/paths.ts sessionDirPath). Where the provider can
+ * write a file through its own API, the login goes that way and never appears in a command line. Otherwise it is placed by the shell
+ * command (placeLogin), as before. Either way the directory is made private first, so the login is never readable by others, even briefly.
+ */
+export async function placeLoginFile(io: LoginIo, sandbox: string, agent: AgentProvider, login: Login, relDir: string): Promise<void> {
+  if (!io.writeFile) {
+    await io.run(sandbox, placeLogin(agent, login, `"$HOME/${relDir}"`));
+    return;
+  }
+  agent.login.parse(login.plain);
+  const home = (await io.run(sandbox, 'printf %s "$HOME"')).trim();
+  if (!home.startsWith("/")) throw new Error("could not find the sandbox's home directory");
+  const dir = `${home}/${relDir}`;
+  const file = `${dir}/${agent.login.file}`;
+  await io.run(sandbox, `(umask 077; mkdir -p ${quote(dir)} && chmod 700 ${quote(dir)})`);
+  await io.writeFile(sandbox, file, login.plain);
+  await io.run(sandbox, `chmod 600 ${quote(file)}`);
 }

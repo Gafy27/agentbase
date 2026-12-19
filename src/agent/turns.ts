@@ -9,11 +9,11 @@ import { answerCommand, Decision, hookCommand, MailboxLine, mailboxOf, parseJson
 import { ProviderName } from "../sandbox/record.ts";
 import { type Runner, sandboxRunner } from "./runner.ts";
 import { placeFile } from "../agents/files.ts";
-import { keepRefreshedLogin, loginFor, placeLogin, type Login } from "../agents/login.ts";
+import { freshenLogins, keepRefreshedLogin, loginFor, placeLoginFile, type Login } from "../agents/login.ts";
 import { keepAdeLogins } from "../ades/logins.ts";
 import { agentNamed } from "../agents/registry.ts";
 import type { AgentProvider, HeadlessRun } from "../agents/agent.ts";
-import { CONFIG_DIR_WORD, sessionDir, sessionHome, sessionRoot, sessionWorkdir } from "../agents/paths.ts";
+import { CONFIG_DIR_WORD, sessionDir, sessionDirPath, sessionHome, sessionRoot, sessionWorkdir } from "../agents/paths.ts";
 import { seedCommand } from "../agents/seed.ts";
 import { bundlePath, bundleUpload, bundleWorkspaceCommand, patchApplyCommand, patchPath, patchUpload, workspaceCommand } from "../session/workspace.ts";
 import { adapterOf, endAgentSession, ENV_FILE, runningSandbox, type SessionDeps } from "../session/interactive.ts";
@@ -359,6 +359,8 @@ export function createAgent(d: AgentDeps) {
   /** Everything before the process starts: the sandbox, the workspace, the login, the plan's files, and the prompt file. */
   async function place(user: string, turn: TurnRow, session: AgentSessionRow, machine: MachineRow, runner: Runner) {
     const agent = agentNamed(session.agent);
+    // A login that is near its expiry is refreshed before this turn takes its copy (src/agents/login.ts freshenLogins).
+    await freshenLogins(db, deps.secret, user, [agent]);
     if (!loginFor(db, deps.secret, user, agent)) throw noLogin(agent);
     const headless = headlessOf(agent.name);
     if (session.model === null) throw new ConflictError("this session has no model");
@@ -394,10 +396,11 @@ export function createAgent(d: AgentDeps) {
     const placement = [
       bundle ? bundleWorkspaceCommand(session.id, bundle.base_sha) : workspaceCommand(session.id, session.repo),
       ...(patch ? [patchApplyCommand(session.id)] : []),
-      placeFile(sessionRoot(session.id), ENV_FILE, envFile(plan)), seedCommand(agent.templates, dir),
-      placeLogin(agent, login, dir), placeFiles(plan.files), ...plan.configFiles.map((file) => placeFile(dir, file.name, file.content)), placeFile(dir, promptName, turn.prompt),
+      placeFile(sessionRoot(session.id), ENV_FILE, envFile(plan)), seedCommand(agent.templates, dir), placeFiles(plan.files), ...plan.configFiles.map((file) => placeFile(dir, file.name, file.content)), placeFile(dir, promptName, turn.prompt),
       ...(asks ? [placeApprovals(turn.id)] : []),
     ].join(" && ");
+    // The login goes in through the provider's file API where it has one, else by a command (src/agents/login.ts placeLoginFile).
+    await placeLoginFile(runner, sandbox, agent, login, sessionDirPath(agent.dir, session.id));
     await runner.run(sandbox, placement);
     // The system files go in as root, best effort: a sandbox without root keeps running a turn without them (interactive launches report it).
     if (plan.systemFiles.length > 0) await runner.runAsRoot?.(sandbox, placeFiles(plan.systemFiles)).catch(() => undefined);

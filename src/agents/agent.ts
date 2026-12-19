@@ -73,6 +73,10 @@ export interface AgentLogin {
   kindOf(secret: string): CredentialKind | null;
   /** Shown, and accepted, before a pasted secret is stored. Absent when the provider asks for none. */
   terms?: string;
+  /** Whether the login's sign-in token is close enough to its expiry that it should be refreshed now. Absent when the login cannot be refreshed. */
+  refreshDue?(text: string, now: number, marginMs: number): boolean;
+  /** Trades the login's refresh token for a new login file, which replaces the stored one. Throws when the login can no longer be refreshed. */
+  refresh?(text: string, now: Date): Promise<string>;
 }
 
 

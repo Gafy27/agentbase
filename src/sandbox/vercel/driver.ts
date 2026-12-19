@@ -117,6 +117,8 @@ export function vercelDriver(cfg: Config, apiKey: string, base: string): Driver 
     isGone: isMissing,
     exec: (id, command) => exec(id, command, false),
     execAsRoot: (id, command) => exec(id, command, true),
+    // The SDK's file API: the text goes in the request body, not in a command (a login, src/agents/login.ts placeLoginFile).
+    writeFile: async (id, path, text) => (await get(id)).writeFiles([{ path, content: Buffer.from(text, "utf8") }]),
     async publishPort(id, port) {
       // Public, as the other providers publish a port: the port's own protocol (T3 Code's DPoP, for one) is what checks a caller. Vercel
       // routes only the ports a sandbox declares, and an update takes the whole list, so a new port is added to the ones it has.

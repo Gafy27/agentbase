@@ -130,6 +130,10 @@ export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
       // one that bounds the start handshake (the SDK's "Request handshake timed out"); `timeoutMs` is the RPC's connect timeout. Both get the limit.
       return (await (await connect(id)).commands.run(command, call)).stdout;
     },
+    // The SDK's file API: the text goes in the request body, not in a command (a login, src/agents/login.ts placeLoginFile).
+    async writeFile(id, path, text) {
+      await (await connect(id)).files.write(path, text);
+    },
     async openPty(id, size, onData) {
       const sandbox = await connect(id);
       const pty = await sandbox.pty.create({ cols: size.cols, rows: size.rows, onData, timeoutMs });

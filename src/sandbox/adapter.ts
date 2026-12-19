@@ -35,6 +35,8 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
   list(): Promise<{ id: string; tags: Record<string, string>; state?: ListedState }[]>;
   /** Runs a shell command to completion and returns its stdout. Throws on a non-zero exit. */
   exec(id: string, command: string): Promise<string>;
+  /** Writes a text file at an absolute path through the provider's file API. Optional: without it a login is placed by a command (SandboxAdapter.writeFile). */
+  writeFile?(id: string, path: string, text: string): Promise<void>;
   /**
    * Runs a shell command as root, the way exec does. Optional: a provider whose API can name the user a command runs as has it, so a
    * sandbox user without sudo (Agent37's) still gets its system steps done. Without it, runAsRoot goes through the sandbox user (asRoot).
@@ -135,6 +137,7 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
     },
     list: within(limit, "list", raw.list),
     exec: sandboxCall("a command", raw.exec),
+    ...(raw.writeFile && { writeFile: sandboxCall("a file write", raw.writeFile) }),
     ...(raw.execAsRoot && { execAsRoot: sandboxCall("a root command", raw.execAsRoot) }),
     ...(raw.publishPort && { publishPort: sandboxCall("a port publish", raw.publishPort) }),
     ...(raw.sshCredentials && { sshCredentials: sandboxCall("ssh credentials", raw.sshCredentials) }),
@@ -187,6 +190,7 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
       await exec(id, `kill -- -${Pid.parse(pid)} 2>/dev/null; true`);
     },
     run: (id, command) => exec(id, command),
+    ...(driver.writeFile && { writeFile: driver.writeFile }),
     runAsRoot: rootExec(driver),
     // The published URL answers once the proxy routes to the service. Any HTTP response counts: a service may answer 404 on its root path
     // (Orca does), and the caller only asks this after the service's own local readiness check has passed (pairService → runService).

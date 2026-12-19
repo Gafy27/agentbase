@@ -31,6 +31,11 @@ export interface SandboxAdapter {
   /** Runs a shell command to completion and returns its stdout. Used to place and read back a sandbox's agent login (src/agents/login.ts). */
   run(id: string, command: string): Promise<string>;
   /**
+   * Writes a text file at an absolute path through the provider's own file API, so the text never appears in a command. Absent for a provider
+   * without one: its logins are placed by a command (src/agents/login.ts placeLoginFile).
+   */
+  writeFile?(id: string, path: string, text: string): Promise<void>;
+  /**
    * Runs a shell command as root to completion and returns its stdout. For the steps that change the system (an ADE's install under
    * its prefix, its systemd unit). It goes through the provider's own root exec where it has one (Agent37, Freestyle), else through
    * the sandbox user, who must be root or have passwordless sudo (adapter.ts `asRoot`). Throws when neither holds.
