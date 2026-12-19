@@ -117,6 +117,34 @@ jobs:
           name: bundles-${{ matrix.platform }}
           path: bundles
 
+      # The macOS app does not install the server (the release notes say so), so a Mac needs the server set up first. This
+      # follows the deployment guide: init writes ~/.agentbase/config.json, and serve listens on the address the app reads.
+      # The app's own request (GET /machines with the config's token) must then succeed, or the app shows "unreachable".
+      - uses: actions/checkout@v4
+        if: matrix.platform == 'macos'
+
+      - uses: actions/setup-node@v4
+        if: matrix.platform == 'macos'
+        with:
+          node-version-file: .nvmrc
+
+      - name: Set up and start the server
+        if: matrix.platform == 'macos'
+        run: |
+          set -eu
+          npm ci
+          npm run cli -- init
+          nohup npm start > "$RUNNER_TEMP/server.log" 2>&1 &
+          token=$(node -p "require(process.env.HOME + '/.agentbase/config.json').token")
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" http://127.0.0.1:3000/machines || true)
+            if [ "$code" = "200" ]; then echo "the server answers the app's request"; exit 0; fi
+            sleep 1
+          done
+          echo "the server did not answer GET /machines with the config's token (last status: $code)"
+          cat "$RUNNER_TEMP/server.log"
+          exit 1
+
       - name: Install and launch the macOS app
         if: matrix.platform == 'macos'
         run: |
@@ -129,8 +157,25 @@ jobs:
           pid=$(pgrep -f 'agentbase.app/Contents/MacOS/' | head -n 1 || true)
           if [ -z "$pid" ]; then echo "the app is not running"; exit 1; fi
           if ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i agentbase; then echo "the app left a crash report"; exit 1; fi
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(node -p "require(process.env.HOME + '/.agentbase/config.json').token")" http://127.0.0.1:3000/machines || true)
+          if [ "$code" != "200" ]; then echo "the API stopped answering the app (status $code)"; exit 1; fi
           screencapture -x smoke-macos.png || true
           kill "$pid"
+
+      - name: Collect the macOS logs
+        if: matrix.platform == 'macos' && always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          cp "$RUNNER_TEMP/server.log" "$RUNNER_TEMP/logs/" 2>/dev/null || true
+          cp "$HOME/.agentbase/desktop.log" "$RUNNER_TEMP/logs/" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.platform == 'macos' && always()
+        with:
+          name: logs-macos
+          path: ${{ runner.temp }}/logs/*
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Install and launch the Windows app
         if: matrix.platform == 'windows'
