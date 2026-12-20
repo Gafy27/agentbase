@@ -7,6 +7,7 @@ import { listAgents } from "./agents";
 import { checkMachine, createMachine, deleteMachine, getMachine, listMachines, listSandboxProviders, listSessions, pauseMachine, resumeMachine } from "./machines";
 import { createProvider, createSubscription, deleteProvider, listProviders, listSubscriptions } from "./providers";
 import { createConnection, deleteConnection, listConnections, listConnectors, readSignIn, startSignIn } from "./connections";
+import { importAccount } from "./import";
 import type { AuthRule, RouteContext } from "./access";
 import type { Scope } from "./tokens";
 
@@ -31,6 +32,8 @@ export const routes: Route[] = [
   { method: "POST", path: "/auth/refresh", auth: REFRESH, handler: refresh },
   { method: "POST", path: "/auth/logout", auth: SESSION, handler: logout },
   { method: "DELETE", path: "/account", auth: scope("admin"), handler: deleteAccount },
+  // The local account copied in (P3.3): every row a local install holds, its secrets sent once in plaintext over HTTPS.
+  { method: "POST", path: "/import", auth: scope("admin"), handler: importAccount },
   { method: "GET", path: "/tokens", auth: scope("admin"), handler: listTokens },
   { method: "POST", path: "/tokens", auth: scope("admin"), handler: createToken },
   { method: "DELETE", path: "/tokens/:id", auth: scope("admin"), handler: revokeToken },

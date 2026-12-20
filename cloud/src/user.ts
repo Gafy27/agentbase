@@ -27,6 +27,7 @@ import type { Env } from "./env";
 import { providerView, subscriptionView, type ProviderName, type ProviderView, type SubscriptionView, type LoginProvider } from "./providers";
 import { machineRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionView } from "./machines";
 import type { SealedColumn } from "./vault";
+import type { ImportItem, ImportKind, ImportReport, SealedImport } from "./import";
 import { PendingSignInRow, connectionRow, type ConnectionRow, type NewConnection, type NewSignIn, type PendingSignIn } from "./connections";
 
 const SELECT_TOKEN = `SELECT id, user_id, kind, name, scopes, created_at, last_used_at, expires_at, revoked_at, parent_id FROM tokens`;
@@ -430,6 +431,55 @@ export class User extends DurableObject<Env> {
       [userId, provider, sealed.sealed, sealed.key_id, expiresAt, at],
     );
     return subscriptionView.parse({ provider, expires_at: expiresAt, created_at: at });
+  }
+
+  /**
+   * Writes an import in one transaction (P3.3). A row whose name the account already holds is skipped and reported, so importing the
+   * same account twice writes nothing the second time. The values are sealed by the caller; this writes them as they are.
+   */
+  importRows(userId: string, rows: SealedImport): ImportReport {
+    return this.db.transaction(() => {
+      const report: ImportReport = { imported: [], skipped: [] };
+      const taken = (sql: string, params: string[]) => this.db.query(sql, [userId, ...params]).length > 0;
+      const record = (kind: ImportKind, name: string, present: boolean, write: () => void) => {
+        const item: ImportItem = { kind, name };
+        if (present) return void report.skipped.push(item);
+        write();
+        report.imported.push(item);
+      };
+
+      for (const row of rows.machines) {
+        record("machines", row.name, taken("SELECT 1 FROM machines WHERE user_id = ? AND name = ? AND state IS NOT 'destroyed'", [row.name]), () =>
+          this.db.run(
+            "INSERT INTO machines (id, user_id, name, provider, connection, image, timeout_minutes) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [crypto.randomUUID(), userId, row.name, row.provider, row.connection, row.image, row.timeout_minutes],
+          ),
+        );
+      }
+      for (const row of rows.sandbox_connections) {
+        record("sandbox_connections", `${row.provider}/${row.name}`, taken("SELECT 1 FROM sandbox_connections WHERE user_id = ? AND provider = ? AND name = ?", [row.provider, row.name]), () =>
+          this.db.run("INSERT INTO sandbox_connections (user_id, provider, name, sealed, key_id) VALUES (?, ?, ?, ?, ?)", [userId, row.provider, row.name, row.sealed.sealed, row.sealed.key_id]),
+        );
+      }
+      for (const row of rows.subscriptions) {
+        record("subscriptions", row.provider, taken("SELECT 1 FROM subscriptions WHERE user_id = ? AND provider = ?", [row.provider]), () =>
+          this.db.run("INSERT INTO subscriptions (user_id, provider, sealed, key_id, expires_at) VALUES (?, ?, ?, ?, ?)", [userId, row.provider, row.sealed.sealed, row.sealed.key_id, row.expires_at]),
+        );
+      }
+      for (const row of rows.connections) {
+        record("connections", `${row.connector}/${row.account}`, taken("SELECT 1 FROM connections WHERE user_id = ? AND connector = ? AND account = ?", [row.connector, row.account]), () =>
+          this.db.run(
+            `INSERT INTO connections (id, user_id, connector, account, sealed, sealed_key_id, details, access, expires_at, renewal, renewal_key_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              crypto.randomUUID(), userId, row.connector, row.account, row.sealed.sealed, row.sealed.key_id, JSON.stringify(row.details),
+              row.access, row.expires_at, row.renewal?.sealed ?? null, row.renewal?.key_id ?? null,
+            ],
+          ),
+        );
+      }
+      return report;
+    });
   }
 
   /** A session and a refresh token. The session is the refresh token's child, so one revocation reaches both. */

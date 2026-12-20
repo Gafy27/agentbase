@@ -17,6 +17,7 @@ The control plane on Cloudflare Workers. Phase 1.2: the Worker, its settings, Wo
 | `src/agents.ts` | The agent registry for `/agents`, with the names the local API uses |
 | `src/providers.ts` | Provider keys (`/providers`, e2b only) and agent logins (`/subscriptions`). zod schemas for the bodies, the views and each login file. One read-only call checks a key before it is sealed |
 | `src/connections.ts` | Git connections (P2.5): `/connectors`, `/connections` and a GitHub device sign-in (`/connections/:id/sign-in`, `/connections/sign-ins/:id`). Forge defaults and bodies are zod schemas, parsed at load. A pasted key or a sign-in's token is sealed and never returned |
+| `src/import.ts` | `POST /import` (P3.3): the local account copied in. Every row is zod-checked before any is sealed or written; one bad row stores nothing. Rows are written in one transaction, and a name the account already holds is skipped and reported |
 | `src/account.ts` | `POST /auth/logout` (session) and `DELETE /account` (admin): mark deleting, destroy sandboxes, wipe the object |
 | `src/settings.ts` | Settings as a zod schema. A missing or bad setting returns 500 and names it, never its value |
 | `src/auth.ts` | `/auth/login`, `/auth/callback` (web, session cookie), `POST /auth/token` (CLI and desktop, PKCE, returns a token pair) and `POST /auth/refresh` |
@@ -76,6 +77,7 @@ npm run dev       # wrangler dev --local, needs .dev.vars
 - A provider key is checked before it is stored. A refused key is 400, a key that cannot be checked is 502, and neither writes a row
   (`test/providers.test.ts`). `DELETE /providers/:id?name=` takes the provider name as `:id`.
 - A git connection's key or token is sealed, and no route returns it. A device sign-in's device code is sealed in the `sign_ins` table, so the sign-in survives the object sleeping. It ends at approval, denial, expiry (10 minutes) or deletion, and a sign-in answers only to the user who started it.
+- An import sends each secret once, in plaintext, over HTTPS, and the Worker seals it under the active key. A row the account already holds is skipped, so a second import writes nothing. `test/import.test.ts` checks that the list routes do not return one, and that a log written during an import holds none.
 - Agent logins are validated as the file each agent keeps (`providers.ts`) before they are sealed. The Worker never reads a disk. A provider key in a message is written as `[redacted: <kind>]`.
 
 ## Not verified here

@@ -38,7 +38,7 @@ test("the commands that talk to the service need init first, and say so", (t) =>
   assert.match(res.stderr, /run agentbase init/);
 });
 
-test("the command table is init, servers, sign-in and tokens, one command per agent, acp, sessions, machines, provider, connect and login per agent; the rest is gone", (t) => {
+test("the command table is init, servers, sign-in and tokens, one command per agent, acp, sessions, cloud import, machines, provider, connect and login per agent; the rest is gone", (t) => {
   const home = mkdtempSync(join(tmpdir(), "agentbase-usage-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const usage = cli(home, "--help").stdout;
@@ -46,7 +46,7 @@ test("the command table is init, servers, sign-in and tokens, one command per ag
   assert.deepEqual(names, [
     "init", "serve", "server add", "server use", "server list", "server remove", "login", "logout", "tokens create", "tokens list", "tokens revoke",
     "provider add", "provider list", "provider remove", "machines create", "machines list", "machines delete",
-    "login claude", "login codex", "login grok", "claude", "codex", "grok", "sessions", "connect", "tools", "tools enable", "tools disable", "tools connect", "connect list", "disconnect", "acp", "daemon",
+    "login claude", "login codex", "login grok", "claude", "codex", "grok", "sessions", "cloud import", "connect", "tools", "tools enable", "tools disable", "tools connect", "connect list", "disconnect", "acp", "daemon",
   ]);
   assert.match(usage, /^providers: .*\bdevice\b/m, "the provider list comes from the registry, plus device");
 });

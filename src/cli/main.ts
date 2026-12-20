@@ -26,6 +26,7 @@ import { chooseServer, settings } from "./servers.ts";
 import { columns, flag, need } from "./args.ts";
 import { serverAdd, serverList, serverRemove, serverUse, signIn, signOut, tokensCreate, tokensList, tokensRevoke } from "./accounts.ts";
 import { serveDevice } from "./daemon.ts";
+import { cloudImport } from "./cloud-import.ts";
 import { acp } from "../acp/main.ts";
 
 type Command = (args: string[]) => Promise<void>;
@@ -377,6 +378,7 @@ const commands = new Map<string, CommandEntry>([
   ...AGENT_LIST.map((a) => [`login ${a.binary}`, { run: (args: string[]) => login(a, args), args: a.login.fromApiKey ? "[--api-key]" : "", help: a.login.fromApiKey ? `store your ${a.name} sign-in from this computer, or an API key with --api-key` : `store your ${a.name} sign-in from this computer` }] as const),
   ...AGENT_LIST.map((a) => [a.binary, { run: agentCommand(a), args: "<machine> [--repo <url> | --pick] [--resume <session>] [--verbose]", help: `run ${a.name} on a machine in this terminal` }] as const),
   ["sessions", { run: sessions, args: "<machine>", help: "list agent sessions on a machine, newest first" }],
+  ["cloud import", { run: cloudImport, args: "[--dry-run]", help: "copy this computer's machines, keys, logins and git connections to the signed-in cloud server (https only; asks first)" }],
   ["connect", { run: connect, args: "<connector|tool>", help: "connect a git connector, or enable a tool and print the link that connects it" }],
   ["tools", { run: toolsList, args: "", help: "list the tools you have enabled (Composio toolkit slugs)" }],
   ["tools enable", { run: toolsEnable, args: "<tool>", help: "enable a tool, checked with Composio" }],

@@ -18,7 +18,8 @@ export type ProviderName = z.infer<typeof PROVIDER_NAMES>;
 export const CONNECTION_NAME = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, "must be 1 to 63 lowercase letters, digits or dashes, starting with a letter");
 export const DEFAULT_CONNECTION_NAME = "default";
 
-const MAX_KEY_LENGTH = 512;
+/** The most a stored key may hold, in characters. */
+export const MAX_KEY_LENGTH = 512;
 
 export const providerAdd = z.strictObject({
   provider: PROVIDER_NAMES,
@@ -88,24 +89,27 @@ const grokLogin = z.record(z.string().min(1), grokSession).refine((sessions) => 
 
 const LOGIN_FILES: Record<LoginProvider, z.ZodType> = { anthropic: claudeLogin, openai: codexLogin, xai: grokLogin };
 
-const MAX_LOGIN_BYTES = 64 * 1024;
+/** The most a stored login file may hold, in bytes. */
+export const MAX_LOGIN_BYTES = 64 * 1024;
 const LOGIN_SECONDS = 365 * 24 * 60 * 60;
 
 /** A login is valid JSON, and it is the file that provider's agent keeps. The message names the field, never its value. */
+export function loginFileIssue(body: { provider: LoginProvider; credentials: string }, ctx: z.RefinementCtx): void {
+  let file: unknown;
+  try {
+    file = JSON.parse(body.credentials);
+  } catch {
+    ctx.addIssue({ code: "custom", path: ["credentials"], message: "must be a JSON login file" });
+    return;
+  }
+  if (!LOGIN_FILES[body.provider].safeParse(file).success) {
+    ctx.addIssue({ code: "custom", path: ["credentials"], message: `is not a ${body.provider} login file` });
+  }
+}
+
 export const subscriptionAdd = z
   .strictObject({ provider: LOGIN_PROVIDERS, credentials: z.string().min(1).max(MAX_LOGIN_BYTES) })
-  .superRefine((body, ctx) => {
-    let file: unknown;
-    try {
-      file = JSON.parse(body.credentials);
-    } catch {
-      ctx.addIssue({ code: "custom", path: ["credentials"], message: "must be a JSON login file" });
-      return;
-    }
-    if (!LOGIN_FILES[body.provider].safeParse(file).success) {
-      ctx.addIssue({ code: "custom", path: ["credentials"], message: `is not a ${body.provider} login file` });
-    }
-  });
+  .superRefine(loginFileIssue);
 
 export const subscriptionView = z.object({ provider: LOGIN_PROVIDERS, expires_at: z.string(), created_at: z.string() });
 export type SubscriptionView = z.infer<typeof subscriptionView>;

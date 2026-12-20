@@ -31,6 +31,7 @@ flags, arguments or pipes, so they do not land in shell history.
 | `agentbase tokens create <name> [--scopes a,b] [--expires-in-days N]` | Creates an API token and prints it once. Default scopes are `machines:read,sessions:write`; `admin` must be named. |
 | `agentbase tokens list` | Lists the API tokens on the current server. |
 | `agentbase tokens revoke <id>` | Revokes an API token. |
+| `agentbase cloud import [--dry-run] [--server NAME]` | Copies this computer's machines, provider keys, agent logins and git connections into the signed-in cloud server. It reads `config.json` and the database and changes neither. Each sealed value is opened first, so a wrong `sealKey` sends nothing. Rows the server does not offer are listed and left out. It lists what it will send and asks for a yes; `--dry-run` stops after the list. The server must be `https`. A name the account already has is skipped, so running it twice writes nothing the second time. |
 
 ## Sandbox provider keys
 

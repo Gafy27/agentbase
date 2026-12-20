@@ -40,6 +40,9 @@ const USER_AGENT = "agentbase";
 export const ForgeName = z.enum(["github", "gitlab", "bitbucket"]);
 export type ForgeName = z.infer<typeof ForgeName>;
 
+/** A connection's access: read only, or read and write. */
+export const ACCESS = z.enum(["read", "write"]);
+
 const Forge = z.strictObject({
   /** The public site. A connection to it is stored under `publicAccount` when that is set, else under the site's host. */
   base: z.url({ protocol: /^https$/ }),
@@ -118,7 +121,7 @@ export const connectionRow = z.object({
   connector: ForgeName,
   account: z.string(),
   details: z.string().nullable(),
-  access: z.enum(["read", "write"]),
+  access: ACCESS,
   broken: z.string().nullable(),
   expires_at: z.string().nullable(),
   created_at: z.string(),
@@ -130,7 +133,7 @@ export const connectionView = z.object({
   id: z.string(),
   connector: ForgeName,
   account: z.string(),
-  access: z.enum(["read", "write"]),
+  access: ACCESS,
   broken: z.string().nullable(),
   expires_at: z.string().nullable(),
   signed_in_as: z.string().optional(),
