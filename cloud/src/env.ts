@@ -18,4 +18,6 @@ export interface Env {
   STREAM_POLL_SECONDS?: string;
   STREAM_KEEPALIVE_SECONDS?: string;
   MAX_PROMPT_BYTES?: string;
+  IDLE_CHECK_SECONDS?: string;
+  IDLE_STALE_MINUTES?: string;
 }

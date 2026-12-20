@@ -17,6 +17,7 @@ import type { User } from "./user";
 import { createNormalizer } from "../../src/agents/claude-code/stream.ts";
 import { EventKind, StoredEvent, type NewEvent } from "../../src/agent/events.ts";
 import { quote } from "../../src/sandbox/shell.ts";
+import { IDLE_JOB, runIdlePass } from "./idle";
 
 /** Where a turn keeps its prompt and its log, under the sandbox user's home. The turn's id names the directory, so it needs no quoting. */
 const TURN_ROOT = "$HOME/.agentbase/turns";
@@ -265,12 +266,17 @@ export async function streamEvents(ctx: RouteContext): Promise<Response> {
 const nextPumpAt = (settings: Settings): string => new Date(Date.now() + settings.PUMP_SECONDS * 1000).toISOString();
 
 /**
- * Runs every pump job the object's alarm is due for. A tick that throws is counted; the object retries it at the next interval. After
- * PUMP_MAX_FAILURES failed ticks in a row, the turn fails with cause `pump`. Then the alarm is set for the next job, or cleared.
+ * Runs every job the object's alarm is due for: the idle check (idle.ts), and the pump jobs. A pump tick that throws is counted; the object
+ * retries it at the next interval. After PUMP_MAX_FAILURES failed ticks in a row, the turn fails with cause `pump`. Then the alarm is set
+ * for the next job, or cleared.
  */
 export async function runDueJobs(user: User, env: Env, now: Date): Promise<void> {
   const settings = loadSettings(env);
   for (const job of user.dueJobs(now.toISOString())) {
+    if (job.name === IDLE_JOB) {
+      await runIdlePass(user, env, now);
+      continue;
+    }
     const turn = turnOfJob(job.name);
     if (turn === null) {
       user.endJob(job.name);

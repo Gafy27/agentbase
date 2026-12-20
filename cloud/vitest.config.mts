@@ -13,6 +13,10 @@ export default defineWorkersConfig({
     exclude: [...configDefaults.exclude, "test/live/**"],
     poolOptions: {
       workers: {
+        // One workerd process for every test file. By default each file gets its own, and on a small VM with little free
+        // memory those processes starve each other: tests run past their timeout, and the isolated-storage pop then fails.
+        // Isolated storage stays on, so each test still starts from empty storage.
+        singleWorker: true,
         wrangler: { configPath: "./wrangler.jsonc" },
         miniflare: {
           bindings: {
@@ -25,6 +29,8 @@ export default defineWorkersConfig({
             GITHUB_APP_CLIENT_ID: "Iv1.testclient",
             // Test-only: a pump tick never fires by itself. The turn tests run each tick with runDurableObjectAlarm.
             PUMP_SECONDS: "3600",
+            // Likewise the idle check: its pass runs when a test runs it, never on a timer.
+            IDLE_CHECK_SECONDS: "3600",
           },
         },
       },

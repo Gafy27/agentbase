@@ -29,6 +29,7 @@ import { machineRow, sessionRow, sessionView, type MachineRow, type MachineState
 import type { SealedColumn } from "./vault";
 import { PendingSignInRow, connectionRow, type ConnectionRow, type NewConnection, type NewSignIn, type PendingSignIn } from "./connections";
 import { ONCE_PER_TURN, pumpJob, runDueJobs, turnRow, type TurnRow } from "./turns";
+import { IDLE_JOB, idleRow, type IdleRow } from "./idle";
 import type { GitConnectionRow } from "./git";
 import type { NewEvent } from "../../src/agent/events.ts";
 
@@ -46,6 +47,21 @@ CREATE TABLE IF NOT EXISTS jobs (
   name     TEXT PRIMARY KEY,
   due_at   TEXT NOT NULL,
   failures INTEGER NOT NULL DEFAULT 0
+);
+`;
+
+/**
+ * The idle check's readings (P4.2). One row per machine: what the last check read (fingerprint, when it first had that value), and when the
+ * server last did work on the machine (used_at). The turns' ends are read from the turns table. A row is dropped once its machine is no
+ * longer running, and a deleted object drops them all.
+ */
+const MACHINE_ACTIVITY_SCHEMA = `
+CREATE TABLE IF NOT EXISTS machine_activity (
+  machine_id  TEXT PRIMARY KEY REFERENCES machines (id),
+  user_id     TEXT NOT NULL REFERENCES users (id),
+  fingerprint TEXT,
+  changed_at  TEXT,
+  used_at     TEXT
 );
 `;
 
@@ -122,6 +138,7 @@ export class User extends DurableObject<Env> {
     this.db.exec(ACCOUNT_SCHEMA);
     this.db.exec(SIGN_INS_SCHEMA);
     this.db.exec(JOBS_SCHEMA);
+    this.db.exec(MACHINE_ACTIVITY_SCHEMA);
   }
 
   /** The object's alarm: runs every pump job that is due (turns.ts). */
@@ -441,6 +458,73 @@ export class User extends DurableObject<Env> {
         sealed: new Uint8Array(row.sealed as ArrayBuffer),
         sealed_key_id: row.sealed_key_id === null ? null : String(row.sealed_key_id),
       }));
+  }
+
+  /** The user this object belongs to: the one row of the users table, or null before the first sign-in. */
+  ownerId(): string | null {
+    const [row] = this.db.query("SELECT id FROM users");
+    return row ? String(row.id) : null;
+  }
+
+  // --- The idle check (P4.2). idle.ts decides; these store the readings and the job. ---
+
+  /** A machine's stored reading and what the object knows of its use. */
+  idleRowOf(userId: string, machineId: string): IdleRow {
+    const [stored] = this.db.query("SELECT fingerprint, changed_at, used_at FROM machine_activity WHERE user_id = ? AND machine_id = ?", [
+      userId,
+      machineId,
+    ]);
+    const [turns] = this.db.query(
+      `SELECT MAX(t.ended_at) AS turn_ended, COUNT(CASE WHEN t.state = 'running' THEN 1 END) AS turns_running
+         FROM turns t JOIN agent_sessions s ON s.id = t.session WHERE s.user_id = ? AND s.machine_id = ?`,
+      [userId, machineId],
+    );
+    return idleRow.parse({ fingerprint: null, changed_at: null, used_at: null, ...stored, ...turns });
+  }
+
+  /** Stores what a check read. The change time is kept by the caller: it moves only when the fingerprint does. */
+  saveReading(userId: string, machineId: string, fingerprint: string, changedAt: string): void {
+    this.db.run(
+      `INSERT INTO machine_activity (machine_id, user_id, fingerprint, changed_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (machine_id) DO UPDATE SET fingerprint = excluded.fingerprint, changed_at = excluded.changed_at`,
+      [machineId, userId, fingerprint, changedAt],
+    );
+  }
+
+  /** Records server work on a machine: a session start, a turn, a resume or a check. The idle time counts from it. */
+  markUsed(userId: string, machineId: string, at: string): void {
+    this.db.run(
+      `INSERT INTO machine_activity (machine_id, user_id, used_at) VALUES (?, ?, ?)
+       ON CONFLICT (machine_id) DO UPDATE SET used_at = excluded.used_at`,
+      [machineId, userId, at],
+    );
+  }
+
+  /** Schedules the idle check if none is set. An existing one keeps its time, so frequent server work never postpones it. */
+  async ensureIdlePass(at: string): Promise<void> {
+    this.db.run("INSERT INTO jobs (name, due_at) VALUES (?, ?) ON CONFLICT (name) DO NOTHING", [IDLE_JOB, at]);
+    await this.rearm();
+  }
+
+  /**
+   * Ends one idle pass. Drops the readings of machines that are not running. Then the check is scheduled for `at` while any machine has a
+   * live sandbox, and dropped when none has. Decided in one transaction, so a machine that starts meanwhile is never left unchecked. The
+   * alarm re-arms once after its jobs run (runDueJobs), so this does not.
+   */
+  finishIdlePass(userId: string, at: string): void {
+    this.db.transaction(() => {
+      this.db.run(
+        `DELETE FROM machine_activity WHERE user_id = ? AND machine_id NOT IN
+           (SELECT id FROM machines WHERE user_id = ? AND state = 'running' AND provider_sandbox_id IS NOT NULL)`,
+        [userId, userId],
+      );
+      const live = this.db.query("SELECT 1 FROM machines WHERE user_id = ? AND state = 'running' AND provider_sandbox_id IS NOT NULL LIMIT 1", [userId]);
+      if (live.length > 0) {
+        this.db.run("INSERT INTO jobs (name, due_at) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET due_at = excluded.due_at", [IDLE_JOB, at]);
+      } else {
+        this.db.run("DELETE FROM jobs WHERE name = ?", [IDLE_JOB]);
+      }
+    });
   }
 
   /** Pump jobs due at or before `now`, oldest first. */

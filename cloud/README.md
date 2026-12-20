@@ -1,7 +1,7 @@
 # agentbase cloud
 
-The control plane on Cloudflare Workers. Phases 1 to 4.1: the Worker, settings, WorkOS sign-in, tokens with scopes, machines,
-git connections, and agent turns with their event stream. The spike in `../cloud-spike` stays for reference.
+The control plane on Cloudflare Workers. Phases 1 to 4.2: the Worker, settings, WorkOS sign-in, tokens with scopes, machines,
+git connections, agent turns with their event stream, and the idle pause of sandboxes. The spike in `../cloud-spike` stays for reference.
 
 ## What is here
 
@@ -18,6 +18,7 @@ git connections, and agent turns with their event stream. The spike in `../cloud
 | `src/providers.ts` | Provider keys (`/providers`, e2b only) and agent logins (`/subscriptions`). zod schemas for the bodies, the views and each login file. One read-only call checks a key before it is sealed |
 | `src/connections.ts` | Git connections (P2.5): `/connectors`, `/connections` and a GitHub device sign-in (`/connections/:id/sign-in`, `/connections/sign-ins/:id`). Forge defaults and bodies are zod schemas, parsed at load. A pasted key or a sign-in's token is sealed and never returned |
 | `src/git.ts` | Git credentials in a sandbox (P4.1). Writes the git helper and one owner-only cache file per connection, through one exec. The raw token is never in the script text in plain form |
+| `src/idle.ts` | The idle check (P4.2): pauses a sandbox once nothing has used it for its machine's idle time. The User object runs it from its alarm while a machine has a live sandbox. Its readings are in `machine_activity`, so a wake compares against what the last check stored |
 | `src/turns.ts` | Agent sessions and turns (P4.1): `POST /machines/:id/sessions`, `POST /agent-sessions/:id/turns`, and the SSE stream `GET /agent-sessions/:id/events` (`Last-Event-ID` resumes). The pump reads each turn's log in the sandbox on the User object's alarm and stores the events |
 | `src/account.ts` | `POST /auth/logout` (session) and `DELETE /account` (admin): mark deleting, destroy sandboxes, wipe the object |
 | `src/settings.ts` | Settings as a zod schema. A missing or bad setting returns 500 and names it, never its value |
@@ -47,8 +48,10 @@ git connections, and agent turns with their event stream. The spike in `../cloud
 | `STREAM_POLL_SECONDS` | How often an open event stream checks for new events. Default 1 |
 | `STREAM_KEEPALIVE_SECONDS` | Idle seconds before a stream sends a keepalive comment. Default 15 |
 | `MAX_PROMPT_BYTES` | Largest prompt a turn accepts. Default 65536 |
+| `IDLE_CHECK_SECONDS` | Seconds between idle checks of a running sandbox. Default 60 |
+| `IDLE_STALE_MINUTES` | Minutes a sign of work (an attached terminal) may stay unchanged before it stops counting. Default 60 |
 
-The five tunables are optional. A bad value fails settings with the name, like any other setting.
+The seven tunables are optional. A bad value fails settings with the name, like any other setting.
 
 Local: copy `.dev.vars.example` to `.dev.vars`. Deployed: `wrangler secret put <NAME> --env staging`, or the dashboard.
 
@@ -90,6 +93,8 @@ npm run dev       # wrangler dev --local, needs .dev.vars
 - A turn's output is a log file in the sandbox. The pump reads only complete lines from the byte offset it last stored, so a partial line is never stored and a failed tick is retried with the same bytes (`test/turns.test.ts`).
 - One turn runs at a time per session (409 while one runs). A new turn on the same session resumes the agent's conversation.
 - Each turn's events are stored with increasing ids. `error` and `turn_end` are stored once per turn. The stream resumes from `Last-Event-ID` and closes when no turn is running.
+- The idle check pauses a sandbox after its machine's idle time with nothing on it: no running turn, no server work (`used_at`), no attached terminal with output in the stale time. The rules are the local check's (`src/session/idle.ts`). It runs on the object's alarm, scheduled only while a machine has a live sandbox, and reads and writes its readings in `machine_activity`, so a sleeping object keeps the clock. A pause that fails is tried on the next pass (`test/turns.test.ts`).
+- The idle check never resumes a sandbox that the provider has paused: its state is read from the provider's listing first. It does not pause while a turn runs, and it re-checks for a running turn just before the pause.
 - A turn ends as `failed` when the agent exits non-zero, when the sandbox is gone (`sandbox_gone`), or after `PUMP_MAX_FAILURES` failed ticks (`pump`).
 - The git setup runs once per session start. The token is written to an owner-only cache file, and the git config holds only the helper.
 - Session reads (`GET /agent-sessions/:id/events`) use the `sessions:write` scope. No read-only session scope exists yet.

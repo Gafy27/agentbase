@@ -34,6 +34,9 @@ export const settingsSchema = z
     STREAM_POLL_SECONDS: runNumber.default(1),
     STREAM_KEEPALIVE_SECONDS: runNumber.default(15),
     MAX_PROMPT_BYTES: runNumber.default(64 * 1024),
+    /** Idle check (P4.2). Seconds between checks of a running sandbox, and minutes a sign of work may stay unchanged before it stops counting. */
+    IDLE_CHECK_SECONDS: runNumber.default(60),
+    IDLE_STALE_MINUTES: runNumber.default(60),
   })
   .superRefine((settings, ctx) => {
     if (settings.VAULT_KEYS && !Object.hasOwn(settings.VAULT_KEYS, settings.VAULT_KEY_ID)) {
