@@ -1,7 +1,7 @@
 # agentbase cloud
 
-The control plane on Cloudflare Workers. Phase 1.2: the Worker, its settings, WorkOS sign-in, and tokens with scopes. The spike in
-`../cloud-spike` stays for reference.
+The control plane on Cloudflare Workers. Phases 1 to 4.1: the Worker, settings, WorkOS sign-in, tokens with scopes, machines,
+git connections, and agent turns with their event stream. The spike in `../cloud-spike` stays for reference.
 
 ## What is here
 
@@ -17,12 +17,13 @@ The control plane on Cloudflare Workers. Phase 1.2: the Worker, its settings, Wo
 | `src/agents.ts` | The agent registry for `/agents`, with the names the local API uses |
 | `src/providers.ts` | Provider keys (`/providers`, e2b only) and agent logins (`/subscriptions`). zod schemas for the bodies, the views and each login file. One read-only call checks a key before it is sealed |
 | `src/connections.ts` | Git connections (P2.5): `/connectors`, `/connections` and a GitHub device sign-in (`/connections/:id/sign-in`, `/connections/sign-ins/:id`). Forge defaults and bodies are zod schemas, parsed at load. A pasted key or a sign-in's token is sealed and never returned |
-| `src/account.ts` | `POST /auth/logout` (session) and `DELETE /account` (admin): mark deleting, destroy sandboxes, wipe the object, delete its backups |
-| `src/settings.ts` | Settings as a zod schema, `ENVIRONMENT` included. A missing or bad setting returns 500 and names it, never its value. `keyringOf` is the one place the keyring is loaded |
+| `src/git.ts` | Git credentials in a sandbox (P4.1). Writes the git helper and one owner-only cache file per connection, through one exec. The raw token is never in the script text in plain form |
+| `src/turns.ts` | Agent sessions and turns (P4.1): `POST /machines/:id/sessions`, `POST /agent-sessions/:id/turns`, and the SSE stream `GET /agent-sessions/:id/events` (`Last-Event-ID` resumes). The pump reads each turn's log in the sandbox on the User object's alarm and stores the events |
+| `src/account.ts` | `POST /auth/logout` (session) and `DELETE /account` (admin): mark deleting, destroy sandboxes, wipe the object |
+| `src/settings.ts` | Settings as a zod schema. A missing or bad setting returns 500 and names it, never its value |
 | `src/auth.ts` | `/auth/login`, `/auth/callback` (web, session cookie), `POST /auth/token` (CLI and desktop, PKCE, returns a token pair) and `POST /auth/refresh` |
 | `src/workos.ts` | WorkOS AuthKit over plain `fetch`, with zod on its responses |
-| `src/user.ts` | The `User` Durable Object, one per WorkOS user id: the `users` row, the `tokens` table, and one alarm that runs the key rotation job (P6.1) and the daily backup (P6.3) |
-| `src/backups.ts` | Backups and restore (P6.3): the snapshot's zod schema, the R2 keys, retention, `POST /operator/backup` and `POST /operator/restore` |
+| `src/user.ts` | The `User` Durable Object, one per WorkOS user id: the `users` row, the `tokens` table, the session, turn and event tables, and the `jobs` table that the alarm runs. `alarm()` runs the due pump jobs and re-arms itself |
 | `src/sealed.ts` | Cookie values sealed under the vault keys (AES-GCM), so the browser can read neither the state nor the session |
 | `src/vault.ts` | AES-256-GCM on `node:crypto` (`nodejs_compat`), synchronous. The layout is the control plane's: iv, tag, ciphertext. Key ids are stored beside the blob, never in it |
 | `src/log.ts` | The only log path. One JSON line per request (`event: request`) and one `server_error` line per 5xx, under the request id the client got. Every line passes `src/credentials/secret-scan.ts` and an email scrub before it is written |
@@ -42,13 +43,13 @@ The control plane on Cloudflare Workers. Phase 1.2: the Worker, its settings, Wo
 | `VAULT_KEY_ID` | The key id that seals new values. It must be in `VAULT_KEYS` |
 | `ENVIRONMENT` | `development`, `staging` or `production` |
 | `GITHUB_APP_CLIENT_ID` | Optional. The GitHub App's Client ID for device sign-in. Without it a sign-in must name one |
-| `QUOTA_MACHINES` | Most live machines per user. Default 10. A machine that is destroyed frees its slot |
-| `QUOTA_LIVE_SANDBOXES` | Most sandboxes running per user at once. Default 3. Checked when a sandbox is created or resumed |
-| `QUOTA_CONCURRENT_TURNS` | Most turns running per user. Default 2. Read by the turn route (P4), which is not built yet |
-| `QUOTA_OPEN_TERMINALS` | Most open terminals per user. Default 4. Read by the terminal route (P5), which is not built yet |
-| `QUOTA_API_TOKENS` | Most live API tokens per user. Default 20. A revoked or expired token frees its slot |
-| `BACKUP_RETENTION_DAYS` | Days of daily backups kept per user in R2. Default 30. Must be a whole number of at least 1 |
-| `OPERATOR_KEY` | Optional, at least 32 characters. The bearer key of `/operator/restore` and `/operator/backup`. Unset, both refuse every caller |
+| `PUMP_SECONDS` | Seconds between pump ticks for a running turn. Default 3 |
+| `PUMP_MAX_FAILURES` | Failed ticks in a row before a turn ends as `failed` with cause `pump`. Default 5 |
+| `STREAM_POLL_SECONDS` | How often an open event stream checks for new events. Default 1 |
+| `STREAM_KEEPALIVE_SECONDS` | Idle seconds before a stream sends a keepalive comment. Default 15 |
+| `MAX_PROMPT_BYTES` | Largest prompt a turn accepts. Default 65536 |
+
+The five tunables are optional. A bad value fails settings with the name, like any other setting.
 
 Local: copy `.dev.vars.example` to `.dev.vars`. Deployed: `wrangler secret put <NAME> --env staging`, or the dashboard.
 
@@ -106,63 +107,13 @@ npm run dev       # wrangler dev --local, needs .dev.vars
   (`test/providers.test.ts`). `DELETE /providers/:id?name=` takes the provider name as `:id`.
 - A git connection's key or token is sealed, and no route returns it. A device sign-in's device code is sealed in the `sign_ins` table, so the sign-in survives the object sleeping. It ends at approval, denial, expiry (10 minutes) or deletion, and a sign-in answers only to the user who started it.
 - Agent logins are validated as the file each agent keeps (`providers.ts`) before they are sealed. The Worker never reads a disk. A provider key in a message is written as `[redacted: <kind>]`.
-- Every protected route loads the settings first, so a missing or bad `ENVIRONMENT` (or any other setting) is a named 500
-  (`test/environments.test.ts`).
-- Staging and production share nothing. A staging token gets 401 on production, and the reverse
-  (`test/live/environments.test.ts`, against the deployed Workers).
-- Key rotation re-seals every row under the active key, and afterwards every value still opens and no row names the old key
-  (`test/rotation.test.ts`).
-- Production deploys only from a `cloud-v*` tag, and only after the staging deploy and its live tests pass for that commit.
-  A commit without the tag runs no deploy job.
-
-## Quotas, rate limits and logs (P6.2)
-
-- A user past a quota gets 429 `{ error: "quota", quota, limit, request_id }`. Machines, live sandboxes and API tokens are checked in the User
-  object, inside the transaction that inserts (`test/machines.test.ts`, `test/tokens.test.ts`). The 11th machine is refused, and deleting one lets the next through.
-- The rate limits are the Cloudflare binding `AUTH_RATE_LIMITER` (30 a minute per IP, `/auth/*`) and `API_RATE_LIMITER` (120 a minute per
-  token, or per IP without one). A limited request is 429 with `retry-after` and never reaches a User object (`test/rate-limits.test.ts`).
-  The limits live in `wrangler.jsonc`, not in settings: the binding takes its limit from its own config. `vitest.config.mts` repeats them for the test pool.
-- Every request writes one `request` line: `ts`, `level`, `event`, `request_id`, `user_id`, `route` (the pattern, not the path), `status`, `ms`.
-  A server error also writes one `server_error` line under the same request id. Bodies and emails are never logged, and a provider error
-  is logged by its name only (`test/logs.test.ts`).
-
-## Backups and restore (P6.3)
-
-- Each User object takes a backup once a day, from its one alarm. The first is due a day after the account is first seen. A backup
-  is `backups/<user_id>/<YYYY-MM-DD>.sealed` in the environment's R2 bucket: a snapshot of every table in the object, taken in one
-  synchronous step, as JSON, then sealed whole under the active vault key (AES-256-GCM, the vault's own layout). So nothing in it is
-  readable without a vault key: not the email, not a sandbox name, not a provider key (see `RESTORE_RUNBOOK.md`).
-- A backup older than `BACKUP_RETENTION_DAYS` is deleted when the next backup is written. Retention is a setting, not a constant, and
-  there is no separate R2 lifecycle rule to keep in step with it.
-- `POST /operator/backup` `{ user_id }` takes a backup now. `POST /operator/restore` `{ user_id, date, confirm }` writes one back, where
-  `confirm` must be the user id. Both take `OPERATOR_KEY`, never a user's token, and both are in the route table.
-- `scripts/restore.ts <user_id> <date>` asks for the user id, then calls the restore route. The data never passes through the script.
-- A restore replaces every row of the object, then revokes every token, so each device signs in again. It is refused (409) while a turn
-  is running or the account is being deleted, and a refusal changes nothing.
-- Account deletion deletes the account's backups after the wipe. A backup that cannot be deleted is listed in `backups_left`. If R2
-  cannot be listed at all, the request fails after the wipe: the account is gone, and its backups stay until someone removes
-  `backups/<user_id>/` by hand.
-- A snapshot is built in memory in one request. A very large object, mostly its events, has not been measured against the Worker's
-  memory limit. If one gets close, export it in pieces.
-
-Rules this phase keeps:
-
-- A backup holds only the object's own rows, sealed whole. It is never written for a user who has no account or who is being deleted.
-- A snapshot is validated by zod before a restore writes anything. Every table and column must exist in this schema, or the whole
-  restore is refused.
-- Old backups are deleted only after the new one is written. A failed write throws before any older backup is touched.
-- Restoring a backup into another user's object is refused: the snapshot's `user_id` must match the route's.
-- A failed backup is logged with its error name only and retried an hour later.
-
-`test/backups.test.ts` covers the backup, the daily alarm, retention, the restore and its refusals, the operator routes, and account
-deletion. The restore drill in `RESTORE_RUNBOOK.md` is not run here: it needs a deployed staging Worker.
-
-## Load check (P6.4)
-
-`test/load/check.ts`, run with `npm run load:check` (Node 22.6 or later, for `--experimental-strip-types`). It is by hand, never in `npm test`.
-The API case lists machines at a rate from test accounts against a deployed Worker. Every number is an environment variable with no
-default: `AGENTBASE_LOAD_URL`, `AGENTBASE_LOAD_TOKENS` (comma-separated, one per test account), `AGENTBASE_LOAD_LIST_PER_SECOND`,
-`AGENTBASE_LOAD_SECONDS`. A missing or bad one prints its name and rule, never its value. The turns and terminals cases wait for P4 and P5.
+- A turn runs `claude -p` in the sandbox with `bypassPermissions`, and the only accepted policy is `all`. The sandbox is the isolation. Approvals are P4.3.
+- A turn's output is a log file in the sandbox. The pump reads only complete lines from the byte offset it last stored, so a partial line is never stored and a failed tick is retried with the same bytes (`test/turns.test.ts`).
+- One turn runs at a time per session (409 while one runs). A new turn on the same session resumes the agent's conversation.
+- Each turn's events are stored with increasing ids. `error` and `turn_end` are stored once per turn. The stream resumes from `Last-Event-ID` and closes when no turn is running.
+- A turn ends as `failed` when the agent exits non-zero, when the sandbox is gone (`sandbox_gone`), or after `PUMP_MAX_FAILURES` failed ticks (`pump`).
+- The git setup runs once per session start. The token is written to an owner-only cache file, and the git config holds only the helper.
+- Session reads (`GET /agent-sessions/:id/events`) use the `sessions:write` scope. No read-only session scope exists yet.
 
 ## Not verified here
 

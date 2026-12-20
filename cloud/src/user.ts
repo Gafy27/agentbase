@@ -27,13 +27,29 @@ import {
 } from "./tokens";
 import type { Env } from "./env";
 import { providerView, subscriptionView, type ProviderName, type ProviderView, type SubscriptionView, type LoginProvider } from "./providers";
-import { machineRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionView } from "./machines";
-import { openWith, sealColumn, type Keyring, type SealedColumn } from "./vault";
+import { machineRow, sessionRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionRow, type SessionView } from "./machines";
+import type { SealedColumn } from "./vault";
 import { PendingSignInRow, connectionRow, type ConnectionRow, type NewConnection, type NewSignIn, type PendingSignIn } from "./connections";
-import { cellOf, valueOf, writeBackup, type Snapshot } from "./backups";
+import { ONCE_PER_TURN, pumpJob, runDueJobs, turnRow, type TurnRow } from "./turns";
+import type { GitConnectionRow } from "./git";
+import type { NewEvent } from "../../src/agent/events.ts";
 
 const SELECT_TOKEN = `SELECT id, user_id, kind, name, scopes, created_at, last_used_at, expires_at, revoked_at, parent_id FROM tokens`;
 const SELECT_MACHINE = `SELECT id, name, provider, connection, image, timeout_minutes, state, provider_sandbox_id, created_at FROM machines`;
+const SELECT_SESSION = `SELECT id, machine_id, agent, model, policy, ended_at, created_at FROM agent_sessions`;
+const SELECT_TURN = `SELECT id, session, prompt, state, sandbox, pid, log_path, read_offset, created_at, ended_at FROM turns`;
+
+/**
+ * Pump jobs (P4.1): one per running turn, named pump:<turn>, due at the time its next tick runs. failures counts ticks in a row that
+ * threw. The object's alarm is set for the earliest due job, and cleared when none is left.
+ */
+const JOBS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS jobs (
+  name     TEXT PRIMARY KEY,
+  due_at   TEXT NOT NULL,
+  failures INTEGER NOT NULL DEFAULT 0
+);
+`;
 
 // The quota counts (P6.2). A machine counts until it is destroyed; a sandbox counts while it runs; a token counts while it is usable.
 const LIVE_MACHINES = `SELECT COUNT(*) AS n FROM machines WHERE user_id = ? AND state IS NOT 'destroyed'`;
@@ -149,6 +165,12 @@ export class User extends DurableObject<Env> {
     this.db.exec(TOKENS_SCHEMA);
     this.db.exec(ACCOUNT_SCHEMA);
     this.db.exec(SIGN_INS_SCHEMA);
+    this.db.exec(JOBS_SCHEMA);
+  }
+
+  /** The object's alarm: runs every pump job that is due (turns.ts). */
+  async alarm(): Promise<void> {
+    await runDueJobs(this, this.env, new Date());
   }
 
   /** Creates the user's row on first sign-in, and keeps the email WorkOS confirmed. Repeat sign-ins change nothing else. */
@@ -544,14 +566,202 @@ export class User extends DurableObject<Env> {
     return row ? { sealed: new Uint8Array(row.sealed as ArrayBuffer), key_id: row.key_id as string | null } : null;
   }
 
-  /** The sessions on one machine, newest first. Phase 4 writes them; until then the list is empty. */
+  /** The sessions on one machine, newest first. */
   sessions(userId: string, machineId: string): SessionView[] {
     return this.db
-      .query(
-        "SELECT id, agent, repo, model, policy, ended_at, created_at FROM agent_sessions WHERE user_id = ? AND machine_id = ? ORDER BY created_at DESC",
-        [userId, machineId],
-      )
+      .query(`${SELECT_SESSION} WHERE user_id = ? AND machine_id = ? ORDER BY created_at DESC`, [userId, machineId])
       .map((row) => sessionView.parse(row));
+  }
+
+  // --- Agent sessions and turns (P4.1). turns.ts runs the pump and holds the rules; these methods store and read. ---
+
+  sessionRow(userId: string, id: string): SessionRow | null {
+    const [row] = this.db.query(`${SELECT_SESSION} WHERE user_id = ? AND id = ?`, [userId, id]);
+    return row ? sessionRow.parse(row) : null;
+  }
+
+  insertSession(userId: string, session: { id: string; machine_id: string; agent: string; model: string | null; policy: string }): SessionRow {
+    this.db.run("INSERT INTO agent_sessions (id, user_id, machine_id, agent, model, policy) VALUES (?, ?, ?, ?, ?, ?)", [
+      session.id,
+      userId,
+      session.machine_id,
+      session.agent,
+      session.model,
+      session.policy,
+    ]);
+    return this.sessionRow(userId, session.id)!;
+  }
+
+  /** Whether the session has had a turn, so the next one resumes its conversation rather than starting it. */
+  hasTurns(userId: string, sessionId: string): boolean {
+    return this.db.query("SELECT 1 FROM turns WHERE user_id = ? AND session = ? LIMIT 1", [userId, sessionId]).length > 0;
+  }
+
+  hasRunningTurn(userId: string, sessionId: string): boolean {
+    return this.db.query("SELECT 1 FROM turns WHERE user_id = ? AND session = ? AND state = 'running' LIMIT 1", [userId, sessionId]).length > 0;
+  }
+
+  /**
+   * Records a new running turn and schedules its first pump tick. Refused, without a row, when the session is missing or has ended, or
+   * when a turn of it is still running (the same rule the partial unique index keeps).
+   */
+  async reserveTurn(userId: string, sessionId: string, turn: string, prompt: string, firstTickAt: string): Promise<"ok" | "busy" | "ended" | "missing"> {
+    const outcome = this.db.transaction(() => {
+      const [session] = this.db.query("SELECT ended_at FROM agent_sessions WHERE user_id = ? AND id = ?", [userId, sessionId]);
+      if (!session) return "missing" as const;
+      if (session.ended_at !== null) return "ended" as const;
+      if (this.hasRunningTurn(userId, sessionId)) return "busy" as const;
+      this.db.run("INSERT INTO turns (id, user_id, session, prompt, state) VALUES (?, ?, ?, ?, 'running')", [turn, userId, sessionId, prompt]);
+      this.db.run("INSERT INTO jobs (name, due_at) VALUES (?, ?)", [pumpJob(turn), firstTickAt]);
+      return "ok" as const;
+    });
+    await this.rearm();
+    return outcome;
+  }
+
+  /** Records where a started turn runs: its sandbox, its process, and the log the process writes. */
+  startedTurn(userId: string, turn: string, run: { sandbox: string; pid: string; log_path: string }): void {
+    this.db.run("UPDATE turns SET sandbox = ?, pid = ?, log_path = ? WHERE user_id = ? AND id = ? AND state = 'running'", [
+      run.sandbox,
+      run.pid,
+      run.log_path,
+      userId,
+      turn,
+    ]);
+  }
+
+  /**
+   * Ends a turn as failed, with one error event that names the cause, and stops its pump. A turn that already ended is left as it is.
+   * `cause` is what the Worker or the pump saw: sandbox_gone, start, exited or pump.
+   */
+  async failTurn(userId: string, turn: string, cause: string, message: string): Promise<void> {
+    this.db.transaction(() => {
+      const { changes } = this.db.run("UPDATE turns SET state = 'failed', ended_at = ? WHERE user_id = ? AND id = ? AND state = 'running'", [
+        new Date().toISOString(),
+        userId,
+        turn,
+      ]);
+      if (changes === 0) return;
+      this.appendEvents(userId, turn, [{ kind: "error", code: cause, message }]);
+      this.db.run("DELETE FROM jobs WHERE name = ?", [pumpJob(turn)]);
+    });
+    await this.rearm();
+  }
+
+  /** The turn, its session, and its machine, for the pump. Null when the turn is unknown; machine is null once the machine is destroyed. */
+  turnContext(turn: string): { user_id: string; turn: TurnRow; agent: string; model: string | null; machine: MachineRow | null } | null {
+    const [row] = this.db.query(
+      `SELECT t.user_id AS user_id, s.agent AS agent, s.model AS model, s.machine_id AS machine_id,
+              t.id AS id, t.session AS session, t.prompt AS prompt, t.state AS state, t.sandbox AS sandbox, t.pid AS pid,
+              t.log_path AS log_path, t.read_offset AS read_offset, t.created_at AS created_at, t.ended_at AS ended_at
+         FROM turns t JOIN agent_sessions s ON s.id = t.session WHERE t.id = ?`,
+      [turn],
+    );
+    if (!row) return null;
+    const machine = this.machine(String(row.user_id), String(row.machine_id));
+    return {
+      user_id: String(row.user_id),
+      turn: turnRow.parse(row),
+      agent: String(row.agent),
+      model: row.model === null ? null : String(row.model),
+      machine,
+    };
+  }
+
+  /**
+   * The events of a session after `after`, oldest first, as stored: the id and the JSON payload. The Worker parses them (StoredEvent), so
+   * the value that crosses the object boundary is plain data.
+   */
+  eventsAfter(userId: string, sessionId: string, after: number): { id: number; payload: string }[] {
+    return this.db
+      .query("SELECT id, payload FROM events WHERE user_id = ? AND session = ? AND id > ? ORDER BY id", [userId, sessionId, after])
+      .map((row) => ({ id: Number(row.id), payload: String(row.payload) }));
+  }
+
+  /** The sealed login for an agent's provider, or null when none is saved. Only the Worker opens it, for one turn. */
+  subscriptionSealed(userId: string, provider: string): { sealed: Uint8Array; key_id: string | null } | null {
+    const [row] = this.db.query("SELECT sealed, key_id FROM subscriptions WHERE user_id = ? AND provider = ?", [userId, provider]);
+    return row ? { sealed: new Uint8Array(row.sealed as ArrayBuffer), key_id: row.key_id as string | null } : null;
+  }
+
+  /** The connections that hold a token, with the sealed token and the key id that sealed it. For the git setup of a session. */
+  gitConnections(userId: string): GitConnectionRow[] {
+    return this.db
+      .query("SELECT id, connector, details, sealed, sealed_key_id FROM connections WHERE user_id = ? AND sealed IS NOT NULL", [userId])
+      .map((row) => ({
+        id: String(row.id),
+        connector: row.connector as GitConnectionRow["connector"],
+        details: row.details === null ? null : String(row.details),
+        sealed: new Uint8Array(row.sealed as ArrayBuffer),
+        sealed_key_id: row.sealed_key_id === null ? null : String(row.sealed_key_id),
+      }));
+  }
+
+  /** Pump jobs due at or before `now`, oldest first. */
+  dueJobs(now: string): { name: string; failures: number }[] {
+    return this.db.query("SELECT name, failures FROM jobs WHERE due_at <= ? ORDER BY due_at", [now]).map((row) => ({
+      name: String(row.name),
+      failures: Number(row.failures),
+    }));
+  }
+
+  /** Counts a tick that threw, and moves the job to its next try. Returns the failures in a row. */
+  jobFailed(name: string, nextAt: string): number {
+    const [row] = this.db.query("UPDATE jobs SET failures = failures + 1, due_at = ? WHERE name = ? RETURNING failures", [nextAt, name]);
+    return row ? Number(row.failures) : 0;
+  }
+
+  endJob(name: string): void {
+    this.db.run("DELETE FROM jobs WHERE name = ?", [name]);
+  }
+
+  /**
+   * Stores one tick: its events, the offset past its complete lines, and the turn's end if the run exited. All of it is one transaction,
+   * so a tick either stores everything or nothing. Events that come once per turn are kept once.
+   */
+  async commitTick(userId: string, turn: string, tick: { consumed: number; events: NewEvent[]; outcome: "done" | "failed" | null; next: string }): Promise<void> {
+    this.db.transaction(() => {
+      this.appendEvents(userId, turn, tick.events);
+      if (tick.outcome !== null) {
+        this.db.run("UPDATE turns SET state = ?, read_offset = read_offset + ?, ended_at = ? WHERE user_id = ? AND id = ? AND state = 'running'", [
+          tick.outcome,
+          tick.consumed,
+          new Date().toISOString(),
+          userId,
+          turn,
+        ]);
+        this.db.run("DELETE FROM jobs WHERE name = ?", [pumpJob(turn)]);
+      } else {
+        this.db.run("UPDATE turns SET read_offset = read_offset + ? WHERE user_id = ? AND id = ?", [tick.consumed, userId, turn]);
+        this.db.run("UPDATE jobs SET due_at = ?, failures = 0 WHERE name = ?", [tick.next, pumpJob(turn)]);
+      }
+    });
+    await this.rearm();
+  }
+
+  /** Sets the alarm for the earliest due job, or clears it when no job is left. A cleared alarm is how a user with no turn running stops waking. */
+  async rearm(): Promise<void> {
+    const [row] = this.db.query("SELECT MIN(due_at) AS due FROM jobs");
+    if (row?.due) await this.state.storage.setAlarm(Date.parse(String(row.due)));
+    else await this.state.storage.deleteAlarm();
+  }
+
+  /** Stores events for a turn. The session comes from the turn. An event that comes once per turn is skipped when one is already stored. */
+  private appendEvents(userId: string, turn: string, events: NewEvent[]): void {
+    const [row] = this.db.query("SELECT session FROM turns WHERE user_id = ? AND id = ?", [userId, turn]);
+    if (!row) return;
+    for (const event of events) {
+      if (ONCE_PER_TURN.has(event.kind) && this.db.query("SELECT 1 FROM events WHERE turn = ? AND kind = ? LIMIT 1", [turn, event.kind]).length > 0) {
+        continue;
+      }
+      this.db.run("INSERT INTO events (user_id, session, turn, kind, payload) VALUES (?, ?, ?, ?, ?)", [
+        userId,
+        row.session,
+        turn,
+        event.kind,
+        JSON.stringify(event),
+      ]);
+    }
   }
 
   /**

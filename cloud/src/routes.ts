@@ -5,6 +5,7 @@ import { deleteAccount, logout } from "./account";
 import { createToken, listTokens, revokeToken } from "./api";
 import { listAgents } from "./agents";
 import { checkMachine, createMachine, deleteMachine, getMachine, listMachines, listSandboxProviders, listSessions, pauseMachine, resumeMachine } from "./machines";
+import { startSession, startTurn, streamEvents } from "./turns";
 import { createProvider, createSubscription, deleteProvider, listProviders, listSubscriptions } from "./providers";
 import { createConnection, deleteConnection, listConnections, listConnectors, readSignIn, startSignIn } from "./connections";
 import { backupUser, restoreBackup } from "./backups";
@@ -44,6 +45,10 @@ export const routes: Route[] = [
   { method: "POST", path: "/machines/:id/resume", auth: scope("machines:write"), handler: resumeMachine },
   { method: "POST", path: "/machines/:id/check", auth: scope("machines:write"), handler: checkMachine },
   { method: "GET", path: "/machines/:id/sessions", auth: scope("machines:read"), handler: listSessions },
+  // Agent sessions and turns (P4.1). A turn runs in the sandbox; its events are read from the stream. There is no read-only session scope yet.
+  { method: "POST", path: "/machines/:id/sessions", auth: scope("sessions:write"), handler: startSession },
+  { method: "POST", path: "/agent-sessions/:id/turns", auth: scope("sessions:write"), handler: startTurn },
+  { method: "GET", path: "/agent-sessions/:id/events", auth: scope("sessions:write"), handler: streamEvents },
   { method: "GET", path: "/sandbox-providers", auth: scope("machines:read"), handler: listSandboxProviders },
   { method: "GET", path: "/agents", auth: scope("machines:read"), handler: listAgents },
   // Provider keys: :id is the provider name, and ?name= picks the key under it (default "default").
