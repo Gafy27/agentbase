@@ -45,20 +45,27 @@ export const machineCreate = z.looseObject({
   timeout_minutes: E2B_TIMEOUT_MINUTES.default(DEFAULT_TIMEOUT_MINUTES),
 });
 
-/** An agent session on a machine. Phase 4 fills the table; the shape is here so the route answers now. */
-export const sessionView = z.object({
+/**
+ * An agent session as the User object stores it. Its turns are in turns.ts. policy is "all": a headless turn runs without asking,
+ * since approvals arrive in phase 5 (PHASE4_P4.3, rule 2).
+ */
+export const sessionRow = z.object({
   id: z.string(),
+  machine_id: z.string(),
   agent: z.string(),
-  repo: z.string().nullable(),
   model: z.string().nullable(),
   policy: z.string(),
   ended_at: z.string().nullable(),
   created_at: z.string(),
 });
+export type SessionRow = z.infer<typeof sessionRow>;
+
+/** A session as the API shows it. The machine it runs on is in its path, so it is left out. */
+export const sessionView = sessionRow.omit({ machine_id: true });
 export type SessionView = z.infer<typeof sessionView>;
 
 /** Runs one provider call. A sandbox the provider no longer has is a 409; any other failure is a 502 and the machine is unchanged. */
-async function providerCall<T>(driver: SandboxDriver, call: () => Promise<T>): Promise<T> {
+export async function providerCall<T>(driver: SandboxDriver, call: () => Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (err) {
@@ -74,14 +81,14 @@ export async function apiKeyOf(env: Env, user: UserStub, userId: string, provide
   return sealed ? openColumn(keyringOf(env), sealed.sealed, sealed.key_id) : null;
 }
 
-async function requireKey(env: Env, user: UserStub, userId: string, row: MachineRow): Promise<string> {
+export async function requireKey(env: Env, user: UserStub, userId: string, row: MachineRow): Promise<string> {
   const key = await apiKeyOf(env, user, userId, row.provider, row.connection);
   if (key === null) throw new HttpError(409, `no ${row.provider} key is saved for this machine; add one with POST /providers`);
   return key;
 }
 
 /** The machine a route names, for this caller. Another user's machine is not found here: the User object is the tenancy boundary. */
-async function machineOf(ctx: RouteContext): Promise<{ user: UserStub; userId: string; row: MachineRow }> {
+export async function machineOf(ctx: RouteContext): Promise<{ user: UserStub; userId: string; row: MachineRow }> {
   const userId = principalOf(ctx).user_id;
   const user = userObject(ctx.env, userId);
   const row = await user.machine(userId, ctx.params.id);

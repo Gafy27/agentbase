@@ -1,7 +1,7 @@
 # agentbase cloud
 
-The control plane on Cloudflare Workers. Phase 1.2: the Worker, its settings, WorkOS sign-in, and tokens with scopes. The spike in
-`../cloud-spike` stays for reference.
+The control plane on Cloudflare Workers. Phases 1 to 4.1: the Worker, settings, WorkOS sign-in, tokens with scopes, machines,
+git connections, and agent turns with their event stream. The spike in `../cloud-spike` stays for reference.
 
 ## What is here
 
@@ -18,11 +18,13 @@ The control plane on Cloudflare Workers. Phase 1.2: the Worker, its settings, Wo
 | `src/providers.ts` | Provider keys (`/providers`, e2b only) and agent logins (`/subscriptions`). zod schemas for the bodies, the views and each login file. One read-only call checks a key before it is sealed |
 | `src/connections.ts` | Git connections (P2.5): `/connectors`, `/connections` and a GitHub device sign-in (`/connections/:id/sign-in`, `/connections/sign-ins/:id`). Forge defaults and bodies are zod schemas, parsed at load. A pasted key or a sign-in's token is sealed and never returned |
 | `src/terminal.ts` | `GET /agent-session/terminal` (P5.1): the websocket a terminal connects to. The Worker checks the upgrade, the session and its machine, and wakes a paused sandbox, then the User object relays the pty |
+| `src/git.ts` | Git credentials in a sandbox (P4.1). Writes the git helper and one owner-only cache file per connection, through one exec. The raw token is never in the script text in plain form |
+| `src/turns.ts` | Agent sessions and turns (P4.1): `POST /machines/:id/sessions`, `POST /agent-sessions/:id/turns`, and the SSE stream `GET /agent-sessions/:id/events` (`Last-Event-ID` resumes). The pump reads each turn's log in the sandbox on the User object's alarm and stores the events |
 | `src/account.ts` | `POST /auth/logout` (session) and `DELETE /account` (admin): mark deleting, destroy sandboxes, wipe the object |
 | `src/settings.ts` | Settings as a zod schema. A missing or bad setting returns 500 and names it, never its value |
 | `src/auth.ts` | `/auth/login`, `/auth/callback` (web, session cookie), `POST /auth/token` (CLI and desktop, PKCE, returns a token pair) and `POST /auth/refresh` |
 | `src/workos.ts` | WorkOS AuthKit over plain `fetch`, with zod on its responses |
-| `src/user.ts` | The `User` Durable Object, one per WorkOS user id: the `users` row and the `tokens` table |
+| `src/user.ts` | The `User` Durable Object, one per WorkOS user id: the `users` row, the `tokens` table, the session, turn and event tables, and the `jobs` table that the alarm runs. `alarm()` runs the due pump jobs and re-arms itself |
 | `src/sealed.ts` | Cookie values sealed under the vault keys (AES-GCM), so the browser can read neither the state nor the session |
 | `src/vault.ts` | AES-256-GCM on `node:crypto` (`nodejs_compat`), synchronous. The layout is the control plane's: iv, tag, ciphertext. Key ids are stored beside the blob, never in it |
 | `src/log.ts` | The only log path. Every line passes `src/credentials/secret-scan.ts` before it is written |
@@ -42,6 +44,13 @@ The control plane on Cloudflare Workers. Phase 1.2: the Worker, its settings, Wo
 | `ENVIRONMENT` | `development`, `staging` or `production` |
 | `GITHUB_APP_CLIENT_ID` | Optional. The GitHub App's Client ID for device sign-in. Without it a sign-in must name one |
 | `PTY_KEEP_SECONDS` | Optional, default `60`. How long a terminal's pty stays open after its last client leaves, so a reconnect gets the same screen |
+| `PUMP_SECONDS` | Seconds between pump ticks for a running turn. Default 3 |
+| `PUMP_MAX_FAILURES` | Failed ticks in a row before a turn ends as `failed` with cause `pump`. Default 5 |
+| `STREAM_POLL_SECONDS` | How often an open event stream checks for new events. Default 1 |
+| `STREAM_KEEPALIVE_SECONDS` | Idle seconds before a stream sends a keepalive comment. Default 15 |
+| `MAX_PROMPT_BYTES` | Largest prompt a turn accepts. Default 65536 |
+
+The six tunables above are optional. A bad value fails settings with the name, like any other setting.
 
 Local: copy `.dev.vars.example` to `.dev.vars`. Deployed: `wrangler secret put <NAME> --env staging`, or the dashboard.
 
@@ -80,6 +89,13 @@ npm run dev       # wrangler dev --local, needs .dev.vars
 - A git connection's key or token is sealed, and no route returns it. A device sign-in's device code is sealed in the `sign_ins` table, so the sign-in survives the object sleeping. It ends at approval, denial, expiry (10 minutes) or deletion, and a sign-in answers only to the user who started it.
 - A terminal's pty is one per session, shared by its clients. It is kept `PTY_KEEP_SECONDS` after the last client leaves, then closed. tmux keeps the session running. A session on another user's object is 404.
 - Agent logins are validated as the file each agent keeps (`providers.ts`) before they are sealed. The Worker never reads a disk. A provider key in a message is written as `[redacted: <kind>]`.
+- A turn runs `claude -p` in the sandbox with `bypassPermissions`, and the only accepted policy is `all`. The sandbox is the isolation. Approvals are P4.3.
+- A turn's output is a log file in the sandbox. The pump reads only complete lines from the byte offset it last stored, so a partial line is never stored and a failed tick is retried with the same bytes (`test/turns.test.ts`).
+- One turn runs at a time per session (409 while one runs). A new turn on the same session resumes the agent's conversation.
+- Each turn's events are stored with increasing ids. `error` and `turn_end` are stored once per turn. The stream resumes from `Last-Event-ID` and closes when no turn is running.
+- A turn ends as `failed` when the agent exits non-zero, when the sandbox is gone (`sandbox_gone`), or after `PUMP_MAX_FAILURES` failed ticks (`pump`).
+- The git setup runs once per session start. The token is written to an owner-only cache file, and the git config holds only the helper.
+- Session reads (`GET /agent-sessions/:id/events`) use the `sessions:write` scope. No read-only session scope exists yet.
 
 ## Not verified here
 

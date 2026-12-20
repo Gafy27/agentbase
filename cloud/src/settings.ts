@@ -15,6 +15,9 @@ const vaultKeys = z
   })
   .pipe(z.record(z.string().min(1), VaultKey));
 
+/** A positive whole number, read from the environment as text. */
+const runNumber = z.coerce.number().int().positive();
+
 export const settingsSchema = z
   .object({
     WORKOS_CLIENT_ID: z.string().min(1),
@@ -27,6 +30,12 @@ export const settingsSchema = z
     GITHUB_APP_CLIENT_ID: z.string().min(1).optional(),
     /** How long a terminal's pty stays open after its last client leaves, so a reconnect gets the same screen. */
     PTY_KEEP_SECONDS: z.coerce.number().int().min(0).default(60),
+    /** Turns (P4.1). Each has a default, so none is needed in the environment; each is overridable there as a plain number. */
+    PUMP_SECONDS: runNumber.default(3),
+    PUMP_MAX_FAILURES: runNumber.default(5),
+    STREAM_POLL_SECONDS: runNumber.default(1),
+    STREAM_KEEPALIVE_SECONDS: runNumber.default(15),
+    MAX_PROMPT_BYTES: runNumber.default(64 * 1024),
   })
   .superRefine((settings, ctx) => {
     if (settings.VAULT_KEYS && !Object.hasOwn(settings.VAULT_KEYS, settings.VAULT_KEY_ID)) {

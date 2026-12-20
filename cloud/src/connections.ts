@@ -6,8 +6,8 @@
 // GET /connections/sign-ins/:id until it answers) keeps its device code in the User object's sign_ins table, sealed like any credential,
 // so it survives the object going to sleep. Each read of a sign-in asks GitHub at most once per interval GitHub set.
 //
-// Not here: GitHub App installation tokens (src/connectors/github/app.ts), and renewing a device sign-in's token before it ends. Both
-// come with the sessions that use them (P4.1).
+// Not here: GitHub App installation tokens (src/connectors/github/app.ts), and renewing a device sign-in's token before it ends. Turns
+// (P4.1) write each connection's token into the sandbox as it is; renewal is a later phase.
 
 import { z } from "zod";
 import { HttpError, jsonBody } from "./http";
@@ -48,14 +48,21 @@ const Forge = z.strictObject({
   username: z.boolean(),
   /** Can sign in with GitHub's device flow through a GitHub App, with no key pasted. */
   signIn: z.boolean(),
+  /** The user name git sends with the token over HTTPS. Null: the connection's own username (Bitbucket Data Center). */
+  httpsUser: z.string().min(1).nullable(),
 });
 export type Forge = z.infer<typeof Forge>;
 
 const FORGES = z.record(ForgeName, Forge).parse({
-  github: { base: "https://github.com", publicAccount: "", username: false, signIn: true },
-  gitlab: { base: "https://gitlab.com", publicAccount: null, username: false, signIn: false },
-  bitbucket: { base: "https://bitbucket.org", publicAccount: "", username: true, signIn: false },
+  github: { base: "https://github.com", publicAccount: "", username: false, signIn: true, httpsUser: "x-access-token" },
+  gitlab: { base: "https://gitlab.com", publicAccount: null, username: false, signIn: false, httpsUser: "oauth2" },
+  bitbucket: { base: "https://bitbucket.org", publicAccount: "", username: true, signIn: false, httpsUser: null },
 });
+
+/** What git needs to send a connection's token: the forge's user name, or the one the connection stores. */
+export function gitUserOf(connector: ForgeName, details: ForgeDetails): string | null {
+  return FORGES[connector].httpsUser ?? details.username ?? null;
+}
 
 const stripSlashes = (text: string): string => text.replace(/\/+$/, "");
 const noUserinfo = (text: string): boolean => {

@@ -52,6 +52,8 @@ export interface SandboxDriver {
     size: PtySize,
     onData: (chunk: Uint8Array) => void,
   ): Promise<PtyHandle>;
+  /** Starts a command in the background and returns its process id. It keeps running after this returns (a turn's run). */
+  start(apiKey: string, sandboxId: string, command: string, timeoutMinutes: number): Promise<number>;
   /** True for the provider's error that says the sandbox no longer exists. */
   isGone(err: unknown): boolean;
 }
@@ -113,6 +115,12 @@ export const e2b: SandboxDriver = {
         () => undefined,
       ),
     };
+  },
+  async start(apiKey, sandboxId, command, timeoutMinutes) {
+    const { Sandbox } = await sdk();
+    const sandbox = await Sandbox.connect(sandboxId, { apiKey, timeoutMs: timeoutMinutes * 60_000 });
+    const handle = await sandbox.commands.run(command, { background: true, requestTimeoutMs: CALL_MS, timeoutMs: timeoutMinutes * 60_000 });
+    return handle.pid;
   },
   isGone: (err) => err instanceof Error && GONE.has(err.name),
 };
