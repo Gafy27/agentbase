@@ -28,7 +28,6 @@ test("one process: authorised request answered, unauthorised refused, SIGTERM ex
     const dataDir = join(home, ".agentbase");
     mkdirSync(dataDir);
     const port = await freePort();
-    const gatewayPort = await freePort();
     const token = randomBytes(32).toString("base64url");
     writeFileSync(join(dataDir, "config.json"), JSON.stringify({ token, sealKey: randomBytes(32).toString("base64"), port }), { mode: 0o600 });
 
