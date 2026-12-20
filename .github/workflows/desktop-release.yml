@@ -160,6 +160,32 @@ jobs:
           if ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i agentbase; then echo "the app left a crash report"; exit 1; fi
           code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(node -p "require(process.env.HOME + '/.agentbase/config.json').token")" http://127.0.0.1:3000/machines || true)
           if [ "$code" != "200" ]; then echo "the API stopped answering the app (status $code)"; exit 1; fi
+          # Creates a machine through the app's own New machine dialog (apps/desktop/src/views/Machines.tsx), with accessibility
+          # scripting: the button, the name field and Create. No provider key is needed: the machine is saved, not started.
+          osascript <<OSA
+          tell application "System Events"
+            tell (first process whose unix id is $pid)
+              set frontmost to true
+              tell window 1
+                click button "New machine"
+                delay 2
+                click text field 1
+                keystroke "ci-smoke-machine"
+                delay 1
+                click button "Create"
+              end tell
+            end tell
+          end tell
+          OSA
+          token=$(node -p "require(process.env.HOME + '/.agentbase/config.json').token")
+          listed=false
+          for _ in $(seq 1 15); do
+            if curl -s -H "Authorization: Bearer $token" http://127.0.0.1:3000/machines | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>process.exit(JSON.parse(d).some((m)=>m.name==="ci-smoke-machine")?0:1))'; then listed=true; break; fi
+            sleep 1
+          done
+          if [ "$listed" != true ]; then echo "the machine created in the app is not listed by the API"; exit 1; fi
+          echo "the app created the machine ci-smoke-machine"
+          sleep 2
           screencapture -x smoke-macos.png || true
           kill "$pid"
 
