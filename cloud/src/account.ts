@@ -1,7 +1,9 @@
-// Sign-out and account deletion (P1.3). Logout ends the caller's sign-in family and nothing else. Deletion runs in three steps:
-// the User object refuses every later request, each sandbox is destroyed at its provider, then the object's storage is wiped.
-// A sandbox that cannot be destroyed is listed in the response so the user can remove it by hand, and the account is still deleted.
+// Sign-out and account deletion (P1.3). Logout ends the caller's sign-in family and nothing else. Deletion runs in four steps:
+// the User object refuses every later request, each sandbox is destroyed at its provider, the object's storage is wiped, then the
+// user's backups are deleted (P6.3). A sandbox or backup that cannot be deleted is listed in the response so the user can remove it
+// by hand, and the account is still deleted.
 import { z } from "zod";
+import { deleteBackups } from "./backups";
 import { HttpError, jsonBody } from "./http";
 import { principalOf, userObject, type RouteContext, type UserStub } from "./access";
 import { DRIVERS, apiKeyOf } from "./machines";
@@ -53,5 +55,8 @@ export async function deleteAccount(ctx: RouteContext): Promise<Response> {
 
   // Step 3: the provider keys, the sealed rows and every table in this object.
   await user.wipe();
-  return Response.json({ deleted: true, sandboxes_left: sandboxesLeft });
+
+  // Step 4: the daily backups in R2.
+  const backupsLeft = await deleteBackups(ctx.env.BACKUPS, principal.user_id);
+  return Response.json({ deleted: true, sandboxes_left: sandboxesLeft, backups_left: backupsLeft });
 }

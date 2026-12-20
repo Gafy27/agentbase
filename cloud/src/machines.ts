@@ -1,11 +1,11 @@
 // Machines (P2.4). A machine is a named record in the User object; its sandbox is created on first use (check, resume), not when the
 // machine is made. The Worker makes the provider calls with the key it opens from the vault, and writes the result back to the object.
 import { z } from "zod";
-import { HttpError, jsonBody } from "./http";
+import { HttpError, jsonBody, quotaExceeded } from "./http";
 import { principalOf, userObject, type RouteContext, type UserStub } from "./access";
 import { e2b, E2B_TIMEOUT_MINUTES, type SandboxDriver } from "./e2b";
-import { CONNECTION_NAME, DEFAULT_CONNECTION_NAME, PROVIDER_NAMES, keyringOf, type ProviderName } from "./providers";
-import { log } from "./log";
+import { CONNECTION_NAME, DEFAULT_CONNECTION_NAME, PROVIDER_NAMES, type ProviderName } from "./providers";
+import { keyringOf, loadSettings } from "./settings";
 import { openColumn } from "./vault";
 import type { Env } from "./env";
 
@@ -63,7 +63,6 @@ async function providerCall<T>(driver: SandboxDriver, call: () => Promise<T>): P
     return await call();
   } catch (err) {
     if (driver.isGone(err)) throw new HttpError(409, "the sandbox is gone at the provider");
-    log("warn", "sandbox provider call failed", { error: err instanceof Error ? err.name : "unknown" });
     throw new HttpError(502, "the sandbox provider did not answer; nothing was changed");
   }
 }
@@ -95,6 +94,8 @@ async function machineOf(ctx: RouteContext): Promise<{ user: UserStub; userId: s
  */
 async function ensureRunning(env: Env, user: UserStub, userId: string, row: MachineRow): Promise<MachineRow> {
   if (row.state === "running") return row;
+  const limit = loadSettings(env).QUOTA_LIVE_SANDBOXES;
+  if (!(await user.canStartSandbox(userId, row.id, limit))) throw quotaExceeded("live_sandboxes", limit);
   const driver = DRIVERS[row.provider];
   const apiKey = await requireKey(env, user, userId, row);
   if (row.provider_sandbox_id === null) {
@@ -158,16 +159,22 @@ export async function getMachine(ctx: RouteContext): Promise<Response> {
 export async function createMachine(ctx: RouteContext): Promise<Response> {
   const userId = principalOf(ctx).user_id;
   const body = await jsonBody(ctx.request, machineCreate);
-  const row = await userObject(ctx.env, userId).insertMachine(userId, {
-    id: crypto.randomUUID(),
-    name: body.name,
-    provider: body.provider,
-    connection: body.connection,
-    image: body.image ?? null,
-    timeout_minutes: body.timeout_minutes,
-  });
-  if (!row) throw new HttpError(409, "a machine with this name already exists");
-  return Response.json(machineView.parse(row), { status: 201 });
+  const limit = loadSettings(ctx.env).QUOTA_MACHINES;
+  const result = await userObject(ctx.env, userId).insertMachine(
+    userId,
+    {
+      id: crypto.randomUUID(),
+      name: body.name,
+      provider: body.provider,
+      connection: body.connection,
+      image: body.image ?? null,
+      timeout_minutes: body.timeout_minutes,
+    },
+    limit,
+  );
+  if (result === "quota") throw quotaExceeded("machines", limit);
+  if (result === "taken") throw new HttpError(409, "a machine with this name already exists");
+  return Response.json(machineView.parse(result), { status: 201 });
 }
 
 /** Pauses the sandbox and keeps its memory. A machine with no sandbox, or one already paused, is left as it is. */

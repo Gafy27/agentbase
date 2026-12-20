@@ -5,6 +5,8 @@ import { z } from "zod";
 import schema from "./schema.generated";
 import { SqlDb } from "./db";
 import type { Account } from "./workos";
+import { activeKeyId, keyringOf, loadSettings, vaultKeyring } from "./settings";
+import { log } from "./log";
 import {
   REFRESH_SECONDS,
   SESSION_SECONDS,
@@ -26,11 +28,17 @@ import {
 import type { Env } from "./env";
 import { providerView, subscriptionView, type ProviderName, type ProviderView, type SubscriptionView, type LoginProvider } from "./providers";
 import { machineRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionView } from "./machines";
-import type { SealedColumn } from "./vault";
+import { openWith, sealColumn, type Keyring, type SealedColumn } from "./vault";
 import { PendingSignInRow, connectionRow, type ConnectionRow, type NewConnection, type NewSignIn, type PendingSignIn } from "./connections";
+import { cellOf, valueOf, writeBackup, type Snapshot } from "./backups";
 
 const SELECT_TOKEN = `SELECT id, user_id, kind, name, scopes, created_at, last_used_at, expires_at, revoked_at, parent_id FROM tokens`;
 const SELECT_MACHINE = `SELECT id, name, provider, connection, image, timeout_minutes, state, provider_sandbox_id, created_at FROM machines`;
+
+// The quota counts (P6.2). A machine counts until it is destroyed; a sandbox counts while it runs; a token counts while it is usable.
+const LIVE_MACHINES = `SELECT COUNT(*) AS n FROM machines WHERE user_id = ? AND state IS NOT 'destroyed'`;
+const RUNNING_MACHINES_EXCEPT = `SELECT COUNT(*) AS n FROM machines WHERE user_id = ? AND state = 'running' AND id IS NOT ?`;
+const LIVE_API_TOKENS = `SELECT COUNT(*) AS n FROM tokens WHERE user_id = ? AND kind = 'api' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`;
 
 /** The account's email, for the deletion check. deleting_at is set once deletion has begun, and every later request is refused. */
 const ACCOUNT_SCHEMA = `
@@ -70,6 +78,38 @@ export const sandboxRow = z.object({
 });
 export type SandboxRow = z.infer<typeof sandboxRow>;
 
+/**
+ * Every sealed column in this object: its table, the blob, and the column that names the key which sealed it. NULL in a key column
+ * is a local install's key, which is not the active one, so it counts as due for rotation. A new sealed column must be listed here,
+ * or rotation will never reach it.
+ */
+const SEALED_COLUMNS = [
+  { table: "sandbox_connections", sealed: "sealed", keyId: "key_id" },
+  { table: "subscriptions", sealed: "sealed", keyId: "key_id" },
+  { table: "connections", sealed: "sealed", keyId: "sealed_key_id" },
+  { table: "connections", sealed: "renewal", keyId: "renewal_key_id" },
+  { table: "sign_ins", sealed: "device_code", keyId: "device_key_id" },
+] as const;
+type SealedColumnSpec = (typeof SEALED_COLUMNS)[number];
+
+/** Rows re-sealed per job run. Each run is one alarm, so a large object never holds the request path for long. */
+const ROTATION_BATCH_ROWS = 50;
+
+/** The backup job (P6.3): one backup a day, and a retry an hour after a failed one. */
+const BACKUP_EVERY_MS = 24 * 60 * 60 * 1000;
+const BACKUP_RETRY_MS = 60 * 60 * 1000;
+/** The KV key holding when the next backup is due, as epoch milliseconds. deleteAll clears KV, so a deleted account has none. */
+const NEXT_BACKUP = "next_backup";
+
+const sealedRow = z.object({ rid: z.number(), sealed: z.instanceof(ArrayBuffer), key_id: z.string().nullable() });
+
+interface StaleRow {
+  column: SealedColumnSpec;
+  rid: number;
+  sealed: Uint8Array;
+  key_id: string | null;
+}
+
 /** One row ready to insert. The hash is the only thing that stands for the token. */
 interface NewRow {
   id: string;
@@ -96,7 +136,12 @@ export class User extends DurableObject<Env> {
   constructor(private readonly state: DurableObjectState, env: Env) {
     super(state, env);
     this.db = new SqlDb(state.storage.sql, (fn) => state.storage.transactionSync(fn));
-    state.blockConcurrencyWhile(async () => this.createSchema());
+    state.blockConcurrencyWhile(async () => {
+      this.createSchema();
+      // Waking the object is what starts any job that is due, so a user who has been away is rotated and backed up the next time
+      // they come back.
+      await this.arm();
+    });
   }
 
   private createSchema(): void {
@@ -107,7 +152,12 @@ export class User extends DurableObject<Env> {
   }
 
   /** Creates the user's row on first sign-in, and keeps the email WorkOS confirmed. Repeat sign-ins change nothing else. */
-  signIn(account: Account): void {
+  async signIn(account: Account): Promise<void> {
+    this.upsertAccount(account);
+    await this.arm();
+  }
+
+  private upsertAccount(account: Account): void {
     this.db.transaction(() => {
       this.db.run("INSERT OR IGNORE INTO users (id) VALUES (?)", [account.id]);
       this.db.run(
@@ -121,9 +171,10 @@ export class User extends DurableObject<Env> {
   async signInWithTokens(account: Account): Promise<TokenPair> {
     const { pair, rows } = await this.issuePair(account.id, null, new Date());
     this.db.transaction(() => {
-      this.signIn(account);
+      this.upsertAccount(account);
       for (const row of rows) this.insert(row);
     });
+    await this.arm();
     return pair;
   }
 
@@ -162,6 +213,187 @@ export class User extends DurableObject<Env> {
   async wipe(): Promise<void> {
     await this.state.storage.deleteAll();
     this.createSchema();
+  }
+
+  /**
+   * The object's one alarm (SPEC §3). It runs a rotation batch when rotation is due and takes the day's backup when one is due, then
+   * arms the next alarm. Rotation asks for another run while rows remain and the run made progress: a run that re-seals nothing has
+   * seen only rows it cannot open, so the job ends.
+   */
+  async alarm(): Promise<void> {
+    const settings = loadSettings(this.env);
+    const { resealed, remaining } = this.rotateBatch(vaultKeyring(settings), ROTATION_BATCH_ROWS);
+    if (Date.now() >= (this.nextBackup() ?? Number.POSITIVE_INFINITY)) await this.runBackupJob(settings.BACKUP_RETENTION_DAYS);
+    await this.arm(resealed > 0 && remaining > 0);
+  }
+
+  /**
+   * Arms the one alarm: now while rotation has rows to re-seal, else at the next backup, else none. Called wherever a job may have
+   * changed. Also gives an account that predates the backup job its schedule.
+   */
+  private async arm(rotating = this.rotationDue()): Promise<void> {
+    this.ensureBackupSchedule();
+    const next = rotating ? Date.now() : this.nextBackup();
+    if (next === null) await this.state.storage.deleteAlarm();
+    else await this.state.storage.setAlarm(next);
+  }
+
+  /** Rotation is due when a row names a key other than the active one. */
+  private rotationDue(): boolean {
+    const active = activeKeyId(this.env);
+    return active !== null && this.staleCount(active) > 0;
+  }
+
+  /** When the next backup is due, as epoch milliseconds, or null when there is no schedule (no account yet, or deleted). */
+  private nextBackup(): number | null {
+    return this.state.storage.kv.get<number>(NEXT_BACKUP) ?? null;
+  }
+
+  /** An account's first backup is due a day after it is first seen. An object that already has a schedule keeps it. */
+  private ensureBackupSchedule(): void {
+    if (this.nextBackup() !== null || this.db.query("SELECT 1 FROM users").length === 0) return;
+    this.state.storage.kv.put(NEXT_BACKUP, Date.now() + BACKUP_EVERY_MS);
+  }
+
+  /** The daily job. A failed write is logged with its error name and retried in an hour; it never stops the schedule. */
+  private async runBackupJob(retentionDays: number): Promise<void> {
+    const now = new Date();
+    try {
+      await this.backupNow(retentionDays, now);
+      this.state.storage.kv.put(NEXT_BACKUP, now.getTime() + BACKUP_EVERY_MS);
+    } catch (error) {
+      log("error", "backup failed", { error: error instanceof Error ? error.name : "unknown" });
+      this.state.storage.kv.put(NEXT_BACKUP, now.getTime() + BACKUP_RETRY_MS);
+    }
+  }
+
+  /**
+   * Writes today's backup to R2 and returns its date, or null when there is no account to back up or it is being deleted. A failed
+   * write throws, so the operator route reports it; the daily job catches it instead.
+   */
+  async backupNow(retentionDays: number, now = new Date()): Promise<string | null> {
+    const snap = this.snapshot(now);
+    if (snap === null) return null;
+    return writeBackup(this.env.BACKUPS, snap, keyringOf(this.env), retentionDays, now);
+  }
+
+  /** The object's data as a snapshot. Read in one synchronous step, so it is one moment. Null when there is no account or it is being deleted. */
+  private snapshot(now: Date): Snapshot | null {
+    const [user] = this.db.query("SELECT id FROM users");
+    if (!user || this.deleting()) return null;
+    const tables: Snapshot["tables"] = {};
+    for (const table of this.tableNames()) {
+      tables[table] = this.db
+        .query(`SELECT * FROM "${table}"`)
+        .map((row) => Object.fromEntries(Object.entries(row).map(([name, value]) => [name, cellOf(value)])));
+    }
+    return { format: 1, user_id: String(user.id), taken_at: now.toISOString(), tables };
+  }
+
+  /** The object's own tables in creation order, so parents come before children. SQLite's and the Durable Object's internal tables are left out. */
+  private tableNames(): string[] {
+    return this.db
+      .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND substr(name, 1, 4) <> '_cf_' ORDER BY rowid")
+      .map((row) => String(row.name));
+  }
+
+  private columnsOf(table: string): string[] {
+    return this.db.query(`PRAGMA table_info("${table}")`).map((row) => String(row.name));
+  }
+
+  /**
+   * Replaces the object's data with a snapshot, then revokes every token, so an old backup cannot bring back a token that was revoked
+   * later: each device signs in again. Returns why it refused, or null once it has restored. A refusal changes nothing.
+   */
+  async restore(snap: Snapshot): Promise<string | null> {
+    if (this.deleting()) return "the account is being deleted";
+    if (this.count("SELECT COUNT(*) AS n FROM turns WHERE state = 'running'", []) > 0) return "a turn is running";
+
+    // Every table and column is checked against this schema before anything is written, so a backup of another schema is refused whole.
+    const known = new Map(this.tableNames().map((table) => [table, this.columnsOf(table)]));
+    for (const [table, rows] of Object.entries(snap.tables)) {
+      const columns = known.get(table);
+      if (!columns) return `the backup has a table this schema lacks: ${table}`;
+      for (const row of rows) {
+        const extra = Object.keys(row).find((name) => !columns.includes(name));
+        if (extra !== undefined) return `the backup has a column this schema lacks: ${table}.${extra}`;
+      }
+    }
+
+    const at = new Date().toISOString();
+    this.db.transaction(() => {
+      for (const table of [...known.keys()].reverse()) this.db.run(`DELETE FROM "${table}"`);
+      for (const table of known.keys()) {
+        for (const row of snap.tables[table] ?? []) {
+          const names = Object.keys(row);
+          this.db.run(
+            `INSERT INTO "${table}" (${names.map((name) => `"${name}"`).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`,
+            names.map((name) => valueOf(row[name])),
+          );
+        }
+      }
+      this.db.run("UPDATE tokens SET revoked_at = ? WHERE revoked_at IS NULL", [at]);
+    });
+    await this.arm();
+    return null;
+  }
+
+  /**
+   * One run of key rotation. Re-seals up to `limit` rows whose key is not the active one, under the active key, and pages by rowid
+   * so a row that cannot be opened never hides the rows after it. A row that opens under no key is counted and left as it is.
+   * Rows already on the active key are never touched, so a run that stops can start again from the rows still due.
+   */
+  rotateBatch(keyring: Keyring, limit: number): { resealed: number; unreadable: number; remaining: number } {
+    const active = keyring.active.id;
+    let resealed = 0;
+    let unreadable = 0;
+    for (const column of SEALED_COLUMNS) {
+      let after = 0;
+      while (resealed < limit) {
+        const rows = this.staleRows(column, active, after, limit - resealed);
+        if (rows.length === 0) break;
+        after = rows[rows.length - 1].rid;
+        this.db.transaction(() => {
+          for (const row of rows) {
+            const plain = openWith(keyring, row.sealed, row.key_id);
+            if (plain === null) {
+              unreadable++;
+              continue;
+            }
+            const sealed = sealColumn(keyring, plain);
+            this.db.run(`UPDATE ${column.table} SET ${column.sealed} = ?, ${column.keyId} = ? WHERE rowid = ?`, [sealed.sealed, sealed.key_id, row.rid]);
+            resealed++;
+          }
+        });
+      }
+    }
+    if (unreadable > 0) log("error", "key rotation: rows do not open under the keyring", { count: unreadable });
+    return { resealed, unreadable, remaining: this.staleCount(active) };
+  }
+
+  /** Sealed rows of one column whose key is not `active`, after rowid `after`, oldest first. */
+  private staleRows(column: SealedColumnSpec, active: string, after: number, limit: number): StaleRow[] {
+    return this.db
+      .query(
+        `SELECT rowid AS rid, ${column.sealed} AS sealed, ${column.keyId} AS key_id FROM ${column.table}
+         WHERE rowid > ? AND ${column.sealed} IS NOT NULL AND ${column.keyId} IS NOT ? ORDER BY rowid LIMIT ?`,
+        [after, active, limit],
+      )
+      .map((row) => {
+        const parsed = sealedRow.parse(row);
+        return { column, rid: parsed.rid, sealed: new Uint8Array(parsed.sealed), key_id: parsed.key_id };
+      });
+  }
+
+  /** How many sealed rows in this object still name a key other than `active`. Zero means rotation is done here. */
+  private staleCount(active: string): number {
+    return SEALED_COLUMNS.reduce((total, column) => {
+      const [row] = this.db.query(
+        `SELECT COUNT(*) AS n FROM ${column.table} WHERE ${column.sealed} IS NOT NULL AND ${column.keyId} IS NOT ?`,
+        [active],
+      );
+      return total + Number(row.n);
+    }, 0);
   }
 
   /**
@@ -210,27 +442,34 @@ export class User extends DurableObject<Env> {
       .map((row) => tokenView.parse(row));
   }
 
-  /** Creates an API token. The plaintext is returned here and nowhere else. The caller has checked the scopes it grants. */
+  /**
+   * Creates an API token. The plaintext is returned here and nowhere else. The caller has checked the scopes it grants. Null when the
+   * user already holds `quota` live API tokens. The count and the insert share one transaction, so two creates cannot both pass.
+   */
   async createApiToken(
     userId: string,
     input: { name: string; scopes: Scope[]; expiresInDays?: number },
-  ): Promise<{ token: string; view: TokenView }> {
+    quota: number,
+  ): Promise<{ token: string; view: TokenView } | null> {
     const now = new Date();
     const expiresAt = input.expiresInDays === undefined ? null : expiresAfter(input.expiresInDays * 24 * 60 * 60, now);
     const minted = await this.mint({ kind: "api", userId, name: input.name, scopes: input.scopes, expiresAt, now });
-    this.insert(minted.row);
-    const view = tokenView.parse({
-      id: minted.row.id,
-      kind: "api",
-      name: minted.row.name,
-      scopes: input.scopes,
-      created_at: minted.row.created_at,
-      last_used_at: null,
-      expires_at: expiresAt,
-      revoked_at: null,
-      parent_id: null,
+    return this.db.transaction(() => {
+      if (this.count(LIVE_API_TOKENS, [userId, now.toISOString()]) >= quota) return null;
+      this.insert(minted.row);
+      const view = tokenView.parse({
+        id: minted.row.id,
+        kind: "api",
+        name: minted.row.name,
+        scopes: input.scopes,
+        created_at: minted.row.created_at,
+        last_used_at: null,
+        expires_at: expiresAt,
+        revoked_at: null,
+        parent_id: null,
+      });
+      return { token: minted.token, view };
     });
-    return { token: minted.token, view };
   }
 
   /** Revokes one token. Returns false when the user has no such token, so the caller can answer 404. */
@@ -256,17 +495,33 @@ export class User extends DurableObject<Env> {
     return row ? machineRow.parse(row) : null;
   }
 
-  /** Inserts a machine with no sandbox yet. Null when the user already has a live machine with that name. */
-  insertMachine(userId: string, machine: NewMachine): MachineRow | null {
+  /**
+   * Inserts a machine with no sandbox yet. "taken" when the user already has a live machine with that name; "quota" when the user
+   * already holds `quota` live machines. Deleting a machine frees its slot, since a destroyed machine is not counted.
+   */
+  insertMachine(userId: string, machine: NewMachine, quota: number): MachineRow | "taken" | "quota" {
     return this.db.transaction(() => {
+      if (this.count(LIVE_MACHINES, [userId]) >= quota) return "quota";
       const taken = this.db.query("SELECT 1 FROM machines WHERE user_id = ? AND name = ? AND state IS NOT 'destroyed'", [userId, machine.name]);
-      if (taken.length > 0) return null;
+      if (taken.length > 0) return "taken";
       this.db.run(
         "INSERT INTO machines (id, user_id, name, provider, connection, image, timeout_minutes) VALUES (?, ?, ?, ?, ?, ?, ?)",
         [machine.id, userId, machine.name, machine.provider, machine.connection, machine.image, machine.timeout_minutes],
       );
-      return this.machine(userId, machine.id);
+      const row = this.machine(userId, machine.id);
+      if (!row) throw new Error("a machine that was just inserted is missing");
+      return row;
     });
+  }
+
+  /** True when one more sandbox may run: fewer than `quota` other machines are running. Read before a sandbox is started. */
+  canStartSandbox(userId: string, machineId: string, quota: number): boolean {
+    return this.count(RUNNING_MACHINES_EXCEPT, [userId, machineId]) < quota;
+  }
+
+  private count(sql: string, params: unknown[]): number {
+    const [row] = this.db.query(sql, params);
+    return Number(row.n);
   }
 
   /** Sets a machine's state. A sandbox id is kept once it is set, so a destroyed machine still names the sandbox it had. */

@@ -1,14 +1,20 @@
 import { z } from "zod";
+import type { Quota } from "./settings";
 
 /** An error with an HTTP status and a message that is safe to return to the client. details adds fields, such as the scope a 403 names. */
 export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
-    readonly details: Record<string, string> = {},
+    readonly details: Record<string, string | number> = {},
   ) {
     super(message);
   }
+}
+
+/** Over a per-user quota: 429 `{ error: "quota", quota, limit }`. The count is at the limit, so the next create is the one refused. */
+export function quotaExceeded(quota: Quota, limit: number): HttpError {
+  return new HttpError(429, "quota", { quota, limit });
 }
 
 /** Every error body has this shape. request_id is the same value as the x-request-id header. */
@@ -16,7 +22,7 @@ export function errorResponse(
   status: number,
   message: string,
   requestId: string,
-  details: Record<string, string> = {},
+  details: Record<string, string | number> = {},
 ): Response {
   return Response.json({ error: message, request_id: requestId, ...details }, { status, headers: { "x-request-id": requestId } });
 }

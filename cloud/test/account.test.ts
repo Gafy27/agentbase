@@ -112,7 +112,7 @@ describe("account deletion", () => {
     const signed = await signIn(user);
     const res = await call("DELETE", "/account", signed.session, { confirm: emailFor(user).toUpperCase() });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ deleted: true, sandboxes_left: [] });
+    expect(await res.json()).toEqual({ deleted: true, sandboxes_left: [], backups_left: [] });
   });
 
   it("refuses a body without a confirmation", async () => {

@@ -12,10 +12,8 @@
 import { z } from "zod";
 import { HttpError, jsonBody } from "./http";
 import { principalOf, userObject, type RouteContext } from "./access";
-import { log } from "./log";
-import { loadSettings } from "./settings";
+import { keyringOf, loadSettings } from "./settings";
 import { openColumn, sealColumn, type Keyring, type SealedColumn } from "./vault";
-import { keyringOf } from "./providers";
 
 // --- Limits and protocol constants. Checked by zod once, at load. ---
 
@@ -393,7 +391,6 @@ export async function readSignIn(ctx: RouteContext): Promise<Response> {
   await user.removePendingSignIn(principal.user_id, id);
   if (code === "expired_token") return Response.json({ state: "expired" });
   if (code === "access_denied") return Response.json({ state: "denied" });
-  log("warn", "github sign-in refused", { status: answer.status, code });
   throw refusal(flow.client_id, answer.status, answer.body);
 }
 

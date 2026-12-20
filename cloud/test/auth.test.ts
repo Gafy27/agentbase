@@ -85,7 +85,9 @@ afterEach(() => {
 
 describe("health and errors", () => {
   it("answers /health without any settings, with a request id", async () => {
-    const res = await worker.fetch(new Request(`${ORIGIN}/health`), {} as Env);
+    // Only the bindings are passed: no setting, so the route must not need one. The rate limiters are bindings, not settings.
+    const bindings = { USER: env.USER, AUTH_RATE_LIMITER: env.AUTH_RATE_LIMITER, API_RATE_LIMITER: env.API_RATE_LIMITER } as Env;
+    const res = await worker.fetch(new Request(`${ORIGIN}/health`), bindings);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
     expect(res.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/);

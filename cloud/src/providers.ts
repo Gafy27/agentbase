@@ -4,8 +4,7 @@
 import { z } from "zod";
 import { HttpError, jsonBody } from "./http";
 import { principalOf, userObject, type RouteContext } from "./access";
-import { log } from "./log";
-import { loadSettings, vaultKeyring } from "./settings";
+import { keyringOf } from "./settings";
 import { sealColumn } from "./vault";
 
 // --- Providers: keys for sandbox providers. Only e2b is accepted for now. CHECKS below has one entry per provider, so adding
@@ -54,9 +53,7 @@ const CHECKS: Record<ProviderName, (key: string) => Promise<CheckOutcome>> = {
 
 /** Runs the provider's check. Only the provider name and the status are logged: the key is never in a log line. */
 export async function checkKey(provider: ProviderName, key: string): Promise<CheckOutcome> {
-  const outcome = await CHECKS[provider](key);
-  if (outcome !== "ok") log("warn", "provider key check did not pass", { provider, outcome });
-  return outcome;
+  return CHECKS[provider](key);
 }
 
 // --- Subscriptions: agent logins, stored as the login file each agent keeps. The provider name is the one the local API uses
@@ -111,10 +108,6 @@ export const subscriptionView = z.object({ provider: LOGIN_PROVIDERS, expires_at
 export type SubscriptionView = z.infer<typeof subscriptionView>;
 
 // --- Handlers. access.ts has already checked the providers:write scope. ---
-
-export function keyringOf(env: RouteContext["env"]) {
-  return vaultKeyring(loadSettings(env));
-}
 
 export async function listProviders(ctx: RouteContext): Promise<Response> {
   const principal = principalOf(ctx);

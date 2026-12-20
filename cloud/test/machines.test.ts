@@ -306,3 +306,36 @@ describe("catalogues", () => {
     expect(agents.map((agent) => agent.provider)).toEqual(["anthropic", "openai", "xai"]);
   });
 });
+
+// P6.2 quotas. The defaults are QUOTA_MACHINES 10 and QUOTA_LIVE_SANDBOXES 3 (src/settings.ts). A quota refusal is a 429 that names the quota.
+describe("quotas", () => {
+  it("the 11th machine is a 429 that names the quota, and deleting one lets the next one through", async () => {
+    const token = await signIn("USER_QUOTA_MACHINES");
+    const made: string[] = [];
+    for (let i = 0; i < 10; i++) made.push(((await createMachine(token, `m${i}`)).body.id as string));
+
+    const refused = await createMachine(token, "m10");
+    expect(refused.res.status).toBe(429);
+    expect(refused.body).toMatchObject({ error: "quota", quota: "machines", limit: 10 });
+    expect(refused.body.request_id).toBe(refused.res.headers.get("x-request-id"));
+
+    expect((await call(token, "DELETE", `/machines/${made[0]}`)).status).toBe(200);
+    expect((await createMachine(token, "m10")).res.status).toBe(201);
+  });
+
+  it("a sandbox past the live limit is a 429 on the start, and pausing one lets the next start through", async () => {
+    const token = await signIn("USER_QUOTA_SANDBOXES");
+    await saveKey("USER_QUOTA_SANDBOXES");
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) ids.push((await createMachine(token, `box${i}`)).body.id as string);
+
+    for (let i = 0; i < 3; i++) expect((await call(token, "POST", `/machines/${ids[i]}/check`)).status).toBe(200);
+    const refused = await call(token, "POST", `/machines/${ids[3]}/check`);
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ error: "quota", quota: "live_sandboxes", limit: 3 });
+    expect(fake.calls.filter((c) => c === "create")).toHaveLength(3);
+
+    expect((await call(token, "POST", `/machines/${ids[0]}/pause`)).status).toBe(200);
+    expect((await call(token, "POST", `/machines/${ids[3]}/check`)).status).toBe(200);
+  });
+});

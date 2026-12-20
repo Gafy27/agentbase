@@ -15,6 +15,11 @@ export default defineWorkersConfig({
       workers: {
         wrangler: { configPath: "./wrangler.jsonc" },
         miniflare: {
+          // The pool does not read wrangler.jsonc's ratelimits, so the same limits are set here. Keep these equal to wrangler.jsonc.
+          ratelimits: {
+            AUTH_RATE_LIMITER: { simple: { limit: 30, period: 60 } },
+            API_RATE_LIMITER: { simple: { limit: 120, period: 60 } },
+          },
           bindings: {
             WORKOS_CLIENT_ID: "client_test",
             WORKOS_API_KEY: "sk_test_not_a_key",
@@ -23,6 +28,7 @@ export default defineWorkersConfig({
             VAULT_KEY_ID: "test-1",
             ENVIRONMENT: "development",
             GITHUB_APP_CLIENT_ID: "Iv1.testclient",
+            OPERATOR_KEY: "operator-test-key-0123456789abcdef",
           },
         },
       },
