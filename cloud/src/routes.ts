@@ -7,6 +7,7 @@ import { listAgents } from "./agents";
 import { checkMachine, createMachine, deleteMachine, getMachine, listMachines, listSandboxProviders, listSessions, pauseMachine, resumeMachine } from "./machines";
 import { createProvider, createSubscription, deleteProvider, listProviders, listSubscriptions } from "./providers";
 import { createConnection, deleteConnection, listConnections, listConnectors, readSignIn, startSignIn } from "./connections";
+import { terminal } from "./terminal";
 import type { AuthRule, RouteContext } from "./access";
 import type { Scope } from "./tokens";
 
@@ -57,6 +58,8 @@ export const routes: Route[] = [
   { method: "DELETE", path: "/connections/:id", auth: scope("connections:write"), handler: deleteConnection },
   { method: "POST", path: "/connections/:id/sign-in", auth: scope("connections:write"), handler: startSignIn },
   { method: "GET", path: "/connections/sign-ins/:id", auth: scope("connections:write"), handler: readSignIn },
+  // A websocket upgrade (P5.1): the terminal of one session on one machine. The Worker checks it; the user's object relays the pty.
+  { method: "GET", path: "/agent-session/terminal", auth: scope("sessions:write"), handler: terminal },
 ];
 
 export type Match = { route: Route; params: Record<string, string> } | "method-not-allowed" | null;

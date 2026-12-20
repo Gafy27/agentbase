@@ -93,7 +93,7 @@ async function machineOf(ctx: RouteContext): Promise<{ user: UserStub; userId: s
  * Creates the sandbox when the machine has none, and resumes it when paused. Returns the machine as it now is.
  * A running machine is returned as it is.
  */
-async function ensureRunning(env: Env, user: UserStub, userId: string, row: MachineRow): Promise<MachineRow> {
+export async function ensureRunning(env: Env, user: UserStub, userId: string, row: MachineRow): Promise<MachineRow> {
   if (row.state === "running") return row;
   const driver = DRIVERS[row.provider];
   const apiKey = await requireKey(env, user, userId, row);

@@ -25,6 +25,8 @@ export const settingsSchema = z
     ENVIRONMENT: z.enum(["development", "staging", "production"]),
     /** The GitHub App's Client ID for device sign-in. Optional: without it, a sign-in names its Client ID in the request. */
     GITHUB_APP_CLIENT_ID: z.string().min(1).optional(),
+    /** How long a terminal's pty stays open after its last client leaves, so a reconnect gets the same screen. */
+    PTY_KEEP_SECONDS: z.coerce.number().int().min(0).default(60),
   })
   .superRefine((settings, ctx) => {
     if (settings.VAULT_KEYS && !Object.hasOwn(settings.VAULT_KEYS, settings.VAULT_KEY_ID)) {

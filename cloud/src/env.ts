@@ -13,4 +13,5 @@ export interface Env {
   VAULT_KEY_ID?: string;
   ENVIRONMENT?: string;
   GITHUB_APP_CLIENT_ID?: string;
+  PTY_KEEP_SECONDS?: string;
 }

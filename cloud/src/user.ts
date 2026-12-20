@@ -24,9 +24,21 @@ import {
   type TokenView,
 } from "./tokens";
 import type { Env } from "./env";
-import { providerView, subscriptionView, type ProviderName, type ProviderView, type SubscriptionView, type LoginProvider } from "./providers";
-import { machineRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionView } from "./machines";
-import type { SealedColumn } from "./vault";
+import {
+  DEFAULT_CONNECTION_NAME,
+  keyringOf,
+  providerView,
+  subscriptionView,
+  type ProviderName,
+  type ProviderView,
+  type SubscriptionView,
+  type LoginProvider,
+} from "./providers";
+import { DRIVERS, machineRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionView } from "./machines";
+import { openColumn, type SealedColumn } from "./vault";
+import { loadSettings } from "./settings";
+import { ENDED, FAILED, GONE, TerminalFailure, TerminalQuery, attachCommand, resizeOf, type Attachment, type Close } from "./terminal";
+import type { PtyHandle } from "./e2b";
 import { PendingSignInRow, connectionRow, type ConnectionRow, type NewConnection, type NewSignIn, type PendingSignIn } from "./connections";
 
 const SELECT_TOKEN = `SELECT id, user_id, kind, name, scopes, created_at, last_used_at, expires_at, revoked_at, parent_id FROM tokens`;
@@ -92,6 +104,10 @@ export class User extends DurableObject<Env> {
   private readonly db: SqlDb;
   /** Set by claimProviderRead. Memory only. */
   private providerRead = false;
+  /** The open ptys by session, shared by every client of the session. Memory only: a restarted object opens a new one on the next message. */
+  private readonly ptys = new Map<string, Promise<PtyHandle>>();
+  /** When each detached session's pty closes, in ms since the epoch. A session with a client has no entry. Memory only. */
+  private readonly keepUntil = new Map<string, number>();
 
   constructor(private readonly state: DurableObjectState, env: Env) {
     super(state, env);
@@ -254,6 +270,17 @@ export class User extends DurableObject<Env> {
   machine(userId: string, id: string): MachineRow | null {
     const [row] = this.db.query(`${SELECT_MACHINE} WHERE user_id = ? AND id = ? AND state IS NOT 'destroyed'`, [userId, id]);
     return row ? machineRow.parse(row) : null;
+  }
+
+  /** The live machine with this name, which is how a terminal names its machine. */
+  machineNamed(userId: string, name: string): MachineRow | null {
+    const [row] = this.db.query(`${SELECT_MACHINE} WHERE user_id = ? AND name = ? AND state IS NOT 'destroyed'`, [userId, name]);
+    return row ? machineRow.parse(row) : null;
+  }
+
+  /** True when this user has the session on this machine. Another user's session is never in this object. */
+  sessionOn(userId: string, id: string, machineId: string): boolean {
+    return this.db.query("SELECT 1 FROM agent_sessions WHERE user_id = ? AND id = ? AND machine_id = ?", [userId, id, machineId]).length > 0;
   }
 
   /** Inserts a machine with no sandbox yet. Null when the user already has a live machine with that name. */
@@ -430,6 +457,162 @@ export class User extends DurableObject<Env> {
       [userId, provider, sealed.sealed, sealed.key_id, expiresAt, at],
     );
     return subscriptionView.parse({ provider, expires_at: expiresAt, created_at: at });
+  }
+
+  /** This object's user: the one row in `users`. Each object holds exactly one user, the one it is named for. */
+  private get userId(): string {
+    const [row] = this.db.query("SELECT id FROM users");
+    return row ? String(row.id) : "";
+  }
+
+  /** The socket a terminal connects to. The Worker has checked the session and woken the sandbox; this accepts the socket and relays its pty. */
+  fetch(request: Request): Response {
+    const query = TerminalQuery.safeParse(Object.fromEntries(new URL(request.url).searchParams));
+    if (!query.success) return new Response("invalid terminal query", { status: 400 });
+    const attachment: Attachment = {
+      name: query.data.name,
+      session: query.data.session,
+      size: { cols: query.data.cols, rows: query.data.rows },
+    };
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.serializeAttachment(attachment);
+    this.state.acceptWebSocket(server, [attachment.session]);
+    this.keepUntil.delete(attachment.session);
+    // A pty that fails to open closes the socket with the reason, so nothing is awaited here.
+    this.pty(attachment).catch(() => undefined);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** A client's input goes to the pty; a resize resizes it. A pty that failed to open has already closed the socket. */
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const attachment = ws.deserializeAttachment() as Attachment;
+    let pty: PtyHandle;
+    try {
+      pty = await this.pty(attachment);
+    } catch {
+      return;
+    }
+    if (typeof message !== "string") {
+      await pty.write(new Uint8Array(message)).catch(() => undefined);
+      return;
+    }
+    const size = resizeOf(message);
+    if (!size) return;
+    ws.serializeAttachment({ ...attachment, size });
+    await pty.resize(size).catch(() => undefined);
+  }
+
+  webSocketClose(ws: WebSocket): void {
+    try {
+      ws.close();
+    } catch {
+      // Already closed: the close that reached us is the end.
+    }
+    this.leave(ws);
+  }
+
+  webSocketError(ws: WebSocket): void {
+    this.webSocketClose(ws);
+  }
+
+  /** Closes the ptys whose keep period has run out with no client back, then sets the alarm for the next one still kept. */
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    for (const [session, until] of [...this.keepUntil]) {
+      if (until <= now && this.state.getWebSockets(session).length === 0) await this.closePty(session);
+    }
+    await this.scheduleAlarm();
+  }
+
+  /** The last client of a session has left: its pty is kept for the keep period, and alarm() closes it unless a client comes back first. */
+  private leave(ws: WebSocket): void {
+    const { session } = ws.deserializeAttachment() as Attachment;
+    if (!this.ptys.has(session) || this.state.getWebSockets(session).some((other) => other !== ws)) return;
+    this.keepUntil.set(session, Date.now() + this.keepSeconds() * 1000);
+    void this.scheduleAlarm();
+  }
+
+  private async scheduleAlarm(): Promise<void> {
+    if (this.keepUntil.size === 0) return this.state.storage.deleteAlarm();
+    return this.state.storage.setAlarm(Math.min(...this.keepUntil.values()));
+  }
+
+  private keepSeconds(): number {
+    return loadSettings(this.env).PTY_KEEP_SECONDS;
+  }
+
+  /** The pty of a session, opened on first use. Every client of the session shares it. */
+  private pty(attachment: Attachment): Promise<PtyHandle> {
+    const existing = this.ptys.get(attachment.session);
+    if (existing) return existing;
+    const entry = this.openPty(attachment);
+    this.ptys.set(attachment.session, entry);
+    entry.then(
+      (pty) => void pty.exited.then(() => this.endPty(attachment.session, entry, ENDED)),
+      (err: unknown) => this.endPty(attachment.session, entry, err instanceof TerminalFailure ? err.close : FAILED),
+    );
+    return entry;
+  }
+
+  /** Opens a shell in the machine's sandbox, runs the session's attach command in it, and sends its output to every client. */
+  private async openPty(attachment: Attachment): Promise<PtyHandle> {
+    const row = this.machineNamed(this.userId, attachment.name);
+    if (!row || row.provider_sandbox_id === null) throw new TerminalFailure(FAILED);
+    const apiKey = this.apiKeyOf(row);
+    if (apiKey === null) throw new TerminalFailure(FAILED);
+    const driver = DRIVERS[row.provider];
+    try {
+      const pty = await driver.openPty(apiKey, row.provider_sandbox_id, row.timeout_minutes, attachment.size, (chunk) =>
+        this.relay(attachment.session, chunk),
+      );
+      await pty.write(new TextEncoder().encode(`${attachCommand(attachment.session)}\n`));
+      return pty;
+    } catch (err) {
+      throw new TerminalFailure(driver.isGone(err) ? GONE : FAILED);
+    }
+  }
+
+  /** The pty ended: its clients close with `close`. A pty already replaced by a newer one is left alone. */
+  private endPty(session: string, entry: Promise<PtyHandle>, close: Close): void {
+    if (this.ptys.get(session) !== entry) return;
+    this.ptys.delete(session);
+    this.keepUntil.delete(session);
+    for (const ws of this.state.getWebSockets(session)) {
+      try {
+        ws.close(close.code, close.reason);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
+  /** Closes a session's pty. tmux keeps the session running, so the next client opens a new pty and attaches to it. */
+  private async closePty(session: string): Promise<void> {
+    const entry = this.ptys.get(session);
+    this.ptys.delete(session);
+    this.keepUntil.delete(session);
+    if (!entry) return;
+    const pty = await entry.catch(() => undefined);
+    await pty?.close().catch(() => undefined);
+  }
+
+  /** One chunk of a pty's output, to every client of its session. */
+  private relay(session: string, chunk: Uint8Array): void {
+    for (const ws of this.state.getWebSockets(session)) {
+      try {
+        ws.send(chunk);
+      } catch {
+        // A client that is closing gets its own close; the rest still get the output.
+      }
+    }
+  }
+
+  /** The provider key a machine uses, opened here. Only the object opens it, and only to start a pty. */
+  private apiKeyOf(row: MachineRow): string | null {
+    const sealed = this.providerSecret(this.userId, row.provider, row.connection ?? DEFAULT_CONNECTION_NAME);
+    return sealed ? openColumn(keyringOf(this.env), sealed.sealed, sealed.key_id) : null;
   }
 
   /** A session and a refresh token. The session is the refresh token's child, so one revocation reaches both. */

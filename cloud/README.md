@@ -17,6 +17,7 @@ The control plane on Cloudflare Workers. Phase 1.2: the Worker, its settings, Wo
 | `src/agents.ts` | The agent registry for `/agents`, with the names the local API uses |
 | `src/providers.ts` | Provider keys (`/providers`, e2b only) and agent logins (`/subscriptions`). zod schemas for the bodies, the views and each login file. One read-only call checks a key before it is sealed |
 | `src/connections.ts` | Git connections (P2.5): `/connectors`, `/connections` and a GitHub device sign-in (`/connections/:id/sign-in`, `/connections/sign-ins/:id`). Forge defaults and bodies are zod schemas, parsed at load. A pasted key or a sign-in's token is sealed and never returned |
+| `src/terminal.ts` | `GET /agent-session/terminal` (P5.1): the websocket a terminal connects to. The Worker checks the upgrade, the session and its machine, and wakes a paused sandbox, then the User object relays the pty |
 | `src/account.ts` | `POST /auth/logout` (session) and `DELETE /account` (admin): mark deleting, destroy sandboxes, wipe the object |
 | `src/settings.ts` | Settings as a zod schema. A missing or bad setting returns 500 and names it, never its value |
 | `src/auth.ts` | `/auth/login`, `/auth/callback` (web, session cookie), `POST /auth/token` (CLI and desktop, PKCE, returns a token pair) and `POST /auth/refresh` |
@@ -40,6 +41,7 @@ The control plane on Cloudflare Workers. Phase 1.2: the Worker, its settings, Wo
 | `VAULT_KEY_ID` | The key id that seals new values. It must be in `VAULT_KEYS` |
 | `ENVIRONMENT` | `development`, `staging` or `production` |
 | `GITHUB_APP_CLIENT_ID` | Optional. The GitHub App's Client ID for device sign-in. Without it a sign-in must name one |
+| `PTY_KEEP_SECONDS` | Optional, default `60`. How long a terminal's pty stays open after its last client leaves, so a reconnect gets the same screen |
 
 Local: copy `.dev.vars.example` to `.dev.vars`. Deployed: `wrangler secret put <NAME> --env staging`, or the dashboard.
 
@@ -76,6 +78,7 @@ npm run dev       # wrangler dev --local, needs .dev.vars
 - A provider key is checked before it is stored. A refused key is 400, a key that cannot be checked is 502, and neither writes a row
   (`test/providers.test.ts`). `DELETE /providers/:id?name=` takes the provider name as `:id`.
 - A git connection's key or token is sealed, and no route returns it. A device sign-in's device code is sealed in the `sign_ins` table, so the sign-in survives the object sleeping. It ends at approval, denial, expiry (10 minutes) or deletion, and a sign-in answers only to the user who started it.
+- A terminal's pty is one per session, shared by its clients. It is kept `PTY_KEEP_SECONDS` after the last client leaves, then closed. tmux keeps the session running. A session on another user's object is 404.
 - Agent logins are validated as the file each agent keeps (`providers.ts`) before they are sealed. The Worker never reads a disk. A provider key in a message is written as `[redacted: <kind>]`.
 
 ## Not verified here

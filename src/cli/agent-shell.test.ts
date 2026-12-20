@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sshArgs } from "./agent-shell.ts";
+import { reattachWaitSeconds, sshArgs } from "./agent-shell.ts";
 
 test("the ssh arguments trust only the gateway certificate and offer only the one key", () => {
   const args = sshArgs(
@@ -48,4 +48,10 @@ test("without a certificate the ssh arguments offer the key itself, and trust th
     "user@203.0.113.7",
     "exec agent",
   ]);
+});
+
+test("reattach waits 1, 2, 4, 8, then 10 seconds, and never more than the maximum", () => {
+  const timeouts = { reattachMinSeconds: 1, reattachMaxSeconds: 10 };
+  const waits = [0, 1, 2, 3, 4, 5].map((attempt) => reattachWaitSeconds(attempt, timeouts));
+  assert.deepEqual(waits, [1, 2, 4, 8, 10, 10]);
 });

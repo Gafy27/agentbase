@@ -1,6 +1,6 @@
 # P5.1 Pty relay and reattach
 
-Status: draft (2026-12-19).
+Status: built (2026-12-20). The staging checks under Done when have not run yet.
 Depends on: [SPEC](../../SPEC.md) §7, [P2.1](../phase-2/PHASE2_P2.1_ROUTES_AND_ADAPTERS.md), [P2.4](../phase-2/PHASE2_P2.4_MACHINES_ON_E2B.md).
 
 ## What is wrong today
