@@ -124,7 +124,7 @@ These were already, or are now, in the config schema (`src/config.ts`) with docu
 | Dockerfile CLI versions editable only in the file | ARG defaults stay in `image/Dockerfile` (one place); `image.args` overrides them for every provider (`renderDockerfile`); an unknown ARG is refused at start. |
 | Forge hosts `github.com`, `bitbucket.org` | GitHub and Bitbucket take a `base_url` like GitLab (GitHub Enterprise Server, Bitbucket Data Center, plus a Bitbucket `username`); `gh` gets `GH_HOST`/`GH_ENTERPRISE_TOKEN`; Data Center's REST API is `<base>/rest/api/latest`. Old connections keep the public defaults. |
 | Connector env `roles` / `needed` | Removed with `envShape`, `envRules`, `processEnv`. |
-| Scattered tunables (idle 10 min, login 365 days, device retry, machine sync, reattach, Boat command cap) | `sandbox.idleMinutes`, `limits.loginDays`, `timeouts.deviceRetrySeconds`, `timeouts.machineSyncSeconds`, `timeouts.reattachSeconds`, `boat.maxCommandSeconds`. |
+| Scattered tunables (idle 10 min, login 365 days, device retry, machine sync, reattach, Boat command cap) | `sandbox.idleMinutes`, `limits.loginDays`, `timeouts.deviceRetrySeconds`, `timeouts.machineSyncSeconds`, `timeouts.reattachMinSeconds` / `reattachMaxSeconds` / `reattachWindowSeconds`, `boat.maxCommandSeconds`. |
 | Desktop logo map | Built from `apps/desktop/src/assets/logos/*` by file name. |
 | Hardcoding guard test marked `todo` | `src/config.test.ts` fails on a URL, a service hostname, a registry name outside its folder or registry, or a tunable constant outside `config.ts`. Its allowlist is four lines, each with a reason (a migration fact, AES-GCM lengths, a unit conversion). |
 

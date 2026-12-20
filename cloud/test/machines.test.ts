@@ -1,5 +1,5 @@
 // P2.4: machines on E2B. The provider is replaced by an in-memory fake, so these tests show what the Worker asks of E2B and what it
-// stores, not what E2B answers. test/live/e2b.test.ts is the test against the real provider.
+// stores, not what E2B answers. test/live/provider.test.ts is the test against the real provider.
 import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { userObject } from "../src/access";

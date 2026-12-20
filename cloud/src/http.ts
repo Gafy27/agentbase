@@ -27,10 +27,15 @@ export function errorResponse(
   return Response.json({ error: message, request_id: requestId, ...details }, { status, headers: { "x-request-id": requestId } });
 }
 
-/** Copies a response and adds x-request-id. Redirects have immutable headers, so the copy is needed. */
+/**
+ * Copies a response and adds x-request-id. Redirects have immutable headers, so the copy is needed. A websocket upgrade (101) can only
+ * be rebuilt with its socket attached, so the socket is carried over.
+ */
 export function withRequestId(response: Response, requestId: string): Response {
   const headers = new Headers(response.headers);
   headers.set("x-request-id", requestId);
+  const socket = response.status === 101 ? response.webSocket : null;
+  if (socket) return new Response(null, { status: 101, headers, webSocket: socket });
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 

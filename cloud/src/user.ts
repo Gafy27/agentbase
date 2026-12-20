@@ -26,18 +26,32 @@ import {
   type TokenView,
 } from "./tokens";
 import type { Env } from "./env";
-import { providerView, subscriptionView, type ProviderName, type ProviderView, type SubscriptionView, type LoginProvider } from "./providers";
+import {
+  DEFAULT_CONNECTION_NAME,
+  keyringOf,
+  providerView,
+  subscriptionView,
+  type ProviderName,
+  type ProviderView,
+  type SubscriptionView,
+  type LoginProvider,
+} from "./providers";
+import { CLOUD_PROVIDERS } from "./drivers";
 import { machineRow, sessionRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionRow, type SessionView } from "./machines";
-import type { SealedColumn } from "./vault";
+import { openColumn, type SealedColumn } from "./vault";
+import { loadSettings } from "./settings";
+import { ENDED, FAILED, GONE, TerminalFailure, TerminalQuery, attachCommand, resizeOf, type Attachment, type Close } from "./terminal";
+import type { PtyHandle } from "./e2b";
 import { PendingSignInRow, connectionRow, type ConnectionRow, type NewConnection, type NewSignIn, type PendingSignIn } from "./connections";
 import { ONCE_PER_TURN, pumpJob, runDueJobs, turnRow, type TurnRow } from "./turns";
+import type { PermissionMode } from "../../src/agent/approvals.ts";
 import type { GitConnectionRow } from "./git";
 import type { NewEvent } from "../../src/agent/events.ts";
 
 const SELECT_TOKEN = `SELECT id, user_id, kind, name, scopes, created_at, last_used_at, expires_at, revoked_at, parent_id FROM tokens`;
 const SELECT_MACHINE = `SELECT id, name, provider, connection, image, timeout_minutes, state, provider_sandbox_id, created_at FROM machines`;
 const SELECT_SESSION = `SELECT id, machine_id, agent, model, policy, ended_at, created_at FROM agent_sessions`;
-const SELECT_TURN = `SELECT id, session, prompt, state, sandbox, pid, log_path, read_offset, created_at, ended_at FROM turns`;
+const SELECT_TURN = `SELECT id, session, prompt, state, sandbox, pid, log_path, read_offset, approval_offset, created_at, ended_at FROM turns`;
 
 /**
  * Pump jobs (P4.1): one per running turn, named pump:<turn>, due at the time its next tick runs. failures counts ticks in a row that
@@ -51,10 +65,20 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 `;
 
-// The quota counts (P6.2). A machine counts until it is destroyed; a sandbox counts while it runs; a token counts while it is usable.
-const LIVE_MACHINES = `SELECT COUNT(*) AS n FROM machines WHERE user_id = ? AND state IS NOT 'destroyed'`;
-const RUNNING_MACHINES_EXCEPT = `SELECT COUNT(*) AS n FROM machines WHERE user_id = ? AND state = 'running' AND id IS NOT ?`;
-const LIVE_API_TOKENS = `SELECT COUNT(*) AS n FROM tokens WHERE user_id = ? AND kind = 'api' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`;
+/**
+ * Approval requests (P5.2): one row per request the hook wrote to a turn's mailbox, with the deadline the hook gave it (epoch seconds).
+ * answered_at is set once the answer is in the sandbox. A request is open while it is unanswered and its deadline has not passed.
+ */
+const APPROVALS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS approvals (
+  user_id     TEXT NOT NULL REFERENCES users,
+  request     TEXT NOT NULL,
+  turn        TEXT NOT NULL REFERENCES turns,
+  deadline    INTEGER NOT NULL,
+  answered_at TEXT,
+  PRIMARY KEY (user_id, request)
+);
+`;
 
 /** The account's email, for the deletion check. deleting_at is set once deletion has begun, and every later request is refused. */
 const ACCOUNT_SCHEMA = `
@@ -148,6 +172,10 @@ export class User extends DurableObject<Env> {
   private readonly db: SqlDb;
   /** Set by claimProviderRead. Memory only. */
   private providerRead = false;
+  /** The open ptys by session, shared by every client of the session. Memory only: a restarted object opens a new one on the next message. */
+  private readonly ptys = new Map<string, Promise<PtyHandle>>();
+  /** When each detached session's pty closes, in ms since the epoch. A session with a client has no entry. Memory only. */
+  private readonly keepUntil = new Map<string, number>();
 
   constructor(private readonly state: DurableObjectState, env: Env) {
     super(state, env);
@@ -166,10 +194,12 @@ export class User extends DurableObject<Env> {
     this.db.exec(ACCOUNT_SCHEMA);
     this.db.exec(SIGN_INS_SCHEMA);
     this.db.exec(JOBS_SCHEMA);
+    this.db.exec(APPROVALS_SCHEMA);
   }
 
-  /** The object's alarm: runs every pump job that is due (turns.ts). */
+  /** The object's alarm: closes the kept ptys whose period ran out, then runs every pump job that is due (turns.ts). */
   async alarm(): Promise<void> {
+    await this.closeKeptPtys();
     await runDueJobs(this, this.env, new Date());
   }
 
@@ -517,11 +547,19 @@ export class User extends DurableObject<Env> {
     return row ? machineRow.parse(row) : null;
   }
 
-  /**
-   * Inserts a machine with no sandbox yet. "taken" when the user already has a live machine with that name; "quota" when the user
-   * already holds `quota` live machines. Deleting a machine frees its slot, since a destroyed machine is not counted.
-   */
-  insertMachine(userId: string, machine: NewMachine, quota: number): MachineRow | "taken" | "quota" {
+  /** The live machine with this name, which is how a terminal names its machine. */
+  machineNamed(userId: string, name: string): MachineRow | null {
+    const [row] = this.db.query(`${SELECT_MACHINE} WHERE user_id = ? AND name = ? AND state IS NOT 'destroyed'`, [userId, name]);
+    return row ? machineRow.parse(row) : null;
+  }
+
+  /** True when this user has the session on this machine. Another user's session is never in this object. */
+  sessionOn(userId: string, id: string, machineId: string): boolean {
+    return this.db.query("SELECT 1 FROM agent_sessions WHERE user_id = ? AND id = ? AND machine_id = ?", [userId, id, machineId]).length > 0;
+  }
+
+  /** Inserts a machine with no sandbox yet. Null when the user already has a live machine with that name. */
+  insertMachine(userId: string, machine: NewMachine): MachineRow | null {
     return this.db.transaction(() => {
       if (this.count(LIVE_MACHINES, [userId]) >= quota) return "quota";
       const taken = this.db.query("SELECT 1 FROM machines WHERE user_id = ? AND name = ? AND state IS NOT 'destroyed'", [userId, machine.name]);
@@ -580,7 +618,7 @@ export class User extends DurableObject<Env> {
     return row ? sessionRow.parse(row) : null;
   }
 
-  insertSession(userId: string, session: { id: string; machine_id: string; agent: string; model: string | null; policy: string }): SessionRow {
+  insertSession(userId: string, session: { id: string; machine_id: string; agent: string; model: string | null; policy: PermissionMode }): SessionRow {
     this.db.run("INSERT INTO agent_sessions (id, user_id, machine_id, agent, model, policy) VALUES (?, ?, ?, ?, ?, ?)", [
       session.id,
       userId,
@@ -649,11 +687,12 @@ export class User extends DurableObject<Env> {
   }
 
   /** The turn, its session, and its machine, for the pump. Null when the turn is unknown; machine is null once the machine is destroyed. */
-  turnContext(turn: string): { user_id: string; turn: TurnRow; agent: string; model: string | null; machine: MachineRow | null } | null {
+  turnContext(turn: string): { user_id: string; turn: TurnRow; agent: string; model: string | null; policy: PermissionMode; machine: MachineRow | null } | null {
     const [row] = this.db.query(
-      `SELECT t.user_id AS user_id, s.agent AS agent, s.model AS model, s.machine_id AS machine_id,
+      `SELECT t.user_id AS user_id, s.agent AS agent, s.model AS model, s.policy AS policy, s.machine_id AS machine_id,
               t.id AS id, t.session AS session, t.prompt AS prompt, t.state AS state, t.sandbox AS sandbox, t.pid AS pid,
-              t.log_path AS log_path, t.read_offset AS read_offset, t.created_at AS created_at, t.ended_at AS ended_at
+              t.log_path AS log_path, t.read_offset AS read_offset, t.approval_offset AS approval_offset,
+              t.created_at AS created_at, t.ended_at AS ended_at
          FROM turns t JOIN agent_sessions s ON s.id = t.session WHERE t.id = ?`,
       [turn],
     );
@@ -664,8 +703,31 @@ export class User extends DurableObject<Env> {
       turn: turnRow.parse(row),
       agent: String(row.agent),
       model: row.model === null ? null : String(row.model),
+      policy: row.policy as PermissionMode,
       machine,
     };
+  }
+
+  /** The approval request a session's answer names: its turn, that turn's sandbox and machine, the deadline, and whether it is answered. Null when the session has no such request. */
+  pendingApproval(userId: string, sessionId: string, request: string): { machine_id: string; turn_state: string; sandbox: string | null; deadline: number; answered: boolean } | null {
+    const [row] = this.db.query(
+      `SELECT s.machine_id AS machine_id, t.state AS turn_state, t.sandbox AS sandbox, a.deadline AS deadline, a.answered_at AS answered_at
+         FROM approvals a JOIN turns t ON t.id = a.turn JOIN agent_sessions s ON s.id = t.session
+        WHERE a.user_id = ? AND a.request = ? AND s.id = ?`,
+      [userId, request, sessionId],
+    );
+    if (!row) return null;
+    return {
+      machine_id: String(row.machine_id),
+      turn_state: String(row.turn_state),
+      sandbox: row.sandbox === null ? null : String(row.sandbox),
+      deadline: Number(row.deadline),
+      answered: row.answered_at !== null,
+    };
+  }
+
+  markAnswered(userId: string, request: string): void {
+    this.db.run("UPDATE approvals SET answered_at = ? WHERE user_id = ? AND request = ?", [new Date().toISOString(), userId, request]);
   }
 
   /**
@@ -716,33 +778,58 @@ export class User extends DurableObject<Env> {
   }
 
   /**
-   * Stores one tick: its events, the offset past its complete lines, and the turn's end if the run exited. All of it is one transaction,
-   * so a tick either stores everything or nothing. Events that come once per turn are kept once.
+   * Stores one tick: its events, the approval requests it read, the offsets past both mailbox and log's complete lines, and the turn's end if
+   * the run exited. All of it is one transaction, so a tick either stores everything or nothing. Events that come once per turn are kept once.
+   * While a request is open, the next tick is the sooner one.
    */
-  async commitTick(userId: string, turn: string, tick: { consumed: number; events: NewEvent[]; outcome: "done" | "failed" | null; next: string }): Promise<void> {
+  async commitTick(
+    userId: string,
+    turn: string,
+    tick: {
+      consumed: number;
+      approvalsConsumed: number;
+      events: NewEvent[];
+      requests: { id: string; deadline: number }[];
+      outcome: "done" | "failed" | null;
+      next: { quiet: string; open: string };
+    },
+  ): Promise<void> {
     this.db.transaction(() => {
       this.appendEvents(userId, turn, tick.events);
+      for (const request of tick.requests) {
+        this.db.run("INSERT OR IGNORE INTO approvals (user_id, request, turn, deadline) VALUES (?, ?, ?, ?)", [userId, request.id, turn, request.deadline]);
+      }
+      this.db.run("UPDATE turns SET read_offset = read_offset + ?, approval_offset = approval_offset + ? WHERE user_id = ? AND id = ?", [
+        tick.consumed,
+        tick.approvalsConsumed,
+        userId,
+        turn,
+      ]);
       if (tick.outcome !== null) {
-        this.db.run("UPDATE turns SET state = ?, read_offset = read_offset + ?, ended_at = ? WHERE user_id = ? AND id = ? AND state = 'running'", [
+        this.db.run("UPDATE turns SET state = ?, ended_at = ? WHERE user_id = ? AND id = ? AND state = 'running'", [
           tick.outcome,
-          tick.consumed,
           new Date().toISOString(),
           userId,
           turn,
         ]);
         this.db.run("DELETE FROM jobs WHERE name = ?", [pumpJob(turn)]);
       } else {
-        this.db.run("UPDATE turns SET read_offset = read_offset + ? WHERE user_id = ? AND id = ?", [tick.consumed, userId, turn]);
-        this.db.run("UPDATE jobs SET due_at = ?, failures = 0 WHERE name = ?", [tick.next, pumpJob(turn)]);
+        const open = this.db.query("SELECT 1 FROM approvals WHERE user_id = ? AND turn = ? AND answered_at IS NULL AND deadline > ? LIMIT 1", [
+          userId,
+          turn,
+          Math.floor(Date.now() / 1000),
+        ]);
+        this.db.run("UPDATE jobs SET due_at = ?, failures = 0 WHERE name = ?", [open.length > 0 ? tick.next.open : tick.next.quiet, pumpJob(turn)]);
       }
     });
     await this.rearm();
   }
 
-  /** Sets the alarm for the earliest due job, or clears it when no job is left. A cleared alarm is how a user with no turn running stops waking. */
+  /** Sets the alarm for the earliest of: the next due job, and the next kept pty's close. It is cleared when neither is left, so an idle user stops waking. */
   async rearm(): Promise<void> {
     const [row] = this.db.query("SELECT MIN(due_at) AS due FROM jobs");
-    if (row?.due) await this.state.storage.setAlarm(Date.parse(String(row.due)));
+    const due = [row?.due ? Date.parse(String(row.due)) : NaN, ...this.keepUntil.values()].filter(Number.isFinite);
+    if (due.length > 0) await this.state.storage.setAlarm(Math.min(...due));
     else await this.state.storage.deleteAlarm();
   }
 
@@ -895,6 +982,156 @@ export class User extends DurableObject<Env> {
       [userId, provider, sealed.sealed, sealed.key_id, expiresAt, at],
     );
     return subscriptionView.parse({ provider, expires_at: expiresAt, created_at: at });
+  }
+
+  /** This object's user: the one row in `users`. Each object holds exactly one user, the one it is named for. */
+  private get userId(): string {
+    const [row] = this.db.query("SELECT id FROM users");
+    return row ? String(row.id) : "";
+  }
+
+  /** The socket a terminal connects to. The Worker has checked the session and woken the sandbox; this accepts the socket and relays its pty. */
+  fetch(request: Request): Response {
+    const query = TerminalQuery.safeParse(Object.fromEntries(new URL(request.url).searchParams));
+    if (!query.success) return new Response("invalid terminal query", { status: 400 });
+    const attachment: Attachment = {
+      name: query.data.name,
+      session: query.data.session,
+      size: { cols: query.data.cols, rows: query.data.rows },
+    };
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.serializeAttachment(attachment);
+    this.state.acceptWebSocket(server, [attachment.session]);
+    this.keepUntil.delete(attachment.session);
+    // A pty that fails to open closes the socket with the reason, so nothing is awaited here.
+    this.pty(attachment).catch(() => undefined);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** A client's input goes to the pty; a resize resizes it. A pty that failed to open has already closed the socket. */
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const attachment = ws.deserializeAttachment() as Attachment;
+    let pty: PtyHandle;
+    try {
+      pty = await this.pty(attachment);
+    } catch {
+      return;
+    }
+    if (typeof message !== "string") {
+      await pty.write(new Uint8Array(message)).catch(() => undefined);
+      return;
+    }
+    const size = resizeOf(message);
+    if (!size) return;
+    ws.serializeAttachment({ ...attachment, size });
+    await pty.resize(size).catch(() => undefined);
+  }
+
+  webSocketClose(ws: WebSocket): void {
+    try {
+      ws.close();
+    } catch {
+      // Already closed: the close that reached us is the end.
+    }
+    this.leave(ws);
+  }
+
+  webSocketError(ws: WebSocket): void {
+    this.webSocketClose(ws);
+  }
+
+  /** Closes the ptys whose keep period has run out with no client back. alarm() calls it, then rearms. */
+  private async closeKeptPtys(): Promise<void> {
+    const now = Date.now();
+    for (const [session, until] of [...this.keepUntil]) {
+      if (until <= now && this.state.getWebSockets(session).length === 0) await this.closePty(session);
+    }
+  }
+
+  /** The last client of a session has left: its pty is kept for the keep period, and alarm() closes it unless a client comes back first. */
+  private leave(ws: WebSocket): void {
+    const { session } = ws.deserializeAttachment() as Attachment;
+    if (!this.ptys.has(session) || this.state.getWebSockets(session).some((other) => other !== ws)) return;
+    this.keepUntil.set(session, Date.now() + this.keepSeconds() * 1000);
+    void this.rearm();
+  }
+
+  private keepSeconds(): number {
+    return loadSettings(this.env).PTY_KEEP_SECONDS;
+  }
+
+  /** The pty of a session, opened on first use. Every client of the session shares it. */
+  private pty(attachment: Attachment): Promise<PtyHandle> {
+    const existing = this.ptys.get(attachment.session);
+    if (existing) return existing;
+    const entry = this.openPty(attachment);
+    this.ptys.set(attachment.session, entry);
+    entry.then(
+      (pty) => void pty.exited.then(() => this.endPty(attachment.session, entry, ENDED)),
+      (err: unknown) => this.endPty(attachment.session, entry, err instanceof TerminalFailure ? err.close : FAILED),
+    );
+    return entry;
+  }
+
+  /** Opens a shell in the machine's sandbox, runs the session's attach command in it, and sends its output to every client. */
+  private async openPty(attachment: Attachment): Promise<PtyHandle> {
+    const row = this.machineNamed(this.userId, attachment.name);
+    if (!row || row.provider_sandbox_id === null) throw new TerminalFailure(FAILED);
+    const apiKey = this.apiKeyOf(row);
+    if (apiKey === null) throw new TerminalFailure(FAILED);
+    const driver = CLOUD_PROVIDERS[row.provider];
+    try {
+      const pty = await driver.openPty(apiKey, row.provider_sandbox_id, row.timeout_minutes, attachment.size, (chunk) =>
+        this.relay(attachment.session, chunk),
+      );
+      await pty.write(new TextEncoder().encode(`${attachCommand(attachment.session)}\n`));
+      return pty;
+    } catch (err) {
+      throw new TerminalFailure(driver.isGone(err) ? GONE : FAILED);
+    }
+  }
+
+  /** The pty ended: its clients close with `close`. A pty already replaced by a newer one is left alone. */
+  private endPty(session: string, entry: Promise<PtyHandle>, close: Close): void {
+    if (this.ptys.get(session) !== entry) return;
+    this.ptys.delete(session);
+    this.keepUntil.delete(session);
+    for (const ws of this.state.getWebSockets(session)) {
+      try {
+        ws.close(close.code, close.reason);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
+  /** Closes a session's pty. tmux keeps the session running, so the next client opens a new pty and attaches to it. */
+  private async closePty(session: string): Promise<void> {
+    const entry = this.ptys.get(session);
+    this.ptys.delete(session);
+    this.keepUntil.delete(session);
+    if (!entry) return;
+    const pty = await entry.catch(() => undefined);
+    await pty?.close().catch(() => undefined);
+  }
+
+  /** One chunk of a pty's output, to every client of its session. */
+  private relay(session: string, chunk: Uint8Array): void {
+    for (const ws of this.state.getWebSockets(session)) {
+      try {
+        ws.send(chunk);
+      } catch {
+        // A client that is closing gets its own close; the rest still get the output.
+      }
+    }
+  }
+
+  /** The provider key a machine uses, opened here. Only the object opens it, and only to start a pty. */
+  private apiKeyOf(row: MachineRow): string | null {
+    const sealed = this.providerSecret(this.userId, row.provider, row.connection ?? DEFAULT_CONNECTION_NAME);
+    return sealed ? openColumn(keyringOf(this.env), sealed.sealed, sealed.key_id) : null;
   }
 
   /** A session and a refresh token. The session is the refresh token's child, so one revocation reaches both. */

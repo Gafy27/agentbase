@@ -55,6 +55,7 @@ export class ModelRefusedError extends Error {}
 /** The newline that ends each line of the log. */
 const NEWLINE = "\n";
 
+
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 

@@ -20,7 +20,6 @@ const HOST_DEBT: Record<string, string> = {
   "ades/t3/index.ts": "node:child_process, node:fs/promises, node:os",
   "ades/t3/relay/hub.ts": "node:fs/promises",
   "ades/t3/relay/relay.ts": "node:http, ws",
-  "agent/approvals.ts": "node:fs",
   "agents/claude-code/login.ts": "node:child_process, node:fs, node:os",
   "agents/codex/login.ts": "node:fs, node:os",
   "agents/grok/login.ts": "node:fs, node:os",

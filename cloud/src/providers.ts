@@ -4,14 +4,16 @@
 import { z } from "zod";
 import { HttpError, jsonBody } from "./http";
 import { principalOf, userObject, type RouteContext } from "./access";
-import { keyringOf } from "./settings";
+import { CLOUD_PROVIDERS, PROVIDER_LIST, type ProviderName } from "./drivers";
+import type { CheckOutcome } from "./e2b";
+import { log } from "./log";
+import { loadSettings, vaultKeyring } from "./settings";
 import { sealColumn } from "./vault";
 
-// --- Providers: keys for sandbox providers. Only e2b is accepted for now. CHECKS below has one entry per provider, so adding
-// a provider to this enum fails the type check until it has a check. ---
+// --- Providers: keys for sandbox providers. The accepted names are CLOUD_PROVIDERS (drivers.ts). ---
 
-export const PROVIDER_NAMES = z.enum(["e2b"]);
-export type ProviderName = z.infer<typeof PROVIDER_NAMES>;
+export type { ProviderName };
+export const PROVIDER_NAMES = z.enum(PROVIDER_LIST);
 
 /** A name a person chooses for a key: 1 to 63 lowercase letters, digits or dashes, starting with a letter. */
 export const CONNECTION_NAME = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, "must be 1 to 63 lowercase letters, digits or dashes, starting with a letter");
@@ -31,29 +33,11 @@ export const providerQuery = z.object({ name: CONNECTION_NAME.default(DEFAULT_CO
 export const providerView = z.object({ provider: PROVIDER_NAMES, name: z.string(), updated_at: z.string() });
 export type ProviderView = z.infer<typeof providerView>;
 
-export type CheckOutcome = "ok" | "refused" | "unavailable";
-
-const E2B_API = "https://api.e2b.app";
-/** E2B's list of sandboxes is an array. Any other 200 body is not E2B, such as a captive portal. */
-const e2bSandboxList = z.array(z.looseObject({ sandboxID: z.string() }));
-
-/** One read-only call per provider. It never echoes the key, and a failure is reported as an outcome, not an exception. */
-const CHECKS: Record<ProviderName, (key: string) => Promise<CheckOutcome>> = {
-  e2b: async (key) => {
-    try {
-      const res = await fetch(`${E2B_API}/v2/sandboxes?limit=1`, { headers: { "X-API-KEY": key } });
-      if (res.status === 401 || res.status === 403) return "refused";
-      if (!res.ok) return "unavailable";
-      return e2bSandboxList.safeParse(await res.json()).success ? "ok" : "unavailable";
-    } catch {
-      return "unavailable";
-    }
-  },
-};
-
-/** Runs the provider's check. Only the provider name and the status are logged: the key is never in a log line. */
+/** Runs the provider's own key check. Only the provider name and the status are logged: the key is never in a log line. */
 export async function checkKey(provider: ProviderName, key: string): Promise<CheckOutcome> {
-  return CHECKS[provider](key);
+  const outcome = await CLOUD_PROVIDERS[provider].check(key);
+  if (outcome !== "ok") log("warn", "provider key check did not pass", { provider, outcome });
+  return outcome;
 }
 
 // --- Subscriptions: agent logins, stored as the login file each agent keeps. The provider name is the one the local API uses

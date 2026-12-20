@@ -3,14 +3,33 @@
 import { z } from "zod";
 
 /** E2B's own lifetime limits for a sandbox, in minutes. A machine's idle timeout must fall inside them. */
-export const E2B_TIMEOUT = { min: 1, max: 1440 } as const;
-export const E2B_TIMEOUT_MINUTES = z.number().int().min(E2B_TIMEOUT.min).max(E2B_TIMEOUT.max);
+const E2B_TIMEOUT = { min: 1, max: 1440 } as const;
 
 /** The deadline of one provider call. The SDK sets none of its own, and a call left waiting holds the request. */
 const CALL_MS = 60_000;
 
+const E2B_API = "https://api.e2b.app";
+/** E2B's list of sandboxes is an array. Any other 200 body is not E2B, such as a captive portal. */
+const e2bSandboxList = z.array(z.looseObject({ sandboxID: z.string() }));
+
+/** A key check's answer: accepted, refused by the provider, or not checkable (a network or provider failure). */
+export type CheckOutcome = "ok" | "refused" | "unavailable";
+
 /** The sandbox states E2B reports. Anything else is not listed. */
 export type ListedState = "running" | "paused";
+
+export interface PtySize {
+  cols: number;
+  rows: number;
+}
+
+/** A shell with a tty in a sandbox. `exited` settles once the process has ended, however it ended. */
+export interface PtyHandle {
+  write(data: Uint8Array): Promise<void>;
+  resize(size: PtySize): Promise<void>;
+  close(): Promise<void>;
+  exited: Promise<void>;
+}
 
 /** The E2B SDK loads on first use. Its node:os import does not load in the test pool, so a top-level import would break every test. */
 const sdk = () => import("e2b");
@@ -31,14 +50,34 @@ export interface SandboxDriver {
   list(apiKey: string): Promise<{ id: string; state: ListedState; metadata: Record<string, string> }[]>;
   /** Runs a command and returns its stdout. The sandbox is resumed first if it is paused. */
   run(apiKey: string, sandboxId: string, command: string, timeoutMinutes: number): Promise<string>;
+  /** Starts a shell with a tty. `onData` gets each chunk of its output, in order. Connecting resumes a paused sandbox. */
+  openPty(
+    apiKey: string,
+    sandboxId: string,
+    timeoutMinutes: number,
+    size: PtySize,
+    onData: (chunk: Uint8Array) => void,
+  ): Promise<PtyHandle>;
   /** Starts a command in the background and returns its process id. It keeps running after this returns (a turn's run). */
   start(apiKey: string, sandboxId: string, command: string, timeoutMinutes: number): Promise<number>;
   /** True for the provider's error that says the sandbox no longer exists. */
   isGone(err: unknown): boolean;
+  /** One read-only call with the key. It never throws: a refused key and a failed call are outcomes. */
+  check(apiKey: string): Promise<CheckOutcome>;
 }
 
 export const e2b: SandboxDriver = {
   timeout: E2B_TIMEOUT,
+  async check(apiKey) {
+    try {
+      const res = await fetch(`${E2B_API}/v2/sandboxes?limit=1`, { headers: { "X-API-KEY": apiKey } });
+      if (res.status === 401 || res.status === 403) return "refused";
+      if (!res.ok) return "unavailable";
+      return e2bSandboxList.safeParse(await res.json()).success ? "ok" : "unavailable";
+    } catch {
+      return "unavailable";
+    }
+  },
   async create(apiKey, { image, timeoutMinutes, metadata }) {
     const { Sandbox } = await sdk();
     const options = { apiKey, metadata, timeoutMs: timeoutMinutes * 60_000, lifecycle: { onTimeout: "pause" as const } };
@@ -76,6 +115,24 @@ export const e2b: SandboxDriver = {
     const { Sandbox } = await sdk();
     const sandbox = await Sandbox.connect(sandboxId, { apiKey, timeoutMs: timeoutMinutes * 60_000 });
     return (await sandbox.commands.run(command, { requestTimeoutMs: CALL_MS, timeoutMs: CALL_MS })).stdout;
+  },
+  async openPty(apiKey, sandboxId, timeoutMinutes, size, onData) {
+    const { Sandbox } = await sdk();
+    const timeoutMs = timeoutMinutes * 60_000;
+    const sandbox = await Sandbox.connect(sandboxId, { apiKey, timeoutMs });
+    const pty = await sandbox.pty.create({ cols: size.cols, rows: size.rows, onData, timeoutMs });
+    return {
+      write: (data) => sandbox.pty.sendInput(pty.pid, data),
+      resize: (next) => sandbox.pty.resize(pty.pid, next),
+      close: async () => {
+        await pty.kill();
+      },
+      // A process that exits non-zero rejects wait(); either way it has ended.
+      exited: pty.wait().then(
+        () => undefined,
+        () => undefined,
+      ),
+    };
   },
   async start(apiKey, sandboxId, command, timeoutMinutes) {
     const { Sandbox } = await sdk();

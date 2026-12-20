@@ -6,9 +6,10 @@ import { createToken, listTokens, revokeToken } from "./api";
 import { listAgents } from "./agents";
 import { checkMachine, createMachine, deleteMachine, getMachine, listMachines, listSandboxProviders, listSessions, pauseMachine, resumeMachine } from "./machines";
 import { startSession, startTurn, streamEvents } from "./turns";
+import { answerApproval } from "./approvals";
 import { createProvider, createSubscription, deleteProvider, listProviders, listSubscriptions } from "./providers";
 import { createConnection, deleteConnection, listConnections, listConnectors, readSignIn, startSignIn } from "./connections";
-import { backupUser, restoreBackup } from "./backups";
+import { terminal } from "./terminal";
 import type { AuthRule, RouteContext } from "./access";
 import type { Scope } from "./tokens";
 
@@ -49,6 +50,8 @@ export const routes: Route[] = [
   { method: "POST", path: "/machines/:id/sessions", auth: scope("sessions:write"), handler: startSession },
   { method: "POST", path: "/agent-sessions/:id/turns", auth: scope("sessions:write"), handler: startTurn },
   { method: "GET", path: "/agent-sessions/:id/events", auth: scope("sessions:write"), handler: streamEvents },
+  // The client's answer to an approval request (P5.2). The request id is in the body: an answer is one request, not a path.
+  { method: "POST", path: "/agent-sessions/:id/approvals", auth: scope("sessions:write"), handler: answerApproval },
   { method: "GET", path: "/sandbox-providers", auth: scope("machines:read"), handler: listSandboxProviders },
   { method: "GET", path: "/agents", auth: scope("machines:read"), handler: listAgents },
   // Provider keys: :id is the provider name, and ?name= picks the key under it (default "default").
@@ -64,9 +67,8 @@ export const routes: Route[] = [
   { method: "DELETE", path: "/connections/:id", auth: scope("connections:write"), handler: deleteConnection },
   { method: "POST", path: "/connections/:id/sign-in", auth: scope("connections:write"), handler: startSignIn },
   { method: "GET", path: "/connections/sign-ins/:id", auth: scope("connections:write"), handler: readSignIn },
-  // Operator routes (P6.3). They take OPERATOR_KEY, never a user's token. Restore is refused while a turn runs.
-  { method: "POST", path: "/operator/backup", auth: OPERATOR, handler: backupUser },
-  { method: "POST", path: "/operator/restore", auth: OPERATOR, handler: restoreBackup },
+  // A websocket upgrade (P5.1): the terminal of one session on one machine. The Worker checks it; the user's object relays the pty.
+  { method: "GET", path: "/agent-session/terminal", auth: scope("sessions:write"), handler: terminal },
 ];
 
 export type Match = { route: Route; params: Record<string, string> } | "method-not-allowed" | null;

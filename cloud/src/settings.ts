@@ -28,12 +28,19 @@ export const settingsSchema = z
     ENVIRONMENT,
     /** The GitHub App's Client ID for device sign-in. Optional: without it, a sign-in names its Client ID in the request. */
     GITHUB_APP_CLIENT_ID: z.string().min(1).optional(),
+    /** How long a terminal's pty stays open after its last client leaves, so a reconnect gets the same screen. */
+    PTY_KEEP_SECONDS: z.coerce.number().int().min(0).default(60),
     /** Turns (P4.1). Each has a default, so none is needed in the environment; each is overridable there as a plain number. */
     PUMP_SECONDS: runNumber.default(3),
     PUMP_MAX_FAILURES: runNumber.default(5),
     STREAM_POLL_SECONDS: runNumber.default(1),
     STREAM_KEEPALIVE_SECONDS: runNumber.default(15),
     MAX_PROMPT_BYTES: runNumber.default(64 * 1024),
+    /** Approvals (P5.2). The hook denies a tool call this many seconds after it asks; the agent's own hook timeout is the grace past that. */
+    APPROVAL_SECONDS: runNumber.default(600),
+    APPROVAL_GRACE_SECONDS: runNumber.default(10),
+    /** Seconds between pump ticks while an approval request is open, so the client sees it at once. */
+    APPROVAL_PUMP_SECONDS: runNumber.default(1),
   })
   .superRefine((settings, ctx) => {
     if (settings.VAULT_KEYS && !Object.hasOwn(settings.VAULT_KEYS, settings.VAULT_KEY_ID)) {

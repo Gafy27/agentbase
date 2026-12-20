@@ -4,31 +4,12 @@
 import { z } from "zod";
 import { quote } from "../../sandbox/shell.ts";
 import { type AgentProvider, type HarnessSpec, type HeadlessRun, type Launch } from "../agent.ts";
-import { PermissionMode } from "../../agent/approvals.ts";
 import { CREDENTIALS_FILE, kindOf, localLogin, parseCredentials } from "./login.ts";
+import { allowedWithoutAsking, CLAUDE_MODE, ClaudeMode } from "./policy.ts";
 import { createNormalizer, toolKindOf } from "./stream.ts";
 
-/** The `--permission-mode` values Claude Code takes. */
-export const ClaudeMode = z.enum(["default", "acceptEdits", "bypassPermissions"]);
-export type ClaudeMode = z.infer<typeof ClaudeMode>;
-const { ask, edits, all } = PermissionMode.enum;
-export const CLAUDE_MODE: Record<PermissionMode, ClaudeMode> = {
-  [ask]: ClaudeMode.enum.default,
-  [edits]: ClaudeMode.enum.acceptEdits,
-  [all]: ClaudeMode.enum.bypassPermissions,
-};
-
-/** Claude Code's tool names that a policy runs without a round trip. `all` runs everything, so it has none (null: no hook). */
-const READ_TOOLS = ["Read", "Grep", "Glob", "LS"] as const;
-const EDIT_TOOLS = ["Edit", "MultiEdit", "Write", "NotebookEdit"] as const;
-const ALLOWED_WITHOUT_ASKING: Record<PermissionMode, readonly string[] | null> = {
-  [ask]: READ_TOOLS,
-  [edits]: [...READ_TOOLS, ...EDIT_TOOLS],
-  [all]: null,
-};
-
 const HEADLESS: HeadlessRun = {
-  allowedWithoutAsking: (policy) => ALLOWED_WITHOUT_ASKING[policy],
+  allowedWithoutAsking,
   toolKind: toolKindOf,
   normalizer: createNormalizer,
 };

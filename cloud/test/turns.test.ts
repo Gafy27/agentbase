@@ -1,5 +1,6 @@
-// P4.1: turns, events and git credentials. The sandbox is replaced by an in-memory fake that keeps each turn's log as a file, so these tests
-// show what the Worker and the pump ask of E2B and what they store. Each pump tick runs with runDurableObjectAlarm, never on a timer.
+// P4.1: turns, events and git credentials. P5.2: approvals. The sandbox is replaced by an in-memory fake that keeps each turn's log and its
+// approval mailbox as files, so these tests show what the Worker and the pump ask of E2B and what they store. Each pump tick runs with
+// runDurableObjectAlarm, never on a timer.
 import { SELF, env, fetchMock, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { userObject } from "../src/access";
@@ -7,6 +8,7 @@ import { loadSettings, vaultKeyring } from "../src/settings";
 import { sealColumn } from "../src/vault";
 import { gitScript, type GitBinding } from "../src/git";
 import { planTick } from "../src/turns";
+import { mailboxOf } from "../../src/agent/approvals.ts";
 import { createNormalizer } from "../../src/agents/claude-code/stream.ts";
 
 // The fake sandbox. Each turn's log is a file the fake keeps; `tail` reads it from an offset, as the pump does.
@@ -123,12 +125,12 @@ async function saveE2BKey(userId: string): Promise<void> {
   });
 }
 
-/** A machine, a claude login, and a session on the machine. Returns the session id. */
-async function startSession(token: string, userId: string, name = "dev"): Promise<string> {
+/** A machine, a claude login, and a session on the machine. Returns the session id. The policy is `all` unless a test asks for another. */
+async function startSession(token: string, userId: string, name = "dev", policy: "ask" | "edits" | "all" = "all"): Promise<string> {
   await saveE2BKey(userId);
   await expectStatus(call(token, "POST", "/subscriptions", { provider: "anthropic", credentials: CLAUDE_LOGIN }), 201);
   const machine = (await (await call(token, "POST", "/machines", { name })).json()) as { id: string };
-  const res = await call(token, "POST", `/machines/${machine.id}/sessions`, { agent: "claude-code" });
+  const res = await call(token, "POST", `/machines/${machine.id}/sessions`, { agent: "claude-code", policy });
   expect(res.status).toBe(201);
   return ((await res.json()) as { id: string }).id;
 }
@@ -239,6 +241,13 @@ describe("settings for the turn limits", () => {
     expect(defaults.MAX_PROMPT_BYTES).toBe(64 * 1024);
     expect(loadSettings({ ...bare, PUMP_MAX_FAILURES: "2" }).PUMP_MAX_FAILURES).toBe(2);
     expect(loadSettings(env).PUMP_SECONDS).toBe(3600);
+  });
+
+  it("the approval timings have defaults that match the local server's (600 s deadline, 10 s grace), and the open-request tick is 1 s", () => {
+    const bare = { ...env, APPROVAL_SECONDS: undefined, APPROVAL_GRACE_SECONDS: undefined, APPROVAL_PUMP_SECONDS: undefined };
+    const defaults = loadSettings(bare);
+    expect(defaults).toMatchObject({ APPROVAL_SECONDS: 600, APPROVAL_GRACE_SECONDS: 10, APPROVAL_PUMP_SECONDS: 1 });
+    expect(loadSettings({ ...bare, APPROVAL_SECONDS: "30" }).APPROVAL_SECONDS).toBe(30);
   });
 });
 
@@ -367,17 +376,6 @@ describe("a turn", () => {
     expect(await res.json()).toMatchObject({ error: "invalid request: prompt" });
   });
 
-  it("a session whose policy the agent has no mode for is refused until approvals exist (P4.3, rule 2)", async () => {
-    const { token, userId } = await signIn("USER_ASK");
-    const session = await startSession(token, userId);
-    await runInDurableObject(userObject(env, userId), (_instance, state) => {
-      state.storage.sql.exec("UPDATE agent_sessions SET policy = 'ask' WHERE id = ?", session);
-    });
-    const { res } = await startTurn(token, session);
-    expect(res.status).toBe(409);
-    expect(fake.commands.some((c) => c.includes("--permission-mode"))).toBe(false);
-  });
-
   it("when every turn has ended, the object has no alarm set", async () => {
     const { token, userId } = await signIn("USER_NOALARM");
     const session = await startSession(token, userId);
@@ -396,3 +394,182 @@ describe("a turn", () => {
     expect((await readEvents(other.token, session)).res.status).toBe(404);
   });
 });
+
+// --- Approvals (P5.2). The hook writes the mailbox; the pump stores its requests; the answer goes back through the sandbox. ---
+
+/** One mailbox line as the hook writes it: the request, its tool and input, and the deadline in epoch seconds. */
+const request = (id: string, deadline: number, tool = "Bash") => `${JSON.stringify({ id, tool, input: { command: "ls" }, deadline })}\n`;
+const REQ = "0123456789abcdef";
+const now = () => Math.floor(Date.now() / 1000);
+const BASH_CALL = line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] } });
+
+async function answer(token: string, session: string, requestId: string, decision: "allow" | "deny") {
+  return call(token, "POST", `/agent-sessions/${session}/approvals`, { request: requestId, decision });
+}
+
+/** The sandbox commands that wrote an answer, which is what an answer that reaches the sandbox looks like. */
+const answersWritten = () => fake.commands.filter((c) => c.includes(".ans.json.tmp"));
+
+/** The stored events of the user's sessions with their payloads: what the pump committed, whether or not a client has streamed them. */
+function storedPayloads(userId: string): Promise<Record<string, unknown>[]> {
+  return runInDurableObject(userObject(env, userId), (_instance, state) =>
+    state.storage.sql
+      .exec("SELECT payload FROM events ORDER BY id")
+      .toArray()
+      .map((row) => JSON.parse(String(row.payload)) as Record<string, unknown>),
+  );
+}
+
+/** The alarm's time, in ms from now. */
+const alarmIn = (userId: string) =>
+  runInDurableObject(userObject(env, userId), async (_instance, state) => {
+    const at = await state.storage.getAlarm();
+    return at === null ? null : at - Date.now();
+  });
+
+describe("approvals (P5.2)", () => {
+  it("a session that asks places the hook and its mailbox, and its run carries the hook as Claude Code's PreToolUse hook", async () => {
+    const { token, userId } = await signIn("USER_HOOK");
+    const session = await startSession(token, userId, "dev", "ask");
+    await startTurn(token, session);
+
+    expect(fake.commands.some((c) => c.includes("approval-hook.sh"))).toBe(true);
+    const run = fake.commands.at(-1)!;
+    expect(run).toContain("--permission-mode default");
+    expect(run).toContain("--settings");
+    expect(run).toContain("PreToolUse");
+    expect(run).not.toContain("bypassPermissions");
+  });
+
+  it("a session with policy all has no hook and no mailbox: its run is in bypass mode", async () => {
+    const { token, userId } = await signIn("USER_NOHOOK");
+    const session = await startSession(token, userId, "dev", "all");
+    const { body } = await startTurn(token, session);
+    fake.files.set(logOf(body.id), `${INIT}${exitLine(0)}`);
+    await tick(userId);
+
+    expect(fake.commands.some((c) => c.includes("approval-hook.sh"))).toBe(false);
+    const run = fake.commands.filter((c) => c.includes("--permission-mode")).at(-1)!;
+    expect(run).toContain("--permission-mode bypassPermissions");
+    expect(run).not.toContain("PreToolUse");
+    expect(fake.commands.some((c) => c.includes(".req.jsonl"))).toBe(false);
+  });
+
+  it("a tool call the hook holds is stored as an approval request, and the mailbox offset moves with the log's", async () => {
+    const { token, userId } = await signIn("USER_REQ");
+    const session = await startSession(token, userId, "dev", "ask");
+    const { body } = await startTurn(token, session);
+    fake.files.set(logOf(body.id), `${INIT}${BASH_CALL}`);
+    fake.files.set(mailboxOf(body.id), request(REQ, now() + 600));
+    await tick(userId);
+
+    // The turn is still running, so the stream would stay open: the stored rows are read instead.
+    expect((await eventRows(userId)).map((e) => e.kind)).toEqual(["status", "tool_start", "approval_request"]);
+    expect((await storedPayloads(userId)).at(-1)).toMatchObject({ kind: "approval_request", request: REQ, tool: "Bash", tool_kind: "execute", input: { command: "ls" } });
+
+    const offsets = await runInDurableObject(userObject(env, userId), (_instance, state) =>
+      state.storage.sql.exec("SELECT read_offset, approval_offset FROM turns WHERE id = ?", body.id).one(),
+    );
+    expect(Number(offsets.approval_offset)).toBe(Buffer.byteLength(request(REQ, now() + 600)));
+  });
+
+  it("a request line cut off mid-write is not stored until its newline arrives", async () => {
+    const { token, userId } = await signIn("USER_MAILPART");
+    const session = await startSession(token, userId, "dev", "ask");
+    const { body } = await startTurn(token, session);
+    const full = request(REQ, now() + 600);
+
+    fake.files.set(mailboxOf(body.id), full.slice(0, 30));
+    await tick(userId);
+    expect((await eventRows(userId)).map((e) => e.kind)).toEqual([]);
+
+    fake.files.set(mailboxOf(body.id), full);
+    await tick(userId);
+    expect((await eventRows(userId)).map((e) => e.kind)).toEqual(["approval_request"]);
+  });
+
+  it("an allow answer is written into the sandbox the way the hook reads it, and the request is closed to a second answer", async () => {
+    const { token, userId } = await signIn("USER_ALLOW");
+    const session = await startSession(token, userId, "dev", "ask");
+    const { body } = await startTurn(token, session);
+    fake.files.set(mailboxOf(body.id), request(REQ, now() + 600));
+    await tick(userId);
+
+    await expectStatus(answer(token, session, REQ, "allow"), 204);
+    const [written] = answersWritten();
+    expect(written).toMatch(new RegExp(`mv '/tmp/agentbase/approvals/${REQ}\\.ans\\.json\\.tmp' '/tmp/agentbase/approvals/${REQ}\\.ans\\.json'$`));
+    expect(written).toContain(Buffer.from(JSON.stringify({ decision: "allow" })).toString("base64"));
+    await expectStatus(answer(token, session, REQ, "deny"), 409);
+    expect(answersWritten()).toHaveLength(1);
+  });
+
+  it("an answer after the hook's deadline is a 409, and nothing is written to the sandbox", async () => {
+    const { token, userId } = await signIn("USER_LATE");
+    const session = await startSession(token, userId, "dev", "ask");
+    const { body } = await startTurn(token, session);
+    fake.files.set(mailboxOf(body.id), request(REQ, now() - 1));
+    await tick(userId);
+
+    await expectStatus(answer(token, session, REQ, "allow"), 409);
+    expect(answersWritten()).toEqual([]);
+  });
+
+  it("an answer to a request the session does not have is a 404", async () => {
+    const { token, userId } = await signIn("USER_NOREQ");
+    const session = await startSession(token, userId, "dev", "ask");
+    await startTurn(token, session);
+    await expectStatus(answer(token, session, REQ, "allow"), 404);
+    expect(answersWritten()).toEqual([]);
+  });
+
+  it("a request is closed once its turn has ended, so a late answer is a 409", async () => {
+    const { token, userId } = await signIn("USER_CLOSED");
+    const session = await startSession(token, userId, "dev", "ask");
+    const { body } = await startTurn(token, session);
+    fake.files.set(mailboxOf(body.id), request(REQ, now() + 600));
+    await tick(userId);
+    fake.files.set(logOf(body.id), `${INIT}${exitLine(0)}`);
+    await tick(userId);
+
+    await expectStatus(answer(token, session, REQ, "allow"), 409);
+    expect(answersWritten()).toEqual([]);
+  });
+
+  it("while a request is open the next tick is the approval interval away; with none open it is the quiet interval", async () => {
+    const { token, userId } = await signIn("USER_CADENCE");
+    const session = await startSession(token, userId, "dev", "ask");
+    const { body } = await startTurn(token, session);
+
+    fake.files.set(mailboxOf(body.id), request(REQ, now() + 600));
+    await tick(userId);
+    expect(await alarmIn(userId)).toBeLessThanOrEqual(loadSettings(env).APPROVAL_PUMP_SECONDS * 1000);
+
+    await expectStatus(answer(token, session, REQ, "allow"), 204);
+    await tick(userId);
+    expect(await alarmIn(userId)).toBeGreaterThan(loadSettings(env).APPROVAL_PUMP_SECONDS * 1000);
+  });
+
+  it("a request that is past its deadline when the pump reads it is stored, and an answer to it is a 409", async () => {
+    const { token, userId } = await signIn("USER_PAST");
+    const session = await startSession(token, userId, "dev", "ask");
+    const { body } = await startTurn(token, session);
+    fake.files.set(mailboxOf(body.id), request(REQ, now() - 3600));
+    await tick(userId);
+
+    expect((await eventRows(userId)).map((e) => e.kind)).toEqual(["approval_request"]);
+    await expectStatus(answer(token, session, REQ, "allow"), 409);
+  });
+
+  it("another user's session is not found by an answer", async () => {
+    const owner = await signIn("USER_APPROVER");
+    const session = await startSession(owner.token, owner.userId, "dev", "ask");
+    const { body } = await startTurn(owner.token, session);
+    fake.files.set(mailboxOf(body.id), request(REQ, now() + 600));
+    await tick(owner.userId);
+
+    const other = await signIn("USER_INTRUDER");
+    await expectStatus(answer(other.token, session, REQ, "allow"), 404);
+    expect(answersWritten()).toEqual([]);
+  });
+});
+
