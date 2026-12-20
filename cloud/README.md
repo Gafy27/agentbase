@@ -78,6 +78,13 @@ npm run dev       # wrangler dev --local, needs .dev.vars
 - A git connection's key or token is sealed, and no route returns it. A device sign-in's device code is sealed in the `sign_ins` table, so the sign-in survives the object sleeping. It ends at approval, denial, expiry (10 minutes) or deletion, and a sign-in answers only to the user who started it.
 - Agent logins are validated as the file each agent keeps (`providers.ts`) before they are sealed. The Worker never reads a disk. A provider key in a message is written as `[redacted: <kind>]`.
 
+## Load check (P6.4)
+
+`test/load/check.ts`, run with `npm run load:check` (Node 22.6 or later, for `--experimental-strip-types`). It is by hand, never in `npm test`.
+The API case lists machines at a rate from test accounts against a deployed Worker. Every number is an environment variable with no
+default: `AGENTBASE_LOAD_URL`, `AGENTBASE_LOAD_TOKENS` (comma-separated, one per test account), `AGENTBASE_LOAD_LIST_PER_SECOND`,
+`AGENTBASE_LOAD_SECONDS`. A missing or bad one prints its name and rule, never its value. The turns and terminals cases wait for P4 and P5.
+
 ## Not verified here
 
 - A live sign-in on WorkOS and a `wrangler deploy --env staging`. Both need the owner's WorkOS app and Cloudflare account.
