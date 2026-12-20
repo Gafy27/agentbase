@@ -118,6 +118,13 @@ jobs:
           name: bundles-${{ matrix.platform }}
           path: bundles
 
+      # The checks below read the server's config.json and answers with Node. No checkout and no server set-up: the runner
+      # starts like a new Mac, with no server and no config, and the app must install the server itself.
+      - uses: actions/setup-node@v4
+        if: matrix.platform == 'macos'
+        with:
+          node-version: 22
+
       - name: Install and launch the macOS app
         if: matrix.platform == 'macos'
         run: |
@@ -130,30 +137,161 @@ jobs:
           pid=$(pgrep -f 'agentbase.app/Contents/MacOS/' | head -n 1 || true)
           if [ -z "$pid" ]; then echo "the app is not running"; exit 1; fi
           if ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i agentbase; then echo "the app left a crash report"; exit 1; fi
-          # A fresh runner has no server and no config, like a new Mac. The app installs the server on first launch
-          # (server.rs, packaging/macos/install.sh), so the app's own request (GET /machines with the config's token) must
-          # start to answer, or the app shows "unreachable".
+          # The app installs the server on first launch (server.rs, packaging/macos/install.sh), so the app's own request
+          # (GET /machines with the config's token) must start to answer, or the app shows "unreachable".
           config="$HOME/.agentbase/config.json"
           code=none
           for _ in $(seq 1 90); do
             if [ -f "$config" ]; then
-              token=$(plutil -extract token raw -o - "$config" 2>/dev/null || true)
-              port=$(plutil -extract port raw -o - "$config" 2>/dev/null || echo 3000)
+              token=$(node -p "require('$config').token" 2>/dev/null || true)
+              port=$(node -p "require('$config').port ?? 3000" 2>/dev/null || echo 3000)
               code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "http://127.0.0.1:$port/machines" || true)
               if [ "$code" = "200" ]; then break; fi
             fi
             sleep 1
           done
-          sleep 5
-          screencapture -x smoke-macos.png || true
+          screencapture -x smoke-macos-connected.png || true
           if [ "$code" != "200" ]; then
-            echo "the server the app installs does not answer GET /machines (last status: $code)"
+            echo "::error::the server the app installs does not answer GET /machines (last status: $code)"
             cat "$HOME/.agentbase/server.log" 2>/dev/null || true
             launchctl print "gui/$(id -u)/dev.agentbase.server" 2>/dev/null || true
             exit 1
           fi
           echo "the app installed the server and it answers the app's request"
-          kill "$pid"
+
+      # The E2B key from the repository's Actions secrets goes to the server the app installed, as the app's Providers tab
+      # would send it. The server checks the key against E2B before it saves it, so a bad key fails here. It is never printed.
+      - name: Connect E2B to the server
+        if: matrix.platform == 'macos'
+        env:
+          E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
+        run: |
+          set -eu
+          if [ -z "$E2B_API_KEY" ]; then echo "the E2B_API_KEY secret is not set"; exit 1; fi
+          token=$(node -p "require(process.env.HOME + '/.agentbase/config.json').token")
+          api="http://127.0.0.1:$(node -p "require(process.env.HOME + '/.agentbase/config.json').port ?? 3000")"
+          body=$(node -e 'process.stdout.write(JSON.stringify({ provider: "e2b", key: process.env.E2B_API_KEY }))')
+          code=$(curl -s -o "$RUNNER_TEMP/provider.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data "$body" "$api/providers" || true)
+          if [ "$code" != "201" ]; then echo "the server did not accept the E2B key (status $code)"; exit 1; fi
+          echo "the server accepted the E2B key"
+
+      - name: Create a machine in the macOS app
+        if: matrix.platform == 'macos'
+        run: |
+          set -eu
+          # Creates a machine through the app's New machine dialog (apps/desktop/src/views/Machines.tsx), from the keyboard. The
+          # window's accessibility tree does not expose the web page (the last run could not find the button), so nothing is
+          # clicked by name or by position. The focus order follows the markup: the header's "Upgrade to cloud" button is
+          # disabled without a cloud block, so Tab skips it, and then come the five section tabs. Tab x6 therefore reaches
+          # "New machine". Space opens the dialog, which does not move focus; Tab x2 reaches the name field (past the dialog's
+          # close button); Return submits the form, which is what Create does. No provider key is needed: the machine is saved.
+          logs="$RUNNER_TEMP/logs"
+          mkdir -p "$logs"
+          pid=$(pgrep -f 'agentbase.app/Contents/MacOS/' | head -n 1 || true)
+          if [ -z "$pid" ]; then echo "the app is not running"; exit 1; fi
+          token=$(node -p "require(process.env.HOME + '/.agentbase/config.json').token")
+          api="http://127.0.0.1:$(node -p "require(process.env.HOME + '/.agentbase/config.json').port ?? 3000")"
+          # The dialog offers the providers the server lists. Wait until the server lists E2B before the dialog is used.
+          providers=false
+          for _ in $(seq 1 30); do
+            if curl -s -H "Authorization: Bearer $token" $api/sandbox-providers | node -e 'let d="";process.stdin.on("data",(c)=>d+=c).on("end",()=>process.exit(JSON.parse(d).some((p)=>p.name==="e2b")?0:1))'; then providers=true; break; fi
+            sleep 1
+          done
+          if [ "$providers" != true ]; then echo "::error::the server does not list the E2B provider that the New machine form offers"; exit 1; fi
+
+          # Diagnostics before any key is sent: the screen, and whatever text the window's accessibility tree gives.
+          cat > "$RUNNER_TEMP/dump.applescript" <<'OSA'
+          on run argv
+            set appPid to (item 1 of argv) as integer
+            set dump to ""
+            tell application "System Events"
+              tell (first process whose unix id is appPid)
+                set dump to "windows: " & (count of windows) & linefeed
+                try
+                  set dump to dump & "window 1 elements: " & ((name of every UI element of window 1) as text) & linefeed
+                on error errMsg
+                  set dump to dump & "window 1 elements: unavailable (" & errMsg & ")" & linefeed
+                end try
+                try
+                  set dump to dump & "window 1 text: " & ((value of every static text of entire contents of window 1) as text) & linefeed
+                on error errMsg
+                  set dump to dump & "window 1 text: unavailable (" & errMsg & ")" & linefeed
+                end try
+              end tell
+            end tell
+            return dump
+          end run
+          OSA
+          screencapture -x "$logs/smoke-macos-before.png" || true
+          osascript "$RUNNER_TEMP/dump.applescript" "$pid" > "$logs/smoke-macos-window.txt" 2>&1 || true
+
+          # The keys: bring the app to the front, then Tab to the button, Space, Tab x2, the name, Return.
+          cat > "$RUNNER_TEMP/drive.applescript" <<'OSA'
+          on run argv
+            set appPid to (item 1 of argv) as integer
+            tell application "System Events"
+              set appProc to first process whose unix id is appPid
+              set frontmost of appProc to true
+              repeat 25 times
+                if frontmost of appProc then exit repeat
+                delay 0.2
+              end repeat
+              if not (frontmost of appProc) then error "the app did not come to the front"
+              repeat 6 times
+                key code 48
+                delay 0.15
+              end repeat
+              key code 49
+              delay 0.5
+              repeat 2 times
+                key code 48
+                delay 0.15
+              end repeat
+              keystroke "ci-smoke-machine"
+              delay 0.3
+              key code 36
+            end tell
+          end run
+          OSA
+          drive_failed=false
+          osascript "$RUNNER_TEMP/drive.applescript" "$pid" > "$RUNNER_TEMP/drive.out" 2>&1 || drive_failed=true
+          drive_output=$(cat "$RUNNER_TEMP/drive.out")
+
+          # The result is the API's: GET /machines must list the machine within 30 seconds of the submit.
+          listed=false
+          for _ in $(seq 1 30); do
+            if curl -s -H "Authorization: Bearer $token" $api/machines | node -e 'let d="";process.stdin.on("data",(c)=>d+=c).on("end",()=>process.exit(JSON.parse(d).some((m)=>m.name==="ci-smoke-machine")?0:1))'; then listed=true; break; fi
+            sleep 1
+          done
+          screencapture -x "$logs/smoke-macos-after.png" || true
+          cp "$logs"/smoke-macos-*.png . || true
+          kill "$pid" || true
+          if [ "$listed" != true ]; then
+            echo "::error::the New machine dialog did not create ci-smoke-machine: GET /machines did not list it within 30 seconds"
+            echo "the keys were sent: $([ "$drive_failed" = true ] && echo "no, osascript failed" || echo "yes")"
+            echo "osascript output: ${drive_output:-none}"
+            echo "window text (from $logs/smoke-macos-window.txt):"
+            cat "$logs/smoke-macos-window.txt" || true
+            echo "screenshots: $logs/smoke-macos-before.png, $logs/smoke-macos-after.png"
+            exit 1
+          fi
+          echo "the app created the machine ci-smoke-machine: GET /machines lists it, so the server accepted the request"
+
+      - name: Collect the macOS logs
+        if: matrix.platform == 'macos' && always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          cp "$HOME/.agentbase/server.log" "$RUNNER_TEMP/logs/" 2>/dev/null || true
+          cp "$HOME/.agentbase/desktop.log" "$RUNNER_TEMP/logs/" 2>/dev/null || true
+          cp smoke-macos-*.png "$RUNNER_TEMP/logs/" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.platform == 'macos' && always()
+        with:
+          name: logs-macos
+          path: ${{ runner.temp }}/logs/*
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Install and launch the Windows app
         if: matrix.platform == 'windows'
