@@ -1,6 +1,6 @@
 # P1.1 Worker and sign-in
 
-Status: draft (2026-12-19).
+Status: done (2026-12-20).
 Depends on: [SPEC](../../SPEC.md) §3, §4. Code at `4cf110c`.
 
 ## What we build

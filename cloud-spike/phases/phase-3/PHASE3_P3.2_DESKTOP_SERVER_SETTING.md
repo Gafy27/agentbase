@@ -1,6 +1,6 @@
 # P3.2 Desktop server setting
 
-Status: draft (2026-12-19).
+Status: done (2026-12-20).
 Depends on: [SPEC](../../SPEC.md) §9, [P3.1](PHASE3_P3.1_CLI_SERVERS_AND_LOGIN.md).
 
 ## What is wrong today

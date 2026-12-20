@@ -1,6 +1,6 @@
 # P2.3 Provider keys and agent logins
 
-Status: draft (2026-12-19).
+Status: done (2026-12-20).
 Depends on: [SPEC](../../SPEC.md) §5, §6, [P2.2](PHASE2_P2.2_VAULT.md).
 
 ## What we build

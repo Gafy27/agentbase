@@ -1,6 +1,6 @@
 # P2.4 Machines on E2B
 
-Status: draft (2026-12-19).
+Status: done (2026-12-20).
 Depends on: [SPEC](../../SPEC.md) §6, §7, [P2.1](PHASE2_P2.1_ROUTES_AND_ADAPTERS.md), [P2.3](PHASE2_P2.3_PROVIDER_KEYS_AND_LOGINS.md).
 
 ## What is wrong today

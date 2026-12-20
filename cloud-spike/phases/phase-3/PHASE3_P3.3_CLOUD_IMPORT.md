@@ -1,6 +1,6 @@
 # P3.3 `agentbase cloud import`
 
-Status: draft (2026-12-19).
+Status: done (2026-12-20).
 Depends on: [SPEC](../../SPEC.md) §12, [P2.2](../phase-2/PHASE2_P2.2_VAULT.md), [P2.3](../phase-2/PHASE2_P2.3_PROVIDER_KEYS_AND_LOGINS.md), [P2.4](../phase-2/PHASE2_P2.4_MACHINES_ON_E2B.md), [P2.5](../phase-2/PHASE2_P2.5_GIT_CONNECTIONS.md), [P3.1](PHASE3_P3.1_CLI_SERVERS_AND_LOGIN.md).
 
 ## What we build

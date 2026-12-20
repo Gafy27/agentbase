@@ -1,6 +1,6 @@
 # P3.1 CLI: servers and login
 
-Status: draft (2026-12-19).
+Status: done (2026-12-20).
 Depends on: [SPEC](../../SPEC.md) §8, §9, [P1.2](../phase-1/PHASE1_P1.2_TOKENS_AND_SCOPES.md), [P2.4](../phase-2/PHASE2_P2.4_MACHINES_ON_E2B.md).
 
 ## What is wrong today

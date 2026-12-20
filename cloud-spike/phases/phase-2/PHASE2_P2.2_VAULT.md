@@ -1,6 +1,6 @@
 # P2.2 Vault on Workers
 
-Status: draft (2026-12-19).
+Status: done (2026-12-20).
 Depends on: [SPEC](../../SPEC.md) §5, [P2.1](PHASE2_P2.1_ROUTES_AND_ADAPTERS.md).
 
 ## What is wrong today

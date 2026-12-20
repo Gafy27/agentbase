@@ -1,6 +1,6 @@
 # P1.3 Sign-out and account deletion
 
-Status: draft (2026-12-19).
+Status: done (2026-12-20).
 Depends on: [SPEC](../../SPEC.md) §4, §11, [P1.2](PHASE1_P1.2_TOKENS_AND_SCOPES.md). Sandbox cleanup depends on [P2.4](../phase-2/PHASE2_P2.4_MACHINES_ON_E2B.md).
 
 ## What we build

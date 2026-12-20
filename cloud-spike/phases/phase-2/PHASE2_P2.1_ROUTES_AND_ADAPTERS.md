@@ -1,6 +1,6 @@
 # P2.1 Route table and host adapters
 
-Status: draft (2026-12-19).
+Status: done (2026-12-20).
 Depends on: [SPEC](../../SPEC.md) §3, [P1.2](../phase-1/PHASE1_P1.2_TOKENS_AND_SCOPES.md).
 
 ## What is wrong today

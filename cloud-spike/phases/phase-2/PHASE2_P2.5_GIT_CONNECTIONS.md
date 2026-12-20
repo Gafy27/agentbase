@@ -1,6 +1,6 @@
 # P2.5 Git connections
 
-Status: draft (2026-12-19).
+Status: done (2026-12-20).
 Depends on: [SPEC](../../SPEC.md) §10, [P2.2](PHASE2_P2.2_VAULT.md).
 
 ## What is wrong today

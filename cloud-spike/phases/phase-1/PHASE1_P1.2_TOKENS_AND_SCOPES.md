@@ -1,6 +1,6 @@
 # P1.2 Tokens and scopes
 
-Status: draft (2026-12-19).
+Status: done (2026-12-20).
 Depends on: [SPEC](../../SPEC.md) §4, [P1.1](PHASE1_P1.1_WORKER_AND_SIGN_IN.md).
 
 ## What we build
