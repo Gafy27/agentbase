@@ -1,6 +1,7 @@
 // What the app needs from a sandbox provider. A provider is added by writing one adapter of this shape. Agents are
 // in src/agents (agent.ts). The one process (src/api/main.ts) has no worker; this file is only the shapes.
 
+import { z } from "zod";
 import type { KeyedProvider, SandboxRecord } from "./sandbox/record.ts";
 import type { BuildLock, BuildState } from "./sandbox/provision.ts";
 import type { OpenPty } from "./sandbox/pty.ts";
@@ -61,4 +62,27 @@ export interface SandboxAdapter {
 export interface Adapters {
   /** The sandbox adapter for one provider, built from the key of one connection. Nothing here reads the environment. */
   sandbox(provider: KeyedProvider, apiKey: string): SandboxAdapter;
+}
+
+/** The store: one SQL handle, synchronous. Node: node:sqlite (src/adapters/sqlite-node.ts). Workers: Durable Object SQLite. */
+export type { Db as Store } from "./storage/store.ts";
+
+/** A job's name: lowercase words joined by `:`, `-`, `_` or `.` (`idle-check`, `turn:<id>`). */
+export const JobName = z.string().regex(/^[a-z][a-z0-9:._-]{0,127}$/, "a job name is lowercase words, at most 128 characters");
+export type JobName = z.infer<typeof JobName>;
+
+/**
+ * Work that runs later, by name, with one handler per name. A name holds one time: scheduling it again moves it.
+ * Node: setTimeout in this process (src/adapters/jobs-node.ts). Workers: one alarm per object, with the job list in a table, so a
+ * job scheduled before a restart still runs after it.
+ */
+export interface Jobs {
+  /** Registers the handler for `name`. Registering again replaces it. */
+  on(name: string, handler: () => void | Promise<void>): void;
+  /** Runs `name` at `at` (milliseconds since the epoch). A name that is already scheduled moves to the new time. */
+  schedule(name: string, at: number): void;
+  /** Drops the time of `name`, if it has one. */
+  cancel(name: string): void;
+  /** Drops every time and every handler. */
+  stop(): void;
 }

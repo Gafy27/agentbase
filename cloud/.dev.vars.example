@@ -1,0 +1,11 @@
+# Copy to .dev.vars for `npm run dev`. Every value is a placeholder: use your own WorkOS and a fresh vault key.
+# Deployed, these are `wrangler secret put` or dashboard settings (ENVIRONMENT too), never wrangler.jsonc.
+WORKOS_CLIENT_ID=client_replace_me
+WORKOS_API_KEY=sk_replace_me
+PUBLIC_URL=http://localhost:8787
+# JSON object of key id to base64 32-byte key. Generate a key with: openssl rand -base64 32
+VAULT_KEYS={"local-1":"replace-with-base64-32-bytes="}
+VAULT_KEY_ID=local-1
+ENVIRONMENT=development
+# Optional: the GitHub App Client ID for device sign-in (POST /connections/github/sign-in).
+GITHUB_APP_CLIENT_ID=Iv1.replace_me

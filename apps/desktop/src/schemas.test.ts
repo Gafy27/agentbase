@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Ades, ApiReply, CloudProvider, CloudState, Connector, DesktopSettings, Machine, PairingLink, PtyData, Subscriptions } from "./schemas.ts";
+import { Ades, ApiReply, CloudProvider, CloudState, Connector, ConnectionState, DesktopSettings, Machine, PairingLink, PtyData, Subscriptions } from "./schemas.ts";
 
 test("a connector is a git forge only when the server says so", () => {
   assert.equal(Connector.parse({ name: "gitlab", connect: "secret", git: true }).git, true);
@@ -72,4 +72,25 @@ test("the cloud state the shell sends names the mode and the account, and no tok
 test("only the two sign-in providers the project has are offered", () => {
   assert.equal(CloudProvider.parse("github"), "github");
   assert.throws(() => CloudProvider.parse("gitlab"));
+});
+
+test("the server list names a server, an https address and whether it is signed in, and holds no token", () => {
+  const state = ConnectionState.parse({
+    current: "staging",
+    servers: [
+      { name: "local", url: "http://127.0.0.1:3000", local: true, signedIn: true },
+      { name: "staging", url: "https://staging.example.com", local: false, signedIn: false },
+    ],
+    pending: false,
+    error: null,
+  });
+  assert.equal(state.current, "staging");
+  assert.equal(JSON.stringify(state).includes("token"), false);
+});
+
+test("a server name is lowercase letters, digits and dashes, and the list is never empty", () => {
+  const server = { url: "https://staging.example.com", local: false, signedIn: true };
+  assert.throws(() => ConnectionState.parse({ current: "Staging", servers: [{ name: "Staging", ...server }], pending: false, error: null }));
+  assert.throws(() => ConnectionState.parse({ current: "local", servers: [], pending: false, error: null }));
+  assert.throws(() => ConnectionState.parse({ current: "x", servers: [{ name: "x", url: "not a url", local: false, signedIn: true }], pending: false, error: null }));
 });

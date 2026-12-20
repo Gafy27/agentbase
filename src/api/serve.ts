@@ -10,7 +10,7 @@ import { createServer } from "./server.ts";
 import { Config, loadConfig } from "../config.ts";
 import { VaultKey } from "../credentials/vault.ts";
 import { sdkRouter } from "../composio/sdk.ts";
-import { open } from "../storage/store.ts";
+import { open } from "../adapters/sqlite-node.ts";
 
 /** The control plane's Composio key, from its env. Unset: the tools are off, and a launch with enabled tools says so. */
 const ComposioKey = z.string().min(1).optional();

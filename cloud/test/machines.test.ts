@@ -1,0 +1,308 @@
+// P2.4: machines on E2B. The provider is replaced by an in-memory fake, so these tests show what the Worker asks of E2B and what it
+// stores, not what E2B answers. test/live/e2b.test.ts is the test against the real provider.
+import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userObject } from "../src/access";
+import { loadSettings, vaultKeyring } from "../src/settings";
+import { sealColumn } from "../src/vault";
+
+type Listed = { id: string; state: "running" | "paused"; metadata: Record<string, string> };
+
+// The fake E2B. Every call the Worker makes is recorded, and `sandboxes` is what E2B would list.
+const fake = vi.hoisted(() => {
+  const sandboxes = new Map<string, Listed>();
+  const calls: string[] = [];
+  let seq = 0;
+  const driver = {
+    timeout: { min: 1, max: 1440 },
+    async create(_key: string, options: { metadata: Record<string, string> }) {
+      calls.push("create");
+      const id = `sbx_${++seq}`;
+      sandboxes.set(id, { id, state: "running", metadata: options.metadata });
+      return id;
+    },
+    async pause(_key: string, id: string) {
+      calls.push("pause");
+      sandboxes.get(id)!.state = "paused";
+    },
+    async resume(_key: string, id: string) {
+      calls.push("resume");
+      sandboxes.get(id)!.state = "running";
+    },
+    async destroy(_key: string, id: string) {
+      calls.push("destroy");
+      sandboxes.delete(id);
+    },
+    async list(_key: string) {
+      calls.push("list");
+      return [...sandboxes.values()];
+    },
+    async run(_key: string, id: string, command: string) {
+      calls.push(`run:${command}`);
+      if (!sandboxes.has(id)) throw new Error("gone");
+      sandboxes.get(id)!.state = "running";
+      return "ok\n";
+    },
+    isGone: () => false,
+  };
+  return { sandboxes, calls, driver };
+});
+
+vi.mock("../src/e2b", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/e2b")>()),
+  e2b: fake.driver,
+}));
+
+const ORIGIN = "http://localhost:8787";
+const WORKOS = "https://api.workos.com";
+const VERIFIER = "v".repeat(43);
+const E2B_KEY = "e2b_NOTAREALKEY_0123456789abcdef0123456789";
+
+beforeEach(() => {
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fake.sandboxes.clear();
+  fake.calls.length = 0;
+});
+afterEach(() => {
+  fetchMock.deactivate();
+  vi.restoreAllMocks();
+});
+
+async function signIn(user: string): Promise<string> {
+  fetchMock
+    .get(WORKOS)
+    .intercept({ path: "/user_management/authenticate", method: "POST" })
+    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
+  const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+  });
+  return ((await res.json()) as { session: string }).session;
+}
+
+function call(token: string, method: string, path: string, body?: unknown) {
+  return SELF.fetch(`${ORIGIN}${path}`, {
+    method,
+    headers: { authorization: `Bearer ${token}`, ...(body !== undefined && { "content-type": "application/json" }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+/** Saves an E2B key straight into the user's object, sealed the way POST /providers seals it. The route itself is tested elsewhere. */
+async function saveKey(user: string, key = E2B_KEY, name = "default"): Promise<void> {
+  const keyring = vaultKeyring(loadSettings(env));
+  const sealed = sealColumn(keyring, key);
+  await runInDurableObject(userObject(env, user), (_instance, state) => {
+    state.storage.sql.exec(
+      "INSERT INTO sandbox_connections (user_id, provider, name, sealed, key_id) VALUES (?, 'e2b', ?, ?, ?)",
+      user,
+      name,
+      new Uint8Array(sealed.sealed),
+      sealed.key_id,
+    );
+  });
+}
+
+async function createMachine(token: string, name: string, extra: object = {}) {
+  const res = await call(token, "POST", "/machines", { name, ...extra });
+  return { res, body: (await res.json()) as Record<string, unknown> };
+}
+
+describe("machine records", () => {
+  it("creating a machine makes no sandbox: the sandbox is created on first use", async () => {
+    const token = await signIn("USER_CREATE");
+    const { res, body } = await createMachine(token, "dev");
+    expect(res.status).toBe(201);
+    expect(body).toMatchObject({ name: "dev", provider: "e2b", state: null, timeout_minutes: 30 });
+    expect(Object.keys(body)).not.toContain("provider_sandbox_id");
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("a name the user already has on a live machine is a 409", async () => {
+    const token = await signIn("USER_DUP");
+    await createMachine(token, "dup");
+    expect((await createMachine(token, "dup")).res.status).toBe(409);
+  });
+
+  it("device is not a provider the cloud runs yet: 400", async () => {
+    const token = await signIn("USER_DEVICE");
+    expect((await createMachine(token, "laptop", { provider: "device" })).res.status).toBe(400);
+  });
+
+  it("a timeout outside E2B's limits is a 400 that names the field", async () => {
+    const token = await signIn("USER_TIMEOUT");
+    const res = await createMachine(token, "long", { timeout_minutes: 1441 });
+    expect(res.res.status).toBe(400);
+    expect(res.body.error).toBe("invalid request: timeout_minutes");
+  });
+
+  it("a machine name must be a slug", async () => {
+    const token = await signIn("USER_SLUG");
+    expect((await createMachine(token, "Not A Slug")).res.status).toBe(400);
+  });
+
+  it("a machines:read token cannot create a machine", async () => {
+    const owner = await signIn("USER_SCOPE");
+    const made = await call(owner, "POST", "/tokens", { name: "reader", scopes: ["machines:read"] });
+    const reader = ((await made.json()) as { token: string }).token;
+    expect((await call(reader, "POST", "/machines", { name: "nope" })).status).toBe(403);
+  });
+
+  it("another user's machine is not found", async () => {
+    const owner = await signIn("USER_OWNER");
+    const other = await signIn("USER_OTHER");
+    const { body } = await createMachine(owner, "private");
+    expect((await call(other, "GET", `/machines/${body.id}`)).status).toBe(404);
+    expect(await (await call(other, "GET", "/machines")).json()).toEqual([]);
+  });
+
+  it("a new machine has no sessions", async () => {
+    const token = await signIn("USER_SESSIONS");
+    const { body } = await createMachine(token, "fresh");
+    const res = await call(token, "GET", `/machines/${body.id}/sessions`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([]);
+  });
+});
+
+describe("sandbox lifecycle", () => {
+  it("check without a saved E2B key is a 409, and nothing is created", async () => {
+    const token = await signIn("USER_NOKEY");
+    const { body } = await createMachine(token, "keyless");
+    const res = await call(token, "POST", `/machines/${body.id}/check`);
+    expect(res.status).toBe(409);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("check creates the sandbox once, runs echo ok, and tags the sandbox with the machine", async () => {
+    const token = await signIn("USER_CHECK");
+    await saveKey("USER_CHECK");
+    const { body } = await createMachine(token, "box");
+
+    const first = await (await call(token, "POST", `/machines/${body.id}/check`)).json();
+    expect(first).toMatchObject({ id: body.id, state: "running", ok: true });
+    expect(fake.calls).toEqual(["create", "run:echo ok"]);
+    const [sandbox] = [...fake.sandboxes.values()];
+    expect(sandbox.metadata).toEqual({ agentbase_machine: body.id });
+
+    await call(token, "POST", `/machines/${body.id}/check`);
+    expect(fake.calls.filter((c) => c === "create")).toHaveLength(1);
+  });
+
+  it("pause and resume move the sandbox between paused and running, and repeating a pause changes nothing", async () => {
+    const token = await signIn("USER_PAUSE");
+    await saveKey("USER_PAUSE");
+    const { body } = await createMachine(token, "cycle");
+    await call(token, "POST", `/machines/${body.id}/check`);
+
+    const paused = await (await call(token, "POST", `/machines/${body.id}/pause`)).json();
+    expect(paused).toMatchObject({ state: "paused" });
+    await call(token, "POST", `/machines/${body.id}/pause`);
+    expect(fake.calls.filter((c) => c === "pause")).toHaveLength(1);
+
+    const resumed = await (await call(token, "POST", `/machines/${body.id}/resume`)).json();
+    expect(resumed).toMatchObject({ state: "running" });
+    expect(fake.calls).toContain("resume");
+  });
+
+  it("delete destroys the sandbox first, then hides the machine", async () => {
+    const token = await signIn("USER_DELETE");
+    await saveKey("USER_DELETE");
+    const { body } = await createMachine(token, "gone");
+    await call(token, "POST", `/machines/${body.id}/check`);
+
+    const res = await call(token, "DELETE", `/machines/${body.id}`);
+    expect(res.status).toBe(200);
+    expect(fake.sandboxes.size).toBe(0);
+    expect((await call(token, "GET", `/machines/${body.id}`)).status).toBe(404);
+    expect(await (await call(token, "GET", "/machines")).json()).toEqual([]);
+  });
+
+  it("a machine with a sandbox is kept when the provider refuses the destroy", async () => {
+    const token = await signIn("USER_KEEP");
+    await saveKey("USER_KEEP");
+    const { body } = await createMachine(token, "keep");
+    await call(token, "POST", `/machines/${body.id}/check`);
+    const destroy = fake.driver.destroy;
+    fake.driver.destroy = async () => {
+      throw new Error("refused");
+    };
+    try {
+      expect((await call(token, "DELETE", `/machines/${body.id}`)).status).toBe(502);
+      expect((await call(token, "GET", `/machines/${body.id}`)).status).toBe(200);
+    } finally {
+      fake.driver.destroy = destroy;
+    }
+  });
+});
+
+describe("provider state on a cold object", () => {
+  it("a read takes the state the provider reports, and a later read does not ask again", async () => {
+    const token = await signIn("USER_SYNC");
+    await saveKey("USER_SYNC");
+    const { body } = await createMachine(token, "synced");
+    await call(token, "POST", `/machines/${body.id}/check`);
+
+    // The provider paused the sandbox on its own, for example at its timeout.
+    for (const sandbox of fake.sandboxes.values()) sandbox.state = "paused";
+    fake.calls.length = 0;
+
+    const [machine] = (await (await call(token, "GET", "/machines")).json()) as Record<string, unknown>[];
+    expect(machine).toMatchObject({ id: body.id, state: "paused" });
+    expect(fake.calls).toEqual(["list"]);
+
+    await call(token, "GET", "/machines");
+    expect(fake.calls).toEqual(["list"]);
+  });
+
+  it("when the provider cannot be read, the list still answers and the next request reads again", async () => {
+    const token = await signIn("USER_UNREADABLE");
+    await saveKey("USER_UNREADABLE");
+    const { body } = await createMachine(token, "stored");
+    await call(token, "POST", `/machines/${body.id}/check`);
+
+    const list = fake.driver.list;
+    fake.driver.list = async () => {
+      throw new Error("unreachable");
+    };
+    try {
+      const [machine] = (await (await call(token, "GET", "/machines")).json()) as Record<string, unknown>[];
+      expect(machine).toMatchObject({ id: body.id, state: "running" });
+    } finally {
+      fake.driver.list = list;
+    }
+
+    // The claim was given back, so this read reaches the provider again.
+    fake.calls.length = 0;
+    await call(token, "GET", "/machines");
+    expect(fake.calls).toEqual(["list"]);
+  });
+
+  it("a machine the provider no longer lists is destroyed", async () => {
+    const token = await signIn("USER_VANISHED");
+    await saveKey("USER_VANISHED");
+    const { body } = await createMachine(token, "vanished");
+    await call(token, "POST", `/machines/${body.id}/check`);
+    fake.sandboxes.clear();
+
+    expect(await (await call(token, "GET", "/machines")).json()).toEqual([]);
+    expect((await call(token, "GET", `/machines/${body.id}`)).status).toBe(404);
+  });
+});
+
+describe("catalogues", () => {
+  it("lists E2B with its timeout limits", async () => {
+    const token = await signIn("USER_CATALOG");
+    const res = await call(token, "GET", "/sandbox-providers");
+    expect(await res.json()).toEqual([{ name: "e2b", timeout_minutes: { min: 1, max: 1440 } }]);
+  });
+
+  it("lists the agents with the names the local API uses", async () => {
+    const token = await signIn("USER_AGENTS");
+    const agents = (await (await call(token, "GET", "/agents")).json()) as { name: string; provider: string }[];
+    expect(agents.map((agent) => agent.name)).toEqual(["claude-code", "codex", "grok"]);
+    expect(agents.map((agent) => agent.provider)).toEqual(["anthropic", "openai", "xai"]);
+  });
+});

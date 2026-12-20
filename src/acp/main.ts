@@ -5,7 +5,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { settings } from "../cli/config.ts";
+import { settings } from "../cli/servers.ts";
 import { SandboxId } from "../sandbox/record.ts";
 import { createAdapter } from "./core/adapter.ts";
 import { createRpc } from "./core/rpc.ts";
@@ -45,7 +45,7 @@ export async function acp(args: string[]): Promise<void> {
     process.exitCode = await check(machine, process.cwd());
     return;
   }
-  const { config, url, token } = settings();
+  const { config, url, token } = await settings();
 
   const logFile = join(config.dataDir, "logs", `acp-${machine}.log`);
   mkdirSync(dirname(logFile), { recursive: true, mode: 0o700 });

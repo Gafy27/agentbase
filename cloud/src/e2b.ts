@@ -1,0 +1,79 @@
+// The E2B sandbox driver (P2.4). Every call takes the key the Worker opened from the vault; nothing is read from the environment.
+// Sandboxes are created with onTimeout "pause", so an idle one pauses (and keeps its memory) instead of dying.
+import { z } from "zod";
+
+/** E2B's own lifetime limits for a sandbox, in minutes. A machine's idle timeout must fall inside them. */
+export const E2B_TIMEOUT = { min: 1, max: 1440 } as const;
+export const E2B_TIMEOUT_MINUTES = z.number().int().min(E2B_TIMEOUT.min).max(E2B_TIMEOUT.max);
+
+/** The deadline of one provider call. The SDK sets none of its own, and a call left waiting holds the request. */
+const CALL_MS = 60_000;
+
+/** The sandbox states E2B reports. Anything else is not listed. */
+export type ListedState = "running" | "paused";
+
+/** The E2B SDK loads on first use. Its node:os import does not load in the test pool, so a top-level import would break every test. */
+const sdk = () => import("e2b");
+
+/** The error names the SDK gives a sandbox that does not exist (SandboxNotFoundError is a NotFoundError, under its own name). */
+const GONE = new Set(["NotFoundError", "SandboxNotFoundError"]);
+
+export interface SandboxDriver {
+  /** The idle timeout a machine on this provider may set, in minutes. */
+  timeout: { readonly min: number; readonly max: number };
+  /** Creates a sandbox and returns its id. The metadata names the machine, so a listing can find it. */
+  create(apiKey: string, options: { image?: string; timeoutMinutes: number; metadata: Record<string, string> }): Promise<string>;
+  pause(apiKey: string, sandboxId: string): Promise<void>;
+  /** Connecting to a paused sandbox resumes it. */
+  resume(apiKey: string, sandboxId: string, timeoutMinutes: number): Promise<void>;
+  /** Destroys a sandbox. A sandbox that is already gone counts as destroyed. */
+  destroy(apiKey: string, sandboxId: string): Promise<void>;
+  list(apiKey: string): Promise<{ id: string; state: ListedState; metadata: Record<string, string> }[]>;
+  /** Runs a command and returns its stdout. The sandbox is resumed first if it is paused. */
+  run(apiKey: string, sandboxId: string, command: string, timeoutMinutes: number): Promise<string>;
+  /** True for the provider's error that says the sandbox no longer exists. */
+  isGone(err: unknown): boolean;
+}
+
+export const e2b: SandboxDriver = {
+  timeout: E2B_TIMEOUT,
+  async create(apiKey, { image, timeoutMinutes, metadata }) {
+    const { Sandbox } = await sdk();
+    const options = { apiKey, metadata, timeoutMs: timeoutMinutes * 60_000, lifecycle: { onTimeout: "pause" as const } };
+    const sandbox = image ? await Sandbox.create(image, options) : await Sandbox.create(options);
+    return sandbox.sandboxId;
+  },
+  async pause(apiKey, sandboxId) {
+    const { Sandbox } = await sdk();
+    await Sandbox.pause(sandboxId, { apiKey });
+  },
+  async resume(apiKey, sandboxId, timeoutMinutes) {
+    const { Sandbox } = await sdk();
+    await Sandbox.connect(sandboxId, { apiKey, timeoutMs: timeoutMinutes * 60_000 });
+  },
+  async destroy(apiKey, sandboxId) {
+    const { Sandbox } = await sdk();
+    try {
+      await Sandbox.kill(sandboxId, { apiKey });
+    } catch (err) {
+      if (!e2b.isGone(err)) throw err;
+    }
+  },
+  async list(apiKey) {
+    const { Sandbox } = await sdk();
+    const pages = Sandbox.list({ apiKey });
+    const all: { id: string; state: ListedState; metadata: Record<string, string> }[] = [];
+    while (pages.hasNext) {
+      for (const info of await pages.nextItems({ requestTimeoutMs: CALL_MS })) {
+        all.push({ id: info.sandboxId, state: info.state, metadata: info.metadata });
+      }
+    }
+    return all;
+  },
+  async run(apiKey, sandboxId, command, timeoutMinutes) {
+    const { Sandbox } = await sdk();
+    const sandbox = await Sandbox.connect(sandboxId, { apiKey, timeoutMs: timeoutMinutes * 60_000 });
+    return (await sandbox.commands.run(command, { requestTimeoutMs: CALL_MS, timeoutMs: CALL_MS })).stdout;
+  },
+  isGone: (err) => err instanceof Error && GONE.has(err.name),
+};

@@ -7,7 +7,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { z } from "zod";
 import type { Method } from "./api/client.ts";
 import { EVENTS } from "./constants.ts";
-import { ApiReply, CloudProvider, CloudState, DesktopSettings, PtyData, PtyExit, SelectMachine } from "./schemas.ts";
+import { ApiReply, CloudProvider, CloudState, ConnectionState, DesktopSettings, PtyData, PtyExit, SelectMachine, ServerName } from "./schemas.ts";
 
 /** Calls a shell command, with its reply checked. A refused call is an Error with the shell's message. */
 async function call<T>(command: string, args: Record<string, unknown>, reply: z.ZodType<T>): Promise<T> {
@@ -39,6 +39,16 @@ export const cloudSignIn = (provider: CloudProvider) => call("cloud_sign_in", { 
 export const cloudSignOut = () => call("cloud_sign_out", {}, z.null());
 export async function listenCloudState(onState: (state: CloudState) => void): Promise<UnlistenFn> {
   return listen(EVENTS.cloud, (e) => onState(CloudState.parse(e.payload)));
+}
+
+/** The servers the app can use, and which one is in use. */
+export const connectionState = () => call("connection_state", {}, ConnectionState);
+/** Makes a server the one in use: the terminals open on the old one close, and the machine list reloads. */
+export const connectionUse = (name: string) => call("connection_use", { name: ServerName.parse(name) }, z.null());
+/** Opens the browser at a server's sign-in; the shell takes the tokens when the browser returns. */
+export const connectionSignIn = (name: string) => call("connection_sign_in", { name: ServerName.parse(name) }, z.null());
+export async function listenConnections(onState: (state: ConnectionState) => void): Promise<UnlistenFn> {
+  return listen(EVENTS.connections, (e) => onState(ConnectionState.parse(e.payload)));
 }
 
 /** The tray's API state and sandboxes. It is the app's own summary, so the shell only shows it. */

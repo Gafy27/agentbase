@@ -238,6 +238,8 @@ export const Config = z
         idleCheckSeconds: Positive.default(60),
         /** How long the CLI waits before it reattaches to a session whose connection dropped. */
         reattachSeconds: Positive.default(3),
+        /** How long `agentbase login` waits for the browser to come back to the CLI (src/cli/servers.ts). */
+        signInSeconds: Positive.default(300),
         /** The turn pump (src/agent/turns.ts): its first wait after a poll that read nothing, the longest wait, and the factor each wait grows by. */
         turnPollMs: Positive.default(250),
         turnPollMaxMs: Positive.default(5000),

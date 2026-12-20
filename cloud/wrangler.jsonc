@@ -1,0 +1,22 @@
+{
+  // Worker name and bindings only. Routes, custom domains and account settings come from the Cloudflare dashboard,
+  // and settings (see src/settings.ts) come from `wrangler secret put` or the dashboard, never from this file.
+  "name": "agentbase-cloud",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "name": "USER", "class_name": "User" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User"] }],
+  "env": {
+    "staging": {
+      "durable_objects": { "bindings": [{ "name": "USER", "class_name": "User" }] },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User"] }],
+    },
+    "production": {
+      "durable_objects": { "bindings": [{ "name": "USER", "class_name": "User" }] },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User"] }],
+    },
+  },
+}
