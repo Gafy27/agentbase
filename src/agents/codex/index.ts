@@ -4,6 +4,7 @@
 import { quote } from "../../sandbox/shell.ts";
 import { nativeDir } from "../paths.ts";
 import { instructionText, type AgentProvider, type HarnessSpec, type Launch } from "../agent.ts";
+import { CODEX_MODELS } from "../models.ts";
 import { AUTH_FILE, fromApiKey, kindOf, localLogin, parseAuth, refreshDue, refreshLogin, tokenOf } from "./login.ts";
 
 /** The file Codex reads its config from, in its home (CODEX_HOME). Its MCP servers are the `mcp_servers` tables in it. */
@@ -31,17 +32,7 @@ export const codex: AgentProvider = {
   binary: "codex",
   dir: DIR,
   home: { env: "CODEX_HOME", dir: ".codex" },
-  // The models the local Codex lists as selectable, in its own order (its models cache).
-  models: [
-    { id: "gpt-6.1-terra", name: "GPT-6.1 Terra" },
-    { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
-    { id: "gpt-6-astra", name: "GPT-6 Astra" },
-    { id: "gpt-6-sol", name: "GPT-6 Sol" },
-    { id: "gpt-6-luna", name: "GPT-6 Luna" },
-    { id: "gpt-5.6-sol", name: "GPT-5.6 Sol" },
-    { id: "gpt-5.6-terra", name: "GPT-5.6 Terra" },
-    { id: "gpt-5.6-luna", name: "GPT-5.6 Luna" },
-  ],
+  models: CODEX_MODELS,
   login: {
     provider: "openai",
     file: AUTH_FILE,

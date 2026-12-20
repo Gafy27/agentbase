@@ -2,15 +2,14 @@
 // self-managed instance; default https://gitlab.com. Tool access to GitLab is Composio's, not this connector's.
 
 import { defineConnector } from "../definition.ts";
+import { GITLAB_FIELDS } from "../fields.ts";
 import { GitLabOptions, gitlabHooks } from "./hooks.ts";
 
 export default defineConnector({
   name: "gitlab",
   env: {},
   connect: "secret",
-  fields: [
-    { name: "base_url", label: "GitLab base URL (default https://gitlab.com)", secret: false },
-  ],
+  fields: GITLAB_FIELDS,
   options: GitLabOptions,
   defaults: {},
   unit: "key",

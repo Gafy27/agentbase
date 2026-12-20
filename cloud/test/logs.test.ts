@@ -12,7 +12,9 @@ vi.mock("../src/e2b", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/e2b")>()),
   e2b: {
     timeout: { min: 1, max: 1440 },
+    sizes: { fixed: true },
     async create() {
+      if (failing.message) throw new Error(failing.message);
       return "sbx_log";
     },
     async pause() {},
@@ -22,7 +24,7 @@ vi.mock("../src/e2b", async (importOriginal) => ({
       return [];
     },
     async run() {
-      throw new Error(failing.message);
+      return "";
     },
     isGone: () => false,
   },
@@ -116,14 +118,14 @@ describe("logs (P6.2)", () => {
     const user = `user_01LOG${crypto.randomUUID().replace(/-/g, "")}`;
     const token = await signIn(user);
     await saveKey(user);
-    const made = (await (await call(token, "POST", "/machines", { name: "logs" })).json()) as { id: string };
+    const made = (await (await call(token, "POST", "/machines", { provider: "e2b", name: "logs" })).json()) as { name: string };
     failing.message = "provider said: nothing secret here";
 
-    const res = await call(token, "POST", `/machines/${made.id}/check`);
+    const res = await call(token, "POST", `/machines/${made.name}/resume`);
     expect(res.status).toBe(502);
     const errors = logged().filter((line) => line.level === "error");
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toMatchObject({ event: "server_error", route: "/machines/:id/check", status: 502, user_id: user });
+    expect(errors[0]).toMatchObject({ event: "server_error", route: "POST /machines/:id/resume", status: 502, user_id: user });
     expect(errors[0].request_id).toBe(res.headers.get("x-request-id"));
   });
 
@@ -131,10 +133,10 @@ describe("logs (P6.2)", () => {
     const user = `user_01SEC${crypto.randomUUID().replace(/-/g, "")}`;
     const token = await signIn(user);
     await saveKey(user);
-    const made = (await (await call(token, "POST", "/machines", { name: "secrets" })).json()) as { id: string };
+    const made = (await (await call(token, "POST", "/machines", { provider: "e2b", name: "secrets" })).json()) as { name: string };
     failing.message = SECRETS.join(" and ");
 
-    expect((await call(token, "POST", `/machines/${made.id}/check`)).status).toBe(502);
+    expect((await call(token, "POST", `/machines/${made.name}/resume`)).status).toBe(502);
     const everything = lines.join("\n");
     for (const secret of SECRETS) expect(everything).not.toContain(secret);
     expect(everything).not.toContain(E2B_KEY);

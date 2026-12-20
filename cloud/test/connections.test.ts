@@ -77,7 +77,7 @@ function pollAnswers(body: object, status = 200) {
 async function startGitHubSignIn(session: string) {
   deviceCodeAnswers();
   const res = await call(session, "POST", "/connections/github/sign-in", {});
-  return { res, body: (await res.json()) as { id: string; user_code: string; interval: number } };
+  return { res, body: (await res.json()) as { flow: string; user_code: string; interval: number } };
 }
 
 describe("pasted keys", () => {
@@ -93,7 +93,7 @@ describe("pasted keys", () => {
     const text = await listed.text();
     expect(listed.status).toBe(200);
     expect(text).not.toContain(GITHUB_KEY);
-    expect(JSON.parse(text).connections).toEqual([
+    expect(JSON.parse(text)).toEqual([
       expect.objectContaining({ connector: "github", account: "", access: "read", broken: null, expires_at: null }),
     ]);
 
@@ -145,8 +145,8 @@ describe("pasted keys", () => {
     const { user, session } = await newUser();
     const { id } = (await (await call(session, "POST", "/connections", { connector: "github", key: GITHUB_KEY })).json()) as { id: string };
     const gone = await call(session, "DELETE", `/connections/${id}`);
-    expect(gone.status).toBe(200);
-    expect(await gone.json()).toEqual({ deleted: true, id });
+    expect(gone.status).toBe(204);
+    expect(await gone.text()).toBe("");
     expect(await rowsOf(user, "connections")).toHaveLength(0);
     expect((await call(session, "DELETE", `/connections/${id}`)).status).toBe(404);
   });
@@ -157,11 +157,11 @@ describe("connectors", () => {
     const { session } = await newUser();
     const res = await call(session, "GET", "/connectors");
     expect(res.status).toBe(200);
-    const { connectors } = (await res.json()) as { connectors: Array<{ name: string; fields: string[]; sign_in?: { app_client_id: string } }> };
+    const connectors = (await res.json()) as Array<{ name: string; fields?: { name: string }[]; sign_in?: { app_client_id: string } }>;
     expect(connectors.map((c) => c.name)).toEqual(["github", "gitlab", "bitbucket"]);
     expect(connectors.find((c) => c.name === "github")).toMatchObject({ sign_in: { app_client_id: "Iv1.testclient" } });
     expect(connectors.find((c) => c.name === "gitlab")?.sign_in).toBeUndefined();
-    expect(connectors.find((c) => c.name === "bitbucket")?.fields).toEqual(["base_url", "username"]);
+    expect(connectors.find((c) => c.name === "bitbucket")?.fields?.map((field) => field.name)).toEqual(["base_url", "username"]);
   });
 });
 
@@ -169,7 +169,7 @@ describe("GitHub device sign-in", () => {
   it("starts with a sealed device code, and a sign-in for a connector that cannot sign in is 404", async () => {
     const { user, session } = await newUser();
     const { res, body } = await startGitHubSignIn(session);
-    expect(res.status).toBe(201);
+    expect(res.status).toBe(200);
     expect(body).toMatchObject({ user_code: "WDJB-MJHT", interval: 5 });
     expect(JSON.stringify(body)).not.toContain(DEVICE_CODE);
 
@@ -195,11 +195,11 @@ describe("GitHub device sign-in", () => {
     const { session } = await newUser();
     const { body } = await startGitHubSignIn(session);
     pollAnswers({ error: "authorization_pending" });
-    const first = await call(session, "GET", `/connections/sign-ins/${body.id}`);
+    const first = await call(session, "POST", `/connections/sign-ins/${body.flow}`);
     expect(await first.json()).toEqual({ state: "pending", interval: 5 });
 
     // No GitHub mock is left: an asked GitHub would fail the request with 502.
-    const second = await call(session, "GET", `/connections/sign-ins/${body.id}`);
+    const second = await call(session, "POST", `/connections/sign-ins/${body.flow}`);
     expect(second.status).toBe(200);
     expect(await second.json()).toEqual({ state: "pending", interval: 5 });
   });
@@ -208,7 +208,7 @@ describe("GitHub device sign-in", () => {
     const { user, session } = await newUser();
     const { body } = await startGitHubSignIn(session);
     pollAnswers({ error: "slow_down", interval: 9 });
-    const res = await call(session, "GET", `/connections/sign-ins/${body.id}`);
+    const res = await call(session, "POST", `/connections/sign-ins/${body.flow}`);
     expect(await res.json()).toEqual({ state: "pending", interval: 9 });
     const [row] = await rowsOf(user, "sign_ins");
     expect(row.interval_seconds).toBe(9);
@@ -220,13 +220,13 @@ describe("GitHub device sign-in", () => {
 
     // The first poll is still pending. The object then sleeps: nothing is in memory, only the sign_ins row.
     pollAnswers({ error: "authorization_pending" });
-    await call(session, "GET", `/connections/sign-ins/${body.id}`);
-    await rewindSignIn(user, body.id, { next_at: PAST });
+    await call(session, "POST", `/connections/sign-ins/${body.flow}`);
+    await rewindSignIn(user, body.flow, { next_at: PAST });
 
     // Later, GitHub approves. The token is read with the new token for the account's login.
     pollAnswers({ access_token: ACCESS, expires_in: 28800, refresh_token: REFRESH, token_type: "bearer" });
     fetchMock.get(GITHUB_API).intercept({ path: "/user", method: "GET" }).reply(200, { login: "octo" });
-    const res = await call(session, "GET", `/connections/sign-ins/${body.id}`);
+    const res = await call(session, "POST", `/connections/sign-ins/${body.flow}`);
     const answer = (await res.json()) as { state: string; id: string; connector: string; login: string };
     expect(res.status).toBe(200);
     expect(answer).toMatchObject({ state: "connected", connector: "github", login: "octo" });
@@ -247,14 +247,14 @@ describe("GitHub device sign-in", () => {
 
     // The finished sign-in is gone, and the connection is the only copy.
     expect(await rowsOf(user, "sign_ins")).toHaveLength(0);
-    expect((await call(session, "GET", `/connections/sign-ins/${body.id}`)).status).toBe(404);
+    expect((await call(session, "POST", `/connections/sign-ins/${body.flow}`)).status).toBe(404);
   });
 
   it("a denied sign-in is reported and removed", async () => {
     const { user, session } = await newUser();
     const { body } = await startGitHubSignIn(session);
     pollAnswers({ error: "access_denied" });
-    const res = await call(session, "GET", `/connections/sign-ins/${body.id}`);
+    const res = await call(session, "POST", `/connections/sign-ins/${body.flow}`);
     expect(await res.json()).toEqual({ state: "denied" });
     expect(await rowsOf(user, "sign_ins")).toHaveLength(0);
   });
@@ -262,8 +262,8 @@ describe("GitHub device sign-in", () => {
   it("a sign-in past its ten minutes is expired without asking GitHub", async () => {
     const { user, session } = await newUser();
     const { body } = await startGitHubSignIn(session);
-    await rewindSignIn(user, body.id, { expires_at: PAST });
-    const res = await call(session, "GET", `/connections/sign-ins/${body.id}`);
+    await rewindSignIn(user, body.flow, { expires_at: PAST });
+    const res = await call(session, "POST", `/connections/sign-ins/${body.flow}`);
     expect(await res.json()).toEqual({ state: "expired" });
     expect(await rowsOf(user, "sign_ins")).toHaveLength(0);
   });
@@ -272,14 +272,14 @@ describe("GitHub device sign-in", () => {
     const started = await newUser();
     const other = await newUser();
     const { body } = await startGitHubSignIn(started.session);
-    const res = await call(other.session, "GET", `/connections/sign-ins/${body.id}`);
+    const res = await call(other.session, "POST", `/connections/sign-ins/${body.flow}`);
     expect(res.status).toBe(404);
     expect(await rowsOf(started.user, "sign_ins")).toHaveLength(1);
   });
 
   it("an answer with no sign-in id is 404", async () => {
     const { session } = await newUser();
-    const res = await call(session, "GET", "/connections/sign-ins/00000000-0000-0000-0000-000000000000");
+    const res = await call(session, "POST", "/connections/sign-ins/00000000-0000-0000-0000-000000000000");
     expect(res.status).toBe(404);
   });
 });

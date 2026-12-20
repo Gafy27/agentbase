@@ -2,13 +2,13 @@
 // machine's page: a paired app is installed and paired here, a terminal ADE is started in a terminal over the same command `apps/ade` runs.
 
 import { useState, type FormEvent } from "react";
-import { z } from "zod";
 import { api } from "../api/index.ts";
-import { seg } from "../api/client.ts";
 import { ADE_MODULE, NODE_COMMAND } from "../constants.ts";
 import { desktopSettings, openExternal } from "../tauri.ts";
 import { useLoad } from "../hooks.ts";
-import { Ades, Machine, PairingLink, SandboxSizes, type Ade, type Machine as MachineT, type PairAde, type SandboxSizes as Sizes, type TerminalAde } from "../schemas.ts";
+import type { Ade, PairAde, TerminalAde } from "../../../../src/contract/ades.ts";
+import type { Machine as MachineT, MachineCreate } from "../../../../src/contract/machines.ts";
+import type { SandboxProvider } from "../../../../src/contract/providers.ts";
 import { Button, Dialog, Logo, Notice, Status } from "../components/ui.tsx";
 import { Terminal } from "../components/Terminal.tsx";
 import { E2bField } from "../components/E2bField.tsx";
@@ -24,7 +24,7 @@ export function MachinesView({ machines, selected, onSelect, onChanged }: Props)
   const [creating, setCreating] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
   // Reloaded with each machines refresh (App.tsx polls every POLL_MS), so the list fills in when the API comes up after the app.
-  const ades = useLoad(() => api.call("GET", "/ades", Ades), [machines.data]);
+  const ades = useLoad(() => api.call("GET /ades"), [machines.data]);
   const current = machines.data?.find((m) => m.name === selected);
   if (current) {
     return (
@@ -76,7 +76,7 @@ export function MachinesView({ machines, selected, onSelect, onChanged }: Props)
 
 function CreateMachine({ onCreated }: { onCreated: () => void }) {
   const [error, setError] = useState<string | undefined>();
-  const sizes = useLoad(() => api.call("GET", "/sandbox-providers", SandboxSizes), []);
+  const sizes = useLoad(() => api.call("GET /sandbox-providers"), []);
   const names = (sizes.data ?? []).map((p) => p.name);
   const [picked, setProvider] = useState<string>("");
   const provider = picked || names[0] || "";
@@ -85,16 +85,17 @@ function CreateMachine({ onCreated }: { onCreated: () => void }) {
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const data = new FormData(e.currentTarget);
-    const body: Record<string, unknown> = { name: String(data.get("name")).trim(), provider };
-    // A pair is "cpu-memory" from the list; a range takes two numbers, both or neither (the server says which is missing).
+    const body: MachineCreate = { name: String(data.get("name")).trim(), provider };
+    // A pair is "cpu-memory" from the list; a range takes two numbers, both or neither (the server says which is missing). A fixed size
+    // (E2B) shows no size fields, so none is sent.
     const pair = String(data.get("pair") ?? "");
     if (pair) [body.cpu, body.memory_gib] = pair.split("-").map(Number);
-    for (const key of ["cpu", "memory_gib"]) {
-      const value = String(data.get(key) ?? "").trim();
-      if (value) body[key] = Number(value);
-    }
+    const cpu = String(data.get("cpu") ?? "").trim();
+    if (cpu) body.cpu = Number(cpu);
+    const memory = String(data.get("memory_gib") ?? "").trim();
+    if (memory) body.memory_gib = Number(memory);
     try {
-      await api.call("POST", "/machines", Machine, body);
+      await api.call("POST /machines", { body });
       onCreated();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -120,7 +121,7 @@ function CreateMachine({ onCreated }: { onCreated: () => void }) {
 }
 
 /** The size inputs the provider allows: a list of cpu and memory pairs, two ranges, or nothing for a fixed size. */
-function SizeFields({ rule }: { rule: Sizes[number]["sizes"] | undefined }) {
+function SizeFields({ rule }: { rule: SandboxProvider["sizes"] | undefined }) {
   if (!rule) return null;
   if ("pairs" in rule) {
     return (
@@ -180,7 +181,9 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
   async function power(action: "pause" | "resume") {
     setPowering(true);
     try {
-      await api.call("POST", `/machines/${seg(machine.name)}/${action}`, Machine);
+      await (action === "pause"
+        ? api.call("POST /machines/:id/pause", { params: { id: machine.name } })
+        : api.call("POST /machines/:id/resume", { params: { id: machine.name } }));
       setError(undefined);
       onChanged();
     } catch (err) {
@@ -193,7 +196,7 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
   async function remove() {
     const listed = stillListed(machine, ades);
     try {
-      await api.call("DELETE", `/machines/${seg(machine.name)}`, z.null());
+      await api.call("DELETE /machines/:id", { params: { id: machine.name } });
       onDeleted(listed);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -206,7 +209,9 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
     setError(undefined);
     setCopied(false);
     try {
-      const reply = await api.call("POST", `/machines/${seg(machine.name)}/${kind}`, PairingLink, { ade: ade.name });
+      const reply = await (kind === "install-ade"
+        ? api.call("POST /machines/:id/install-ade", { params: { id: machine.name }, body: { ade: ade.name } })
+        : api.call("POST /machines/:id/pair-ade", { params: { id: machine.name }, body: { ade: ade.name } }));
       onChanged();
       if (ade.pasteInto) {
         // An ADE that does not open its own pairing links from the system (Orca) takes the link pasted into its own settings.

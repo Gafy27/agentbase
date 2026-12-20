@@ -7,6 +7,7 @@ import { type AgentProvider, type HarnessSpec, type HeadlessRun, type Launch } f
 import { CREDENTIALS_FILE, kindOf, localLogin, parseCredentials } from "./login.ts";
 import { allowedWithoutAsking, CLAUDE_MODE, ClaudeMode } from "./policy.ts";
 import { createNormalizer, toolKindOf } from "./stream.ts";
+import { CLAUDE_MODELS } from "../models.ts";
 
 const HEADLESS: HeadlessRun = {
   allowedWithoutAsking,
@@ -37,11 +38,7 @@ export const claudeCode: AgentProvider = {
   binary: "claude",
   dir: "claude",
   home: { env: "CLAUDE_CONFIG_DIR", dir: ".claude" },
-  models: [
-    { id: "claude-opus-5-5", name: "Claude Opus 5.5" },
-    { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
-    { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
-  ],
+  models: CLAUDE_MODELS,
   headless: HEADLESS,
   templates: new URL("./templates/", import.meta.url),
   mcpFile: (servers) => ({

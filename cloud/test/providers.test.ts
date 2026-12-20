@@ -79,7 +79,7 @@ describe("provider keys", () => {
     const text = await listed.text();
     expect(listed.status).toBe(200);
     expect(text).not.toContain(E2B_KEY);
-    expect(JSON.parse(text).providers).toEqual([expect.objectContaining({ provider: "e2b", name: "default" })]);
+    expect(JSON.parse(text)).toEqual([expect.objectContaining({ provider: "e2b", name: "default" })]);
 
     const [row] = await rowsOf(user, "sandbox_connections");
     const keyring = vaultKeyring(loadSettings(env));
@@ -89,7 +89,7 @@ describe("provider keys", () => {
     expect(openColumn(keyring, sealed, "test-1")).toBe(E2B_KEY);
   });
 
-  it("a refused key returns 400, stores no row, and the key is not logged", async () => {
+  it("a refused key returns 422, stores no row, and the key is not logged", async () => {
     const { user, session } = await newUser();
     e2bAnswers(401, { message: "invalid key" });
     const written: string[] = [];
@@ -97,7 +97,7 @@ describe("provider keys", () => {
     vi.spyOn(console, "error").mockImplementation((line: string) => written.push(line));
 
     const res = await call(session, "POST", "/providers", { provider: "e2b", key: E2B_KEY });
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(422);
     expect(await rowsOf(user, "sandbox_connections")).toHaveLength(0);
     expect(written.join("\n")).not.toContain(E2B_KEY);
     expect(written.join("\n")).toContain(res.headers.get("x-request-id")!);
@@ -139,7 +139,7 @@ describe("provider keys", () => {
     await call(session, "POST", "/providers", { provider: "e2b", name: "work", key: E2B_KEY });
 
     expect(await rowsOf(user, "sandbox_connections")).toHaveLength(2);
-    const { providers } = (await (await call(session, "GET", "/providers")).json()) as { providers: { name: string }[] };
+    const providers = (await (await call(session, "GET", "/providers")).json()) as { name: string }[];
     expect(providers.map((p) => p.name)).toEqual(["default", "work"]);
   });
 
@@ -149,7 +149,7 @@ describe("provider keys", () => {
     await call(session, "POST", "/providers", { provider: "e2b", name: "work", key: E2B_KEY });
 
     const removed = await call(session, "DELETE", "/providers/e2b?name=work");
-    expect(removed.status).toBe(200);
+    expect(removed.status).toBe(204);
     expect(await rowsOf(user, "sandbox_connections")).toHaveLength(0);
 
     expect((await call(session, "DELETE", "/providers/e2b?name=work")).status).toBe(404);
@@ -181,7 +181,7 @@ describe("agent logins", () => {
     const listed = await (await call(session, "GET", "/subscriptions")).text();
     expect(listed).not.toContain("ACCESSNOTREAL");
     expect(listed).not.toContain("REFRESHNOTREAL");
-    expect(JSON.parse(listed).subscriptions).toEqual([expect.objectContaining({ provider: "anthropic" })]);
+    expect(JSON.parse(listed)).toEqual([expect.objectContaining({ provider: "anthropic" })]);
 
     const [row] = await rowsOf(user, "subscriptions");
     expect(openColumn(vaultKeyring(loadSettings(env)), row.sealed as unknown as Uint8Array, "test-1")).toBe(CLAUDE_LOGIN);

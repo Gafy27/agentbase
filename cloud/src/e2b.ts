@@ -40,6 +40,8 @@ const GONE = new Set(["NotFoundError", "SandboxNotFoundError"]);
 export interface SandboxDriver {
   /** The idle timeout a machine on this provider may set, in minutes. */
   timeout: { readonly min: number; readonly max: number };
+  /** The size a machine on this provider has. E2B takes a template, not cpu and memory, so its size is fixed by the provider. */
+  sizes: { readonly fixed: true };
   /** Creates a sandbox and returns its id. The metadata names the machine, so a listing can find it. */
   create(apiKey: string, options: { image?: string; timeoutMinutes: number; metadata: Record<string, string> }): Promise<string>;
   pause(apiKey: string, sandboxId: string): Promise<void>;
@@ -68,6 +70,7 @@ export interface SandboxDriver {
 
 export const e2b: SandboxDriver = {
   timeout: E2B_TIMEOUT,
+  sizes: { fixed: true },
   async check(apiKey) {
     try {
       const res = await fetch(`${E2B_API}/v2/sandboxes?limit=1`, { headers: { "X-API-KEY": apiKey } });

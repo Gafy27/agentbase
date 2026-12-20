@@ -2,6 +2,7 @@
 // body, so a caller can read what the server said.
 
 import { z } from "zod";
+import { contract, requestOf, type Key } from "../contract/routes.ts";
 import { CliError } from "./config.ts";
 import { settings } from "./servers.ts";
 
@@ -47,4 +48,16 @@ export async function api<T extends z.ZodType>(method: string, path: string, sch
   const payload: unknown = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(res.status, payload, local);
   return schema.parse(payload);
+}
+
+/** A route's reply as the CLI reads it: the contract's reply shape, parsed from the server's answer. */
+export type RouteReply<K extends Key> = z.output<(typeof contract)[K]["reply"]>;
+
+/**
+ * A call to a route the contract names (src/contract/routes.ts): its path, query and body are the contract's, and its reply is parsed
+ * with the contract's shape. A route the server does not serve for this host answers 404 NOT_AVAILABLE, which is an ApiError here.
+ */
+export function route<K extends Key>(key: K, input: { params?: unknown; query?: unknown; body?: unknown } = {}): Promise<RouteReply<K>> {
+  const { method, path, body } = requestOf(key, input);
+  return api(method, path, contract[key].reply, { body }) as Promise<RouteReply<K>>;
 }

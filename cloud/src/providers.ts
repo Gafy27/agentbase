@@ -2,7 +2,7 @@
 // that fails the check is never stored. A login is a login file the CLI read from disk and sent once: the Worker never reads a
 // user's disk. Nothing returned from here carries a stored secret: the views below have no sealed column in them.
 import { z } from "zod";
-import { HttpError, jsonBody } from "./http";
+import { HttpError, invalidRequest } from "./http";
 import { principalOf, userObject, type RouteContext } from "./access";
 import { CLOUD_PROVIDERS, PROVIDER_LIST, type ProviderName } from "./drivers";
 import type { CheckOutcome } from "./e2b";
@@ -20,13 +20,8 @@ export const DEFAULT_CONNECTION_NAME = "default";
 
 const MAX_KEY_LENGTH = 512;
 
-export const providerAdd = z.strictObject({
-  provider: PROVIDER_NAMES,
-  name: CONNECTION_NAME.default(DEFAULT_CONNECTION_NAME),
-  key: z.string().trim().min(1).max(MAX_KEY_LENGTH),
-});
-
-export const providerQuery = z.object({ name: CONNECTION_NAME.default(DEFAULT_CONNECTION_NAME) });
+/** The key's own limit: a key longer than this is refused before the provider is asked. */
+export const providerKey = z.string().trim().min(1).max(MAX_KEY_LENGTH);
 
 /** A stored key as the API shows it: which provider and name, and when it was last set. Never the key. */
 export const providerView = z.object({ provider: PROVIDER_NAMES, name: z.string(), updated_at: z.string() });
@@ -88,47 +83,53 @@ export const subscriptionAdd = z
 export const subscriptionView = z.object({ provider: LOGIN_PROVIDERS, expires_at: z.string(), created_at: z.string() });
 export type SubscriptionView = z.infer<typeof subscriptionView>;
 
-// --- Handlers. access.ts has already checked the providers:write scope. ---
+// --- Handlers. access.ts has already checked the providers:write scope. Each answers with a value the contract names. ---
 
-export async function listProviders(ctx: RouteContext): Promise<Response> {
+/** GET /providers: each saved key, by provider and name. */
+export async function listProviders(_input: unknown, ctx: RouteContext): Promise<ProviderView[]> {
   const principal = principalOf(ctx);
-  return Response.json({ providers: await userObject(ctx.env, principal.user_id).listProviders(principal.user_id) });
+  return userObject(ctx.env, principal.user_id).listProviders(principal.user_id);
 }
 
-/** Checks the key with one read-only call. A refused or unchecked key is answered and nothing is written. */
-export async function createProvider(ctx: RouteContext): Promise<Response> {
+/**
+ * POST /providers: checks the key with one read-only call. A refused key is a 422 and a key the provider cannot be asked about is a 502;
+ * in both cases nothing is written.
+ */
+export async function createProvider({ body }: { body: { provider: string; name: string; key?: string; fields?: Record<string, string> } }, ctx: RouteContext): Promise<ProviderView> {
   const principal = principalOf(ctx);
-  const body = await jsonBody(ctx.request, providerAdd);
-  const outcome = await checkKey(body.provider, body.key);
-  if (outcome === "refused") throw new HttpError(400, `the ${body.provider} key was refused; nothing was stored`);
-  if (outcome === "unavailable") throw new HttpError(502, `could not check the ${body.provider} key; nothing was stored`);
+  const provider = PROVIDER_NAMES.parse(body.provider);
+  if (body.fields !== undefined || body.key === undefined) throw new HttpError(400, `a ${provider} key is one value: send it as key`);
+  const key = providerKey.parse(body.key);
+  const outcome = await checkKey(provider, key);
+  if (outcome === "refused") throw new HttpError(422, `the ${provider} key was refused; nothing was stored`);
+  if (outcome === "unavailable") throw new HttpError(502, `could not check the ${provider} key; nothing was stored`);
 
-  const sealed = sealColumn(keyringOf(ctx.env), body.key);
-  const stored = await userObject(ctx.env, principal.user_id).putProvider(principal.user_id, body.provider, body.name, sealed);
-  return Response.json(stored, { status: 201 });
+  const sealed = sealColumn(keyringOf(ctx.env), key);
+  return userObject(ctx.env, principal.user_id).putProvider(principal.user_id, provider, body.name, sealed);
 }
 
-export async function deleteProvider(ctx: RouteContext): Promise<Response> {
+/** DELETE /providers/:id?name=: removes one saved key. */
+export async function deleteProvider({ params, query }: { params: { id: string }; query: { name: string } }, ctx: RouteContext): Promise<null> {
   const principal = principalOf(ctx);
-  const provider = PROVIDER_NAMES.safeParse(ctx.params.id);
+  const provider = PROVIDER_NAMES.safeParse(params.id);
   if (!provider.success) throw new HttpError(404, "not found");
-  const { name } = providerQuery.parse({ name: new URL(ctx.request.url).searchParams.get("name") ?? undefined });
-  const removed = await userObject(ctx.env, principal.user_id).removeProvider(principal.user_id, provider.data, name);
+  const removed = await userObject(ctx.env, principal.user_id).removeProvider(principal.user_id, provider.data, query.name);
   if (!removed) throw new HttpError(404, "not found");
-  return Response.json({ deleted: true, provider: provider.data, name });
+  return null;
 }
 
-export async function listSubscriptions(ctx: RouteContext): Promise<Response> {
+/** GET /subscriptions: each login still in date. */
+export async function listSubscriptions(_input: unknown, ctx: RouteContext): Promise<{ provider: string; expires_at: string }[]> {
   const principal = principalOf(ctx);
-  return Response.json({ subscriptions: await userObject(ctx.env, principal.user_id).listSubscriptions(principal.user_id) });
+  return userObject(ctx.env, principal.user_id).listSubscriptions(principal.user_id);
 }
 
-/** Stores a login the CLI read from its own disk. The file is validated before anything is sealed. */
-export async function createSubscription(ctx: RouteContext): Promise<Response> {
+/** POST /subscriptions: stores a login the CLI read from its own disk. The file is validated before anything is sealed. */
+export async function createSubscription({ body }: { body: { provider: string; credentials: string } }, ctx: RouteContext): Promise<{ provider: string; expires_at: string }> {
   const principal = principalOf(ctx);
-  const body = await jsonBody(ctx.request, subscriptionAdd);
+  const checked = subscriptionAdd.safeParse(body);
+  if (!checked.success) throw invalidRequest(checked.error);
   const expiresAt = new Date(Date.now() + LOGIN_SECONDS * 1000).toISOString();
-  const sealed = sealColumn(keyringOf(ctx.env), body.credentials);
-  const stored = await userObject(ctx.env, principal.user_id).putSubscription(principal.user_id, body.provider, sealed, expiresAt);
-  return Response.json(stored, { status: 201 });
+  const sealed = sealColumn(keyringOf(ctx.env), checked.data.credentials);
+  return userObject(ctx.env, principal.user_id).putSubscription(principal.user_id, checked.data.provider, sealed, expiresAt);
 }

@@ -12,10 +12,10 @@ import { agentNamed } from "../agents/registry.ts";
 import { Config, loadConfig, RANDOM_BYTES } from "../config.ts";
 import { ConnectionName, DEFAULT_CONNECTION, ProviderName, SandboxProviderName } from "../sandbox/record.ts";
 import type { KeyField } from "../sandbox/sandbox.ts";
-import { AgentSessionRow, ConnectionAccess, MachineKind, MachineRow, MachineStatus, ProviderConnection, ToolConnectionView } from "../storage/entities.ts";
+import { AgentSessionRow, ConnectionAccess, ProviderConnection, ToolConnectionView } from "../storage/entities.ts";
 import { init as initStore } from "../storage/store.ts";
 import { open } from "../adapters/sqlite-node.ts";
-import { api } from "./api.ts";
+import { api, route } from "./api.ts";
 import { attach } from "./agent-shell.ts";
 import { pickRepo } from "./pick.ts";
 import { DEFAULT_GIT_PROVIDER } from "../connectors/git/registry.ts";
@@ -66,14 +66,8 @@ const MachineFlags = z.object({
   image: z.string().min(1).optional(),
   connection: ConnectionName.optional(),
 });
-/** What a machine shows: its name, provider, size and state. */
-/** A machine as the server shows it (src/storage/entities.ts machineView): its state is running or paused, and its kind is sandbox or device. */
-const MachineView = MachineRow.pick({ name: true, provider: true, cpu: true, memory_gib: true }).extend({ state: MachineStatus, kind: MachineKind });
 /** What `sessions` shows: the session's id, its agent, its repo, and when it started. */
 const AgentSessionView = AgentSessionRow.pick({ id: true, agent: true, repo: true, created_at: true });
-
-/** The one-time reply of `machines create --provider device`: the machine, and the token the daemon on the computer presents. */
-const DeviceMade = MachineView.extend({ token: z.string().min(1) });
 
 /**
  * `machines create <name> --provider <provider> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`, where the
@@ -89,17 +83,19 @@ async function machinesCreate(args: string[]): Promise<void> {
     if (Object.entries(spec).some(([key, v]) => !["name", "provider"].includes(key) && v !== undefined)) {
       throw new CliError("a device has its computer's own size, image and connection: remove those flags");
     }
-    const made = await api("POST", "/machines", DeviceMade, { body: { name: spec.name, provider: "device" } });
+    // The one-time reply of a device: the machine, and the token the daemon on the computer presents (docs/devices.md).
+    const made = await route("POST /machines", { body: { name: spec.name, provider: "device" } });
+    if (made.token === undefined) throw new CliError("the server did not return the device's token");
     console.log(`device ${made.name} registered. Its token is shown once; copy it now:\n${made.token}`);
     console.log(`run this on the computer: agentbase daemon --token ${made.token}`);
     return;
   }
-  const machine = await api("POST", "/machines", MachineView, { body: Object.fromEntries(Object.entries(spec).filter(([, v]) => v !== undefined)) });
+  const machine = await route("POST /machines", { body: Object.fromEntries(Object.entries(spec).filter(([, v]) => v !== undefined)) });
   console.log(columns([machine.name, machine.provider, machine.state]));
 }
 
 async function machinesList(): Promise<void> {
-  const rows = await api("GET", "/machines", z.array(MachineView));
+  const rows = await route("GET /machines");
   if (rows.length === 0) console.log(`no machines yet: machines create <name> --provider <${providerNames()}>`);
   for (const m of rows) console.log(columns([m.name, m.provider, m.state]));
 }
@@ -124,7 +120,7 @@ async function tokenRevoke([name]: string[]): Promise<void> {
 }
 
 async function machinesDelete([name]: string[]): Promise<void> {
-  await api("DELETE", `/machines/${encodeURIComponent(need(name, "machine name"))}`, z.unknown());
+  await route("DELETE /machines/:id", { params: { id: need(name, "machine name") } });
   console.log(`deleted ${name}`);
 }
 

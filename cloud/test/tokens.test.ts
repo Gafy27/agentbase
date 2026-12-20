@@ -165,19 +165,19 @@ describe("API tokens and scopes", () => {
 
     expect((await call("GET", "/machines", reader.token)).status).toBe(200);
 
-    const denied = await call("POST", "/machines", reader.token, { name: "box" });
+    const denied = await call("POST", "/machines", reader.token, { provider: "e2b", name: "box" });
     expect(denied.status).toBe(403);
     const body = (await denied.json()) as { error: string; scope: string; request_id: string };
     expect(body).toEqual({ error: "missing scope", scope: "machines:write", request_id: expect.any(String) });
   });
 
-  it("another user's session token on this user's machine id returns 404", async () => {
+  it("another user's session token on this user's machine name returns 404", async () => {
     const alice = await signIn();
     const bob = await signIn();
     await seedMachine(bob.user_id, "machine-of-bob");
 
-    expect((await call("GET", "/machines/machine-of-bob", bob.session)).status).toBe(200);
-    expect((await call("GET", "/machines/machine-of-bob", alice.session)).status).toBe(404);
+    expect((await call("GET", "/machines/box", bob.session)).status).toBe(200);
+    expect((await call("GET", "/machines/box", alice.session)).status).toBe(404);
   });
 
   it("an API token cannot hold a scope its creator lacks", async () => {

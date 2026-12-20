@@ -15,6 +15,7 @@ const fake = vi.hoisted(() => {
   let seq = 0;
   const driver = {
     timeout: { min: 1, max: 1440 },
+    sizes: { fixed: true },
     async create(_key: string, options: { metadata: Record<string, string> }) {
       calls.push("create");
       const id = `sbx_${++seq}`;
@@ -106,7 +107,7 @@ async function saveKey(user: string, key = E2B_KEY, name = "default"): Promise<v
 }
 
 async function createMachine(token: string, name: string, extra: object = {}) {
-  const res = await call(token, "POST", "/machines", { name, ...extra });
+  const res = await call(token, "POST", "/machines", { provider: "e2b", name, ...extra });
   return { res, body: (await res.json()) as Record<string, unknown> };
 }
 
@@ -115,7 +116,7 @@ describe("machine records", () => {
     const token = await signIn("USER_CREATE");
     const { res, body } = await createMachine(token, "dev");
     expect(res.status).toBe(201);
-    expect(body).toMatchObject({ name: "dev", provider: "e2b", state: null, timeout_minutes: 30 });
+    expect(body).toMatchObject({ id: expect.any(String), name: "dev", provider: "e2b", cpu: null, memory_gib: null, state: "paused", kind: "sandbox", paired_ades: [], timeout_minutes: 30 });
     expect(Object.keys(body)).not.toContain("provider_sandbox_id");
     expect(fake.calls).toEqual([]);
   });
@@ -135,7 +136,7 @@ describe("machine records", () => {
     const token = await signIn("USER_TIMEOUT");
     const res = await createMachine(token, "long", { timeout_minutes: 1441 });
     expect(res.res.status).toBe(400);
-    expect(res.body.error).toBe("invalid request: timeout_minutes");
+    expect(res.body.error).toMatch(/^invalid request: timeout_minutes/);
   });
 
   it("a machine name must be a slug", async () => {
@@ -154,40 +155,32 @@ describe("machine records", () => {
     const owner = await signIn("USER_OWNER");
     const other = await signIn("USER_OTHER");
     const { body } = await createMachine(owner, "private");
-    expect((await call(other, "GET", `/machines/${body.id}`)).status).toBe(404);
+    expect((await call(other, "GET", `/machines/${body.name}`)).status).toBe(404);
     expect(await (await call(other, "GET", "/machines")).json()).toEqual([]);
-  });
-
-  it("a new machine has no sessions", async () => {
-    const token = await signIn("USER_SESSIONS");
-    const { body } = await createMachine(token, "fresh");
-    const res = await call(token, "GET", `/machines/${body.id}/sessions`);
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual([]);
   });
 });
 
 describe("sandbox lifecycle", () => {
-  it("check without a saved E2B key is a 409, and nothing is created", async () => {
+  it("resume without a saved E2B key is a 409, and nothing is created", async () => {
     const token = await signIn("USER_NOKEY");
     const { body } = await createMachine(token, "keyless");
-    const res = await call(token, "POST", `/machines/${body.id}/check`);
+    const res = await call(token, "POST", `/machines/${body.name}/resume`);
     expect(res.status).toBe(409);
     expect(fake.calls).toEqual([]);
   });
 
-  it("check creates the sandbox once, runs echo ok, and tags the sandbox with the machine", async () => {
+  it("the first start creates the sandbox once, and tags the sandbox with the machine", async () => {
     const token = await signIn("USER_CHECK");
     await saveKey("USER_CHECK");
     const { body } = await createMachine(token, "box");
 
-    const first = await (await call(token, "POST", `/machines/${body.id}/check`)).json();
-    expect(first).toMatchObject({ id: body.id, state: "running", ok: true });
-    expect(fake.calls).toEqual(["create", "run:echo ok"]);
+    const first = await (await call(token, "POST", `/machines/${body.name}/resume`)).json();
+    expect(first).toMatchObject({ id: body.id, name: "box", state: "running" });
+    expect(fake.calls).toEqual(["create"]);
     const [sandbox] = [...fake.sandboxes.values()];
     expect(sandbox.metadata).toEqual({ agentbase_machine: body.id });
 
-    await call(token, "POST", `/machines/${body.id}/check`);
+    await call(token, "POST", `/machines/${body.name}/resume`);
     expect(fake.calls.filter((c) => c === "create")).toHaveLength(1);
   });
 
@@ -195,14 +188,14 @@ describe("sandbox lifecycle", () => {
     const token = await signIn("USER_PAUSE");
     await saveKey("USER_PAUSE");
     const { body } = await createMachine(token, "cycle");
-    await call(token, "POST", `/machines/${body.id}/check`);
+    await call(token, "POST", `/machines/${body.name}/resume`);
 
-    const paused = await (await call(token, "POST", `/machines/${body.id}/pause`)).json();
+    const paused = await (await call(token, "POST", `/machines/${body.name}/pause`)).json();
     expect(paused).toMatchObject({ state: "paused" });
-    await call(token, "POST", `/machines/${body.id}/pause`);
+    await call(token, "POST", `/machines/${body.name}/pause`);
     expect(fake.calls.filter((c) => c === "pause")).toHaveLength(1);
 
-    const resumed = await (await call(token, "POST", `/machines/${body.id}/resume`)).json();
+    const resumed = await (await call(token, "POST", `/machines/${body.name}/resume`)).json();
     expect(resumed).toMatchObject({ state: "running" });
     expect(fake.calls).toContain("resume");
   });
@@ -211,12 +204,12 @@ describe("sandbox lifecycle", () => {
     const token = await signIn("USER_DELETE");
     await saveKey("USER_DELETE");
     const { body } = await createMachine(token, "gone");
-    await call(token, "POST", `/machines/${body.id}/check`);
+    await call(token, "POST", `/machines/${body.name}/resume`);
 
-    const res = await call(token, "DELETE", `/machines/${body.id}`);
-    expect(res.status).toBe(200);
+    const res = await call(token, "DELETE", `/machines/${body.name}`);
+    expect(res.status).toBe(204);
     expect(fake.sandboxes.size).toBe(0);
-    expect((await call(token, "GET", `/machines/${body.id}`)).status).toBe(404);
+    expect((await call(token, "GET", `/machines/${body.name}`)).status).toBe(404);
     expect(await (await call(token, "GET", "/machines")).json()).toEqual([]);
   });
 
@@ -224,14 +217,14 @@ describe("sandbox lifecycle", () => {
     const token = await signIn("USER_KEEP");
     await saveKey("USER_KEEP");
     const { body } = await createMachine(token, "keep");
-    await call(token, "POST", `/machines/${body.id}/check`);
+    await call(token, "POST", `/machines/${body.name}/resume`);
     const destroy = fake.driver.destroy;
     fake.driver.destroy = async () => {
       throw new Error("refused");
     };
     try {
-      expect((await call(token, "DELETE", `/machines/${body.id}`)).status).toBe(502);
-      expect((await call(token, "GET", `/machines/${body.id}`)).status).toBe(200);
+      expect((await call(token, "DELETE", `/machines/${body.name}`)).status).toBe(502);
+      expect((await call(token, "GET", `/machines/${body.name}`)).status).toBe(200);
     } finally {
       fake.driver.destroy = destroy;
     }
@@ -243,14 +236,14 @@ describe("provider state on a cold object", () => {
     const token = await signIn("USER_SYNC");
     await saveKey("USER_SYNC");
     const { body } = await createMachine(token, "synced");
-    await call(token, "POST", `/machines/${body.id}/check`);
+    await call(token, "POST", `/machines/${body.name}/resume`);
 
     // The provider paused the sandbox on its own, for example at its timeout.
     for (const sandbox of fake.sandboxes.values()) sandbox.state = "paused";
     fake.calls.length = 0;
 
     const [machine] = (await (await call(token, "GET", "/machines")).json()) as Record<string, unknown>[];
-    expect(machine).toMatchObject({ id: body.id, state: "paused" });
+    expect(machine).toMatchObject({ name: "synced", state: "paused" });
     expect(fake.calls).toEqual(["list"]);
 
     await call(token, "GET", "/machines");
@@ -261,7 +254,7 @@ describe("provider state on a cold object", () => {
     const token = await signIn("USER_UNREADABLE");
     await saveKey("USER_UNREADABLE");
     const { body } = await createMachine(token, "stored");
-    await call(token, "POST", `/machines/${body.id}/check`);
+    await call(token, "POST", `/machines/${body.name}/resume`);
 
     const list = fake.driver.list;
     fake.driver.list = async () => {
@@ -269,7 +262,7 @@ describe("provider state on a cold object", () => {
     };
     try {
       const [machine] = (await (await call(token, "GET", "/machines")).json()) as Record<string, unknown>[];
-      expect(machine).toMatchObject({ id: body.id, state: "running" });
+      expect(machine).toMatchObject({ name: "stored", state: "running" });
     } finally {
       fake.driver.list = list;
     }
@@ -284,19 +277,19 @@ describe("provider state on a cold object", () => {
     const token = await signIn("USER_VANISHED");
     await saveKey("USER_VANISHED");
     const { body } = await createMachine(token, "vanished");
-    await call(token, "POST", `/machines/${body.id}/check`);
+    await call(token, "POST", `/machines/${body.name}/resume`);
     fake.sandboxes.clear();
 
     expect(await (await call(token, "GET", "/machines")).json()).toEqual([]);
-    expect((await call(token, "GET", `/machines/${body.id}`)).status).toBe(404);
+    expect((await call(token, "GET", `/machines/${body.name}`)).status).toBe(404);
   });
 });
 
 describe("catalogues", () => {
-  it("lists E2B with its timeout limits", async () => {
+  it("lists E2B, whose size is the provider's (fixed)", async () => {
     const token = await signIn("USER_CATALOG");
     const res = await call(token, "GET", "/sandbox-providers");
-    expect(await res.json()).toEqual([{ name: "e2b", timeout_minutes: { min: 1, max: 1440 } }]);
+    expect(await res.json()).toEqual([{ name: "e2b", sizes: { fixed: true } }]);
   });
 
   it("lists the agents with the names the local API uses", async () => {
@@ -312,14 +305,14 @@ describe("quotas", () => {
   it("the 11th machine is a 429 that names the quota, and deleting one lets the next one through", async () => {
     const token = await signIn("USER_QUOTA_MACHINES");
     const made: string[] = [];
-    for (let i = 0; i < 10; i++) made.push(((await createMachine(token, `m${i}`)).body.id as string));
+    for (let i = 0; i < 10; i++) made.push((await createMachine(token, `m${i}`)).body.name as string);
 
     const refused = await createMachine(token, "m10");
     expect(refused.res.status).toBe(429);
     expect(refused.body).toMatchObject({ error: "quota", quota: "machines", limit: 10 });
     expect(refused.body.request_id).toBe(refused.res.headers.get("x-request-id"));
 
-    expect((await call(token, "DELETE", `/machines/${made[0]}`)).status).toBe(200);
+    expect((await call(token, "DELETE", `/machines/${made[0]}`)).status).toBe(204);
     expect((await createMachine(token, "m10")).res.status).toBe(201);
   });
 
@@ -327,15 +320,15 @@ describe("quotas", () => {
     const token = await signIn("USER_QUOTA_SANDBOXES");
     await saveKey("USER_QUOTA_SANDBOXES");
     const ids: string[] = [];
-    for (let i = 0; i < 4; i++) ids.push((await createMachine(token, `box${i}`)).body.id as string);
+    for (let i = 0; i < 4; i++) ids.push((await createMachine(token, `box${i}`)).body.name as string);
 
-    for (let i = 0; i < 3; i++) expect((await call(token, "POST", `/machines/${ids[i]}/check`)).status).toBe(200);
-    const refused = await call(token, "POST", `/machines/${ids[3]}/check`);
+    for (let i = 0; i < 3; i++) expect((await call(token, "POST", `/machines/${ids[i]}/resume`)).status).toBe(200);
+    const refused = await call(token, "POST", `/machines/${ids[3]}/resume`);
     expect(refused.status).toBe(429);
     expect(await refused.json()).toMatchObject({ error: "quota", quota: "live_sandboxes", limit: 3 });
     expect(fake.calls.filter((c) => c === "create")).toHaveLength(3);
 
     expect((await call(token, "POST", `/machines/${ids[0]}/pause`)).status).toBe(200);
-    expect((await call(token, "POST", `/machines/${ids[3]}/check`)).status).toBe(200);
+    expect((await call(token, "POST", `/machines/${ids[3]}/resume`)).status).toBe(200);
   });
 });

@@ -1,15 +1,18 @@
-// Machines (P2.4). A machine is a named record in the User object; its sandbox is created on first use (check, resume), not when the
-// machine is made. The Worker makes the provider calls with the key it opens from the vault, and writes the result back to the object.
+// Machines (P2.4). A machine is a named record in the User object; its sandbox is created on first use (resume), not when the machine is
+// made. The Worker makes the provider calls with the key it opens from the vault, and writes the result back to the object. Each handler
+// answers with a value the contract names (src/contract/machines.ts); the route layer sends it parsed against that shape (routes.ts).
 import { z } from "zod";
-import { HttpError, jsonBody, quotaExceeded } from "./http";
+import { HttpError, quotaExceeded } from "./http";
 import { principalOf, userObject, type RouteContext, type UserStub } from "./access";
-import { CLOUD_PROVIDERS, DEFAULT_PROVIDER, type ProviderName } from "./drivers";
+import { CLOUD_PROVIDERS, type ProviderName } from "./drivers";
 import type { SandboxDriver } from "./e2b";
-import { CONNECTION_NAME, DEFAULT_CONNECTION_NAME, PROVIDER_NAMES } from "./providers";
+import { DEFAULT_CONNECTION_NAME, PROVIDER_NAMES } from "./providers";
 import { keyringOf, loadSettings } from "./settings";
 import { openColumn } from "./vault";
 import type { Env } from "./env";
 import { PermissionMode } from "../../src/agent/approvals.ts";
+import type { Machine as MachineView } from "../../src/contract/machines.ts";
+import type { MachineCreate } from "../../src/contract/machines.ts";
 
 /** The tag a sandbox carries so a listing can find the machine it belongs to, as the local driver does. */
 export const MACHINE_TAG = "agentbase_machine";
@@ -33,24 +36,23 @@ export const machineRow = z.object({
 export type MachineRow = z.infer<typeof machineRow>;
 export type NewMachine = Pick<MachineRow, "id" | "name" | "provider" | "connection" | "image" | "timeout_minutes">;
 
-/** A machine as the API shows it. The sandbox id stays inside the Worker. */
-export const machineView = machineRow.omit({ connection: true, image: true, provider_sandbox_id: true });
-
-export const machineCreate = z
-  .looseObject({
-    name: CONNECTION_NAME,
-    provider: PROVIDER_NAMES.default(DEFAULT_PROVIDER),
-    connection: CONNECTION_NAME.default(DEFAULT_CONNECTION_NAME),
-    image: z.string().trim().min(1).max(200).optional(),
-    timeout_minutes: z.number().int().default(DEFAULT_TIMEOUT_MINUTES),
-  })
-  .superRefine((body, ctx) => {
-    // The idle timeout is the provider's to limit: each one's range is in its driver (drivers.ts).
-    const { min, max } = CLOUD_PROVIDERS[body.provider].timeout;
-    if (body.timeout_minutes < min || body.timeout_minutes > max) {
-      ctx.addIssue({ code: "custom", path: ["timeout_minutes"], message: `must be from ${min} to ${max} minutes` });
-    }
-  });
+/**
+ * A machine as the contract shows it. The sandbox id and the image stay inside the Worker. A sandbox's size is the provider's, so cpu and
+ * memory are null; and no ADE runs on the Worker, so no machine is paired with one.
+ */
+export function machineView(row: MachineRow): MachineView {
+  return {
+    id: row.id,
+    name: row.name,
+    provider: row.provider,
+    cpu: null,
+    memory_gib: null,
+    timeout_minutes: row.timeout_minutes,
+    state: row.state === "running" ? "running" : "paused",
+    kind: "sandbox",
+    paired_ades: [],
+  };
+}
 
 /** An agent session as the User object stores it. Its turns are in turns.ts. policy is what it may do without asking (approvals.ts). */
 export const sessionRow = z.object({
@@ -90,11 +92,11 @@ export async function requireKey(env: Env, user: UserStub, userId: string, row: 
   return key;
 }
 
-/** The machine a route names, for this caller. Another user's machine is not found here: the User object is the tenancy boundary. */
-export async function machineOf(ctx: RouteContext): Promise<{ user: UserStub; userId: string; row: MachineRow }> {
+/** The machine a route names, for this caller, by its name. Another user's machine is not found here: the User object is the tenancy boundary. */
+export async function machineOf(ctx: RouteContext, name: string): Promise<{ user: UserStub; userId: string; row: MachineRow }> {
   const userId = principalOf(ctx).user_id;
   const user = userObject(ctx.env, userId);
-  const row = await user.machine(userId, ctx.params.id);
+  const row = await user.machineNamed(userId, name);
   if (!row) throw new HttpError(404, "not found");
   return { user, userId, row };
 }
@@ -151,87 +153,88 @@ async function readProviderOnce(env: Env, user: UserStub, userId: string): Promi
   }
 }
 
-export async function listMachines(ctx: RouteContext): Promise<Response> {
+/** GET /machines: each machine, after its state is read from the provider once. */
+export async function listMachines(_input: unknown, ctx: RouteContext): Promise<MachineView[]> {
   const userId = principalOf(ctx).user_id;
   const user = userObject(ctx.env, userId);
   await readProviderOnce(ctx.env, user, userId);
-  return Response.json((await user.listMachines(userId)).map((row) => machineView.parse(row)));
+  return (await user.listMachines(userId)).map(machineView);
 }
 
-export async function getMachine(ctx: RouteContext): Promise<Response> {
+/** GET /machines/:id, by name. */
+export async function getMachine({ params }: { params: { id: string } }, ctx: RouteContext): Promise<MachineView> {
   const userId = principalOf(ctx).user_id;
   const user = userObject(ctx.env, userId);
   await readProviderOnce(ctx.env, user, userId);
-  const row = await user.machine(userId, ctx.params.id);
+  const row = await user.machineNamed(userId, params.id);
   if (!row) throw new HttpError(404, "not found");
-  return Response.json(machineView.parse(row));
+  return machineView(row);
 }
 
-export async function createMachine(ctx: RouteContext): Promise<Response> {
+/**
+ * POST /machines. A machine's size is its provider's: a fixed-size provider refuses cpu and memory_gib (400), and the idle timeout is
+ * checked against the provider's range. A name already in use is a 409; a quota reached is a 429.
+ */
+export async function createMachine({ body }: { body: MachineCreate }, ctx: RouteContext): Promise<MachineView> {
   const userId = principalOf(ctx).user_id;
-  const body = await jsonBody(ctx.request, machineCreate);
+  const providerName = PROVIDER_NAMES.safeParse(body.provider);
+  if (!providerName.success) throw new HttpError(400, "invalid request: provider");
+  const driver = CLOUD_PROVIDERS[providerName.data];
+  if (body.cpu !== undefined || body.memory_gib !== undefined) {
+    throw new HttpError(400, `${providerName.data} sets its machine's size itself: remove cpu and memory_gib`);
+  }
+  const timeout = body.timeout_minutes ?? DEFAULT_TIMEOUT_MINUTES;
+  if (timeout < driver.timeout.min || timeout > driver.timeout.max) {
+    throw new HttpError(400, `invalid request: timeout_minutes must be from ${driver.timeout.min} to ${driver.timeout.max} minutes`);
+  }
   const limit = loadSettings(ctx.env).QUOTA_MACHINES;
   const result = await userObject(ctx.env, userId).insertMachine(
     userId,
     {
       id: crypto.randomUUID(),
       name: body.name,
-      provider: body.provider,
-      connection: body.connection,
+      provider: providerName.data,
+      connection: body.connection ?? DEFAULT_CONNECTION_NAME,
       image: body.image ?? null,
-      timeout_minutes: body.timeout_minutes,
+      timeout_minutes: timeout,
     },
     limit,
   );
   if (result === "quota") throw quotaExceeded("machines", limit);
   if (result === "taken") throw new HttpError(409, "a machine with this name already exists");
-  return Response.json(machineView.parse(result), { status: 201 });
+  return machineView(result);
 }
 
-/** Pauses the sandbox and keeps its memory. A machine with no sandbox, or one already paused, is left as it is. */
-export async function pauseMachine(ctx: RouteContext): Promise<Response> {
-  const { user, userId, row } = await machineOf(ctx);
-  if (row.provider_sandbox_id === null || row.state === "paused") return Response.json(machineView.parse(row));
+/** POST /machines/:id/pause: pauses the sandbox and keeps its memory. A machine with no sandbox, or one already paused, is left as it is. */
+export async function pauseMachine({ params }: { params: { id: string } }, ctx: RouteContext): Promise<MachineView> {
+  const { user, userId, row } = await machineOf(ctx, params.id);
+  if (row.provider_sandbox_id === null || row.state === "paused") return machineView(row);
   const driver = CLOUD_PROVIDERS[row.provider];
   const apiKey = await requireKey(ctx.env, user, userId, row);
   await providerCall(driver, () => driver.pause(apiKey, row.provider_sandbox_id!));
   await user.updateMachine(userId, row.id, "paused");
-  return Response.json(machineView.parse({ ...row, state: "paused" }));
+  return machineView({ ...row, state: "paused" });
 }
 
-export async function resumeMachine(ctx: RouteContext): Promise<Response> {
-  const { user, userId, row } = await machineOf(ctx);
-  return Response.json(machineView.parse(await ensureRunning(ctx.env, user, userId, row)));
+/** POST /machines/:id/resume: starts the sandbox, creating it first when the machine has none. */
+export async function resumeMachine({ params }: { params: { id: string } }, ctx: RouteContext): Promise<MachineView> {
+  const { user, userId, row } = await machineOf(ctx, params.id);
+  return machineView(await ensureRunning(ctx.env, user, userId, row));
 }
 
-/** Starts the sandbox if none runs, then runs `echo ok` in it. ok is false when the sandbox answers anything else. */
-export async function checkMachine(ctx: RouteContext): Promise<Response> {
-  const { user, userId, row } = await machineOf(ctx);
-  const running = await ensureRunning(ctx.env, user, userId, row);
-  const apiKey = await requireKey(ctx.env, user, userId, running);
-  const driver = CLOUD_PROVIDERS[running.provider];
-  const stdout = await providerCall(driver, () => driver.run(apiKey, running.provider_sandbox_id!, "echo ok", running.timeout_minutes));
-  return Response.json({ ...machineView.parse(running), ok: stdout.trim() === "ok" });
-}
-
-/** Destroys the sandbox first. If that fails the machine stays, so no sandbox is left without its record. */
-export async function deleteMachine(ctx: RouteContext): Promise<Response> {
-  const { user, userId, row } = await machineOf(ctx);
+/** DELETE /machines/:id: destroys the sandbox first. If that fails the machine stays, so no sandbox is left without its record. */
+export async function deleteMachine({ params }: { params: { id: string } }, ctx: RouteContext): Promise<null> {
+  const { user, userId, row } = await machineOf(ctx, params.id);
   if (row.provider_sandbox_id !== null) {
     const apiKey = await requireKey(ctx.env, user, userId, row);
     await providerCall(CLOUD_PROVIDERS[row.provider], () => CLOUD_PROVIDERS[row.provider].destroy(apiKey, row.provider_sandbox_id!));
   }
   await user.updateMachine(userId, row.id, "destroyed");
-  return Response.json({ deleted: true, id: row.id });
+  return null;
 }
 
-export async function listSessions(ctx: RouteContext): Promise<Response> {
-  const { user, userId, row } = await machineOf(ctx);
-  return Response.json(await user.sessions(userId, row.id));
-}
-
-/** The sandbox providers this Worker offers, with the idle timeout each accepts. */
-export async function listSandboxProviders(): Promise<Response> {
-  return Response.json(Object.entries(CLOUD_PROVIDERS).map(([name, driver]) => ({ name, timeout_minutes: driver.timeout })));
+/** GET /sandbox-providers: the sandbox providers this Worker runs, with the sizes each has. A key is saved per provider (providers.ts). */
+export async function listSandboxProviders(): Promise<{ name: ProviderName; sizes: { fixed: true } }[]> {
+  return (Object.entries(CLOUD_PROVIDERS) as [ProviderName, SandboxDriver][]).map(([name, driver]) => ({ name, sizes: driver.sizes }));
 }
 

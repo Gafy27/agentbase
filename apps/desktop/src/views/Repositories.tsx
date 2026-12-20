@@ -3,18 +3,16 @@
 // server keeps a token that lasts eight hours and renews it (src/connectors/github/sign-in.ts). No key is pasted, and none is in this app.
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { z } from "zod";
 import { api } from "../api/index.ts";
-import { seg } from "../api/client.ts";
 import { useLoad } from "../hooks.ts";
-import { Connection, ConnectionSaved, Connections, Connectors, SignInPoll, SignInStarted, type Connector } from "../schemas.ts";
+import type { Connection, Connector, SignInStarted } from "../../../../src/contract/connections.ts";
 import { Button, Dialog, Logo, Notice, Status } from "../components/ui.tsx";
 import { openExternal } from "../tauri.ts";
 import { signInPageOk } from "../signIn.ts";
 
 export function RepositoriesView() {
-  const connectors = useLoad(() => api.call("GET", "/connectors", Connectors), []);
-  const connections = useLoad(() => api.call("GET", "/connections", Connections), []);
+  const connectors = useLoad(() => api.call("GET /connectors"), []);
+  const connections = useLoad(() => api.call("GET /connections"), []);
   const [form, setForm] = useState<string | null>(null);
   const [error, setError] = useState<string | undefined>();
   const repos = (connectors.data ?? []).filter((c) => c.git);
@@ -22,7 +20,7 @@ export function RepositoriesView() {
   async function disconnect(connection: Connection) {
     setError(undefined);
     try {
-      await api.call("DELETE", `/connections/${seg(connection.id)}`, z.null());
+      await api.call("DELETE /connections/:id", { params: { id: connection.id } });
       connections.reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -94,7 +92,7 @@ function SignInForm({ connector, onSaved }: { connector: Connector; onSaved: () 
     const clientId = String(data.get("client_id") ?? "").trim();
     try {
       const body = clientId ? { client_id: clientId } : {};
-      const made = await api.call("POST", `/connections/${seg(connector.name)}/sign-in`, SignInStarted, body);
+      const made = await api.call("POST /connections/:id/sign-in", { params: { id: connector.name }, body });
       if (!signInPageOk(made.verification_uri)) throw new Error(`the sign-in page ${made.verification_uri} is not on github.com`);
       setStarted(made);
       void poll(made.flow, made.interval);
@@ -109,7 +107,7 @@ function SignInForm({ connector, onSaved }: { connector: Connector; onSaved: () 
     await new Promise((resolve) => setTimeout(resolve, interval * 1000));
     if (!alive.current) return;
     try {
-      const answer = await api.call("POST", `/connections/sign-ins/${seg(flow)}`, SignInPoll);
+      const answer = await api.call("POST /connections/sign-ins/:id", { params: { id: flow } });
       if (!alive.current) return;
       if (answer.state === "connected") return onSaved();
       if (answer.state === "pending") return void poll(flow, answer.interval);
@@ -182,7 +180,7 @@ function ConnectForm({ connector, onSaved }: { connector: Connector; onSaved: ()
     );
     form.reset();
     try {
-      await api.call("POST", "/connections", ConnectionSaved, { connector: connector.name, ...body });
+      await api.call("POST /connections", { body: { connector: connector.name, ...body } });
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

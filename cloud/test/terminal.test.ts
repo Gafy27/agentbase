@@ -28,6 +28,7 @@ const fake = vi.hoisted(() => {
   const state = { failOpen: undefined as Error | undefined };
   const driver = {
     timeout: { min: 1, max: 1440 },
+    sizes: { fixed: true },
     async create(_key: string, options: { metadata: Record<string, string> }) {
       calls.push("create");
       const id = `sbx_${++seq}`;
@@ -139,8 +140,8 @@ async function saveKey(user: string): Promise<void> {
 async function machineWithSession(user: string, name = "dev", session = SESSION): Promise<string> {
   const token = await signIn(user);
   await saveKey(user);
-  const created = (await (await call(token, "POST", "/machines", { name })).json()) as { id: string };
-  await call(token, "POST", `/machines/${created.id}/resume`);
+  const created = (await (await call(token, "POST", "/machines", { provider: "e2b", name })).json()) as { id: string };
+  await call(token, "POST", `/machines/${name}/resume`);
   await runInDurableObject(userObject(env, user), (_instance, state) => {
     state.storage.sql.exec(
       "INSERT INTO agent_sessions (id, user_id, machine_id, agent) VALUES (?, ?, ?, 'claude')",
@@ -284,8 +285,8 @@ describe("terminal relay", () => {
 
   it("a paused sandbox is resumed before its pty opens", async () => {
     const token = await machineWithSession("USER_PAUSED");
-    const machine = (await (await call(token, "GET", "/machines")).json()) as { id: string }[];
-    await call(token, "POST", `/machines/${machine[0].id}/pause`);
+    const machine = (await (await call(token, "GET", "/machines")).json()) as { name: string }[];
+    await call(token, "POST", `/machines/${machine[0].name}/pause`);
     fake.calls.length = 0;
 
     await connect(token);

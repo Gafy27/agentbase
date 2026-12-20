@@ -10,7 +10,9 @@
 // (P4.1) write each connection's token into the sandbox as it is; renewal is a later phase.
 
 import { z } from "zod";
-import { HttpError, jsonBody } from "./http";
+import { HttpError } from "./http";
+import { CONNECTOR_FIELDS } from "../../src/connectors/fields.ts";
+import type { Connection as ConnectionView, Connector as ConnectorView, ConnectionSaved, SignInPoll as SignInAnswer, SignInStarted } from "../../src/contract/connections.ts";
 import { principalOf, userObject, type RouteContext } from "./access";
 import { keyringOf, loadSettings } from "./settings";
 import { openColumn, sealColumn, type Keyring, type SealedColumn } from "./vault";
@@ -130,23 +132,11 @@ export const connectionRow = z.object({
 });
 export type ConnectionRow = z.infer<typeof connectionRow>;
 
-/** A connection as the API shows it. Never a token, and never where it was sealed. */
-export const connectionView = z.object({
-  id: z.string(),
-  connector: ForgeName,
-  account: z.string(),
-  access: z.enum(["read", "write"]),
-  broken: z.string().nullable(),
-  expires_at: z.string().nullable(),
-  signed_in_as: z.string().optional(),
-  created_at: z.string(),
-});
-export type ConnectionView = z.infer<typeof connectionView>;
-
+/** A connection as the API shows it, typed by the contract. Never a token, and never where it was sealed: the fields are picked here. */
 export function viewOf(row: ConnectionRow): ConnectionView {
   const details = ForgeDetails.safeParse(row.details ? JSON.parse(row.details) : null);
   const signedInAs = details.success ? details.data.app?.login : undefined;
-  return connectionView.parse({
+  return {
     id: row.id,
     connector: row.connector,
     account: row.account,
@@ -155,7 +145,7 @@ export function viewOf(row: ConnectionRow): ConnectionView {
     expires_at: row.expires_at,
     created_at: row.created_at,
     ...(signedInAs ? { signed_in_as: signedInAs } : {}),
-  });
+  };
 }
 
 /** What the User object writes for a new or replaced connection. The sealed values are opened only by the Worker. */
@@ -262,32 +252,32 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 
 // --- Handlers. access.ts has already checked the connections:write scope. ---
 
-/** The connectors a client can connect, with the fields each takes. The GitHub App's Client ID is shown when it is configured. */
-export async function listConnectors(ctx: RouteContext): Promise<Response> {
+/** The connectors a client can connect, with the fields each takes (src/connectors/fields.ts, the list the local host shows). The GitHub App's Client ID is shown when it is configured. */
+export async function listConnectors(_input: unknown, ctx: RouteContext): Promise<ConnectorView[]> {
   const settings = loadSettings(ctx.env);
-  return Response.json({
-    connectors: ForgeName.options.map((name) => {
-      const forge = FORGES[name];
-      return {
-        name,
-        connect: "secret",
-        fields: ["base_url", ...(forge.username ? ["username"] : [])],
-        ...(forge.signIn ? { sign_in: { kind: "github-app", app_client_id: settings.GITHUB_APP_CLIENT_ID ?? null } } : {}),
-      };
-    }),
+  return ForgeName.options.map((name) => {
+    const forge = FORGES[name];
+    return {
+      name,
+      connect: "secret",
+      fields: CONNECTOR_FIELDS[name],
+      git: true,
+      ...(forge.signIn ? { sign_in: { kind: "github-app" as const, app_client_id: settings.GITHUB_APP_CLIENT_ID ?? null } } : {}),
+    };
   });
 }
 
-export async function listConnections(ctx: RouteContext): Promise<Response> {
+/** GET /connections: each saved connection, never its key. */
+export async function listConnections(_input: unknown, ctx: RouteContext): Promise<ConnectionView[]> {
   const principal = principalOf(ctx);
   const rows = await userObject(ctx.env, principal.user_id).listConnections(principal.user_id);
-  return Response.json({ connections: rows.map(viewOf) });
+  return rows.map(viewOf);
 }
 
-/** Stores a pasted key, sealed, under its connector's account. A reconnect to the same account replaces the key. */
-export async function createConnection(ctx: RouteContext): Promise<Response> {
+/** POST /connections: stores a pasted key, sealed, under its connector's account. A reconnect to the same account replaces the key. */
+export async function createConnection({ body: raw }: { body: unknown }, ctx: RouteContext): Promise<ConnectionSaved> {
   const principal = principalOf(ctx);
-  const body = await jsonBody(ctx.request, ConnectionAdd);
+  const body = ConnectionAdd.parse(raw);
   const base = body.base_url ?? FORGES[body.connector].base;
   const account = accountOf(body.connector, base);
   const details = ForgeDetails.parse({
@@ -303,15 +293,15 @@ export async function createConnection(ctx: RouteContext): Promise<Response> {
     expires_at: null,
     renewal: null,
   });
-  return Response.json({ id, connector: body.connector, account }, { status: 201 });
+  return { id, connector: body.connector, account };
 }
 
-export async function deleteConnection(ctx: RouteContext): Promise<Response> {
+/** DELETE /connections/:id: removes one saved connection. */
+export async function deleteConnection({ params }: { params: { id: string } }, ctx: RouteContext): Promise<null> {
   const principal = principalOf(ctx);
-  const id = ctx.params.id;
-  const removed = await userObject(ctx.env, principal.user_id).removeConnection(principal.user_id, id);
+  const removed = await userObject(ctx.env, principal.user_id).removeConnection(principal.user_id, params.id);
   if (!removed) throw new HttpError(404, "not found");
-  return Response.json({ deleted: true, id });
+  return null;
 }
 
 /** The connector named in the path, if it signs in with no key pasted. Anything else is a 404, as the local server answers. */
@@ -324,15 +314,15 @@ function signInForge(name: string): Forge & { name: ForgeName } {
 }
 
 /** Starts a device sign-in: GitHub gives the code the person types at its verification page. The device code is sealed and kept. */
-export async function startSignIn(ctx: RouteContext): Promise<Response> {
+export async function startSignIn({ params, body }: { params: { id: string }; body: unknown }, ctx: RouteContext): Promise<SignInStarted> {
   const principal = principalOf(ctx);
-  const forge = signInForge(ctx.params.id);
-  const body = await jsonBody(ctx.request, SignInStart);
+  const forge = signInForge(params.id);
+  const start = SignInStart.parse(body);
   const settings = loadSettings(ctx.env);
-  const clientId = body.client_id ?? settings.GITHUB_APP_CLIENT_ID;
+  const clientId = start.client_id ?? settings.GITHUB_APP_CLIENT_ID;
   if (!clientId) throw new HttpError(409, "name the GitHub App's Client ID, or set GITHUB_APP_CLIENT_ID");
 
-  const base = body.base_url ?? forge.base;
+  const base = start.base_url ?? forge.base;
   const answer = await post(`${base}/login/device/code`, { client_id: clientId });
   const code = DeviceCode.safeParse(answer.body);
   if (answer.status !== 200 || !code.success) throw refusal(clientId, answer.status, answer.body);
@@ -351,29 +341,26 @@ export async function startSignIn(ctx: RouteContext): Promise<Response> {
     expires_at: iso(now + expiresIn * 1000),
   };
   await userObject(ctx.env, principal.user_id).addPendingSignIn(principal.user_id, sign);
-  return Response.json(
-    { id, user_code: code.data.user_code, verification_uri: code.data.verification_uri, expires_in: expiresIn, interval: code.data.interval },
-    { status: 201 },
-  );
+  return { flow: id, user_code: code.data.user_code, verification_uri: code.data.verification_uri, expires_in: expiresIn, interval: code.data.interval };
 }
 
 /**
  * Reads a sign-in and, when GitHub is due to be asked, asks it once. Approved: the connection is stored and the sign-in ends.
  * Pending, slow down, denied and expired each answer with the state, and the three that end the sign-in remove it.
  */
-export async function readSignIn(ctx: RouteContext): Promise<Response> {
+export async function readSignIn({ params }: { params: { id: string } }, ctx: RouteContext): Promise<SignInAnswer> {
   const principal = principalOf(ctx);
   const user = userObject(ctx.env, principal.user_id);
-  const id = ctx.params.id;
+  const id = params.id;
   const flow = await user.pendingSignIn(principal.user_id, id);
   if (!flow) throw new HttpError(404, "no sign-in by that id: start it again");
 
   const now = Date.now();
   if (now >= Date.parse(flow.expires_at)) {
     await user.removePendingSignIn(principal.user_id, id);
-    return Response.json({ state: "expired" });
+    return { state: "expired" };
   }
-  if (now < Date.parse(flow.next_at)) return Response.json({ state: "pending", interval: flow.interval_seconds });
+  if (now < Date.parse(flow.next_at)) return { state: "pending", interval: flow.interval_seconds };
 
   const keyring: Keyring = keyringOf(ctx.env);
   const deviceCode = openColumn(keyring, flow.device_code, flow.device_key_id);
@@ -396,15 +383,15 @@ export async function readSignIn(ctx: RouteContext): Promise<Response> {
     return pendingAt(user, principal.user_id, id, interval, now);
   }
   await user.removePendingSignIn(principal.user_id, id);
-  if (code === "expired_token") return Response.json({ state: "expired" });
-  if (code === "access_denied") return Response.json({ state: "denied" });
+  if (code === "expired_token") return { state: "expired" };
+  if (code === "access_denied") return { state: "denied" };
   throw refusal(flow.client_id, answer.status, answer.body);
 }
 
 /** Records when GitHub may next be asked, and answers pending. */
-async function pendingAt(user: ReturnType<typeof userObject>, userId: string, id: string, intervalSeconds: number, now: number): Promise<Response> {
+async function pendingAt(user: ReturnType<typeof userObject>, userId: string, id: string, intervalSeconds: number, now: number): Promise<SignInAnswer> {
   await user.setPendingWait(userId, id, iso(now + intervalSeconds * 1000), intervalSeconds);
-  return Response.json({ state: "pending", interval: intervalSeconds });
+  return { state: "pending", interval: intervalSeconds };
 }
 
 /** A granted sign-in: GitHub's login is read with the new token, then the connection is stored and the sign-in ends. */
@@ -414,7 +401,7 @@ async function connectSignIn(
   grant: z.infer<typeof Grant>,
   keyring: Keyring,
   now: number,
-): Promise<Response> {
+): Promise<SignInAnswer> {
   const principal = principalOf(ctx);
   const login = await githubLogin(flow.base_url, grant.access_token);
   const user = userObject(ctx.env, principal.user_id);
@@ -431,5 +418,5 @@ async function connectSignIn(
     renewal: grant.refresh_token ? sealColumn(keyring, grant.refresh_token) : null,
   });
   await user.removePendingSignIn(principal.user_id, flow.id);
-  return Response.json({ state: "connected", id, connector: flow.connector, login });
+  return { state: "connected", id, connector: flow.connector, login };
 }

@@ -1,11 +1,23 @@
 // The API client. It does not know how a request is sent: the app passes a transport (the shell's proxy, in Tauri), and tests pass a
-// fetch-based one. Each reply is parsed with the schema the caller gives, so a reply the app does not expect is an error, not a value.
+// fetch-based one. A call names its route in the contract ("GET /machines/:id"), so its path, query and body are the contract's, and its
+// reply is parsed with the contract's reply shape: a reply the contract does not name is an error, not a value.
 
 import { z } from "zod";
+import { contract, requestOf, type Key } from "../../../../src/contract/routes.ts";
 import type { ApiReply } from "../schemas.ts";
 
 export type Method = "GET" | "POST" | "DELETE";
 export type Transport = (method: Method, path: string, body?: unknown) => Promise<ApiReply>;
+
+type SpecOf<K extends Key> = (typeof contract)[K];
+
+/** What a call gives a route: its path parameters, query and body, each as the contract's input shape. */
+export type CallInput<K extends Key> = (SpecOf<K> extends { params: infer P extends z.ZodType } ? { params: z.input<P> } : {}) &
+  (SpecOf<K> extends { query: infer Q extends z.ZodType } ? { query: z.input<Q> } : {}) &
+  (SpecOf<K> extends { body: infer B extends z.ZodType } ? { body: z.input<B> } : {});
+
+/** A route's reply as the client gives it: its parsed shape, or null when the route answers 204. */
+export type CallReply<K extends Key> = SpecOf<K> extends { stream: true } ? never : z.output<SpecOf<K>["reply"]>;
 
 /** A reply the server refused. Its message is what the server said, with the field issues it listed. */
 export class ApiError extends Error {
@@ -30,18 +42,17 @@ function describe(status: number, body: unknown): string {
 }
 
 export interface Api {
-  call<T extends z.ZodType>(method: Method, path: string, schema: T, body?: unknown): Promise<z.output<T>>;
+  call<K extends Key>(key: K, ...input: {} extends CallInput<K> ? [input?: CallInput<K>] : [input: CallInput<K>]): Promise<CallReply<K>>;
 }
-
-/** A path segment, encoded, so a name with a space or a slash cannot change the route. */
-export const seg = (value: string): string => encodeURIComponent(value);
 
 export function createApi(transport: Transport): Api {
   return {
-    async call(method, path, schema, body) {
-      const reply = await transport(method, path, body);
+    async call(key, ...rest) {
+      const { method, path, body } = requestOf(key, rest[0] ?? {});
+      const reply = await transport(method as Method, path, body);
       if (reply.status < 200 || reply.status >= 300) throw new ApiError(reply.status, reply.body);
-      return schema.parse(reply.body);
+      if (reply.status === 204) return null as CallReply<typeof key>;
+      return contract[key].reply.parse(reply.body) as CallReply<typeof key>;
     },
   };
 }

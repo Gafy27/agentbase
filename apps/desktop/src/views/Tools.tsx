@@ -4,11 +4,9 @@
 // server, which asks Composio. The list is read again when the app comes back to the front, since the approval happens in the browser.
 
 import { useEffect, useMemo, useState } from "react";
-import { z } from "zod";
 import { api } from "../api/index.ts";
-import { seg } from "../api/client.ts";
 import { useLoad } from "../hooks.ts";
-import { CatalogToolkits, ToolLink, ToolRows, type CatalogToolkit } from "../schemas.ts";
+import type { CatalogToolkit } from "../../../../src/contract/tools.ts";
 import { Button, Notice, Status } from "../components/ui.tsx";
 import { openExternal } from "../tauri.ts";
 
@@ -16,8 +14,8 @@ import { openExternal } from "../tauri.ts";
 const SHOWN = 200;
 
 export function ToolsView() {
-  const catalog = useLoad(() => api.call("GET", "/tools/catalog", CatalogToolkits), []);
-  const connected = useLoad(() => api.call("GET", "/tools/connected", ToolRows), []);
+  const catalog = useLoad(() => api.call("GET /tools/catalog"), []);
+  const connected = useLoad(() => api.call("GET /tools/connected"), []);
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | undefined>();
@@ -48,8 +46,8 @@ export function ToolsView() {
     setError(undefined);
     setPending(tool.slug);
     try {
-      await api.call("POST", `/tools/${seg(tool.slug)}/enable`, z.unknown());
-      const made = await api.call("POST", `/tools/${seg(tool.slug)}/connect`, ToolLink);
+      await api.call("POST /tools/:id/enable", { params: { id: tool.slug } });
+      const made = await api.call("POST /tools/:id/connect", { params: { id: tool.slug } });
       setLink({ tool: tool.name, url: made.url });
       // The browser opens on the person's machine; the link in the notice is the fallback if it does not.
       await openExternal(made.url);

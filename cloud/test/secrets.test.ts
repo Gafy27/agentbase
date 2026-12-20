@@ -1,7 +1,8 @@
 // P2.2 done-when and rules 2 and 3: no route returns a sealed value, and a provider key in a log line is stored as a marker.
 import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { routes } from "../src/routes";
+import { rules, workerRoutes } from "../src/routes";
+import type { Key } from "../../src/contract/routes.ts";
 import { loadSettings, vaultKeyring } from "../src/settings";
 import { log } from "../src/log";
 import { sealColumn } from "../src/vault";
@@ -54,7 +55,10 @@ describe("secrets never leave the Worker", () => {
 
     const sealedB64 = Buffer.from(sealed).toString("base64");
     const sealedB64Url = Buffer.from(sealed).toString("base64url");
-    const getRoutes = routes.filter((route) => route.method === "GET");
+    const getRoutes = [
+      ...workerRoutes.filter((route) => route.method === "GET").map(({ method, path }) => ({ method, path })),
+      ...(Object.keys(rules) as Key[]).filter((key) => key.startsWith("GET ")).map((key) => ({ method: "GET", path: key.slice(4) })),
+    ];
     expect(getRoutes.length).toBeGreaterThan(0);
 
     for (const route of getRoutes) {

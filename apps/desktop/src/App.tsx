@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api/index.ts";
 import { POLL_MS } from "./constants.ts";
 import { cloudState, connectionSignIn, connectionState, listenCloudState, listenConnections, listenSelectMachine, setTrayStatus } from "./tauri.ts";
-import { CloudState, ConnectionState, Machines, type Machine } from "./schemas.ts";
+import { CloudState, ConnectionState } from "./schemas.ts";
+import type { Machine } from "../../../src/contract/machines.ts";
 import { MachinesView } from "./views/Machines.tsx";
 import { AgentsView } from "./views/Agents.tsx";
 import { RepositoriesView } from "./views/Repositories.tsx";
@@ -46,7 +47,7 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const data = await api.call("GET", "/machines", Machines);
+      const data = await api.call("GET /machines");
       setMachines({ data, error: undefined });
       setApiState("connected");
     } catch (err) {

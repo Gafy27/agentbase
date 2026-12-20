@@ -7,6 +7,7 @@
 
 import { quote } from "../../sandbox/shell.ts";
 import { instructionText, type AgentProvider, type HarnessSpec, type Launch } from "../agent.ts";
+import { GROK_MODELS } from "../models.ts";
 import { AUTH_FILE, kindOf, localLogin, parseAuth, tokenOf } from "./login.ts";
 
 /** Grok's config dir name, under the session's own folder (src/agents/paths.ts sessionDir). */
@@ -21,12 +22,7 @@ export const grok: AgentProvider = {
   binary: "grok",
   dir: DIR,
   home: { env: "GROK_HOME", dir: ".grok" },
-  // The Grok models `grok models` lists (2.0.21), its default first. Other models it lists come from the account's plan, so none is offered.
-  models: [
-    { id: "grok-4.7", name: "Grok 4.7" },
-    { id: "grok-4.6", name: "Grok 4.6" },
-    { id: "grok-4.5", name: "Grok 4.5" },
-  ],
+  models: GROK_MODELS,
   login: {
     provider: "xai",
     file: AUTH_FILE,
