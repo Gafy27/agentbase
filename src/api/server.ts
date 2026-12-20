@@ -95,7 +95,6 @@ export function createServer(db: Db, deps: ApiDeps & { idle?: boolean }): Server
       check.start(jobs);
       sweep.start();
       keeper.start();
-      void restoreRelays(db, session, config, relays);
     });
     server.on("close", () => {
       check.stop();
