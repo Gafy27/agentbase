@@ -99,7 +99,7 @@ test("no hardcoded value outside the config schema and the code that owns it (do
     "storage/store.ts: const LEGACY_AGENT = \"claude-code\";": "migration: rows stored before sessions named their agent were Claude Code's",
     "credentials/vault.ts: const IV_BYTES = 12;": "AES-256-GCM's nonce length",
     "credentials/vault.ts: const TAG_BYTES = 16;": "AES-256-GCM's tag length",
-    "api/server.ts: const DAY_MS = 24 * 60 * 60 * 1000;": "a unit conversion",
+    "api/routes.ts: const DAY_MS = 24 * 60 * 60 * 1000;": "a unit conversion",
     "ades/t3/index.ts: const T3_SCHEME = \"t3code\";": "T3 Code's pairing link scheme, which the desktop app opens; the ACP client profile t3code is a different thing with the same name",
   };
   const LOCAL = /^https?:\/\/(?:127\.0\.0\.1|localhost|gateway|\$\{)/; // loopback, a URL-parse base, or an address built from config

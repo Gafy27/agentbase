@@ -3,7 +3,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { init, open, type Db } from "./storage/store.ts";
+import { init, type Db } from "./storage/store.ts";
+import { open } from "./adapters/sqlite-node.ts";
 
 /** A Db plus the one user init made. close() closes the file and removes the directory. */
 export type TempDb = Db & { user: string; dir: string };

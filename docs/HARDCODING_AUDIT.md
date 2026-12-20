@@ -31,7 +31,7 @@ entry meant editing several places and the copies drifted.
 | Main | What was hardcoded | Fix |
 |---|---|---|
 | `apps/desktop/src/constants.ts:5` | `SANDBOX_PROVIDERS`, the eight provider names | Removed. The desktop app reads `GET /sandbox-providers`. |
-| `apps/desktop/src/constants.ts:11-14` | `AGENTS`: name, label, binary and login provider of each agent | Removed. New `GET /agents` (`src/api/server.ts`), with `label` added to `AgentProvider` (`src/agents/agent.ts`). |
+| `apps/desktop/src/constants.ts:11-14` | `AGENTS`: name, label, binary and login provider of each agent | Removed. New `GET /agents` (`src/api/routes.ts`), with `label` added to `AgentProvider` (`src/agents/agent.ts`). |
 | `apps/desktop/src/constants.ts:19`, `views/Repositories.tsx:17` | `REPO_CONNECTORS` = github, gitlab, bitbucket | Removed. `GET /connectors` now returns `git: true` for forges from the git registry. |
 | `apps/desktop/src/schemas.ts:5` | Zod enums built from those lists | Relaxed to strings checked by the server. |
 | `src/cli/main.ts:80` and the usage text | Provider list `e2b|daytona|…|vercel` written out | The help is generated from the command table; providers come from `SandboxProviderName` plus `device`. |

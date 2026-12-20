@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS sandbox_connections (
   provider   TEXT NOT NULL,
   name       TEXT NOT NULL,
   sealed     BLOB NOT NULL,
+  key_id     TEXT,
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   PRIMARY KEY (user_id, provider, name)
 );
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   user_id    TEXT NOT NULL REFERENCES users,
   provider   TEXT NOT NULL,
   sealed     BLOB NOT NULL,
+  key_id     TEXT,
   expires_at TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   PRIMARY KEY (user_id, provider)
@@ -58,11 +60,13 @@ CREATE TABLE IF NOT EXISTS connections (
   connector  TEXT NOT NULL,
   account    TEXT NOT NULL DEFAULT '',
   sealed     BLOB,
+  sealed_key_id TEXT,
   details    TEXT,
   access     TEXT NOT NULL DEFAULT 'read' CHECK (access IN ('read', 'write')),
   broken     TEXT,
   expires_at TEXT,
   renewal    BLOB,
+  renewal_key_id TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   UNIQUE (user_id, connector, account)
 );
@@ -81,6 +85,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   ended_at   TEXT,
   base_sha   TEXT,
   bundle     BLOB,
+  key_id     TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 

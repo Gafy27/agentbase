@@ -3,7 +3,6 @@
 
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { defaultIdleMinutes, Slug, type SandboxRecord } from "../sandbox/record.ts";
 import {
@@ -29,36 +28,6 @@ export interface Db {
 export class NotFoundError extends Error {}
 /** The request is valid, but the current state forbids it. */
 export class ConflictError extends Error {}
-
-/** node:sqlite first shipped in Node 22.5. Older Node fails here with a message, not with a missing-module error later. */
-const NODE_SQLITE: readonly [number, number] = [22, 5];
-
-export function open(file: string): Db {
-  const [major, minor] = process.versions.node.split(".").map(Number);
-  if (major < NODE_SQLITE[0] || (major === NODE_SQLITE[0] && minor < NODE_SQLITE[1])) {
-    throw new Error(`agentbase needs Node ${NODE_SQLITE.join(".")} or later for node:sqlite; this is ${process.versions.node}`);
-  }
-  const database = new DatabaseSync(file);
-  database.exec("PRAGMA foreign_keys = ON");
-  database.exec("PRAGMA journal_mode = WAL");
-  return {
-    query: (text, params = []) => database.prepare(text).all(...params),
-    run: (text, params = []) => ({ changes: Number(database.prepare(text).run(...params).changes) }),
-    exec: (text) => database.exec(text),
-    transaction<T>(fn: () => T): T {
-      database.exec("BEGIN IMMEDIATE");
-      try {
-        const result = fn();
-        database.exec("COMMIT");
-        return result;
-      } catch (err) {
-        database.exec("ROLLBACK");
-        throw err;
-      }
-    },
-    close: () => database.close(),
-  };
-}
 
 /** Every row is parsed by the schema. A row that does not match throws. */
 export function many<T extends z.ZodType>(db: Db, schema: T, sql: string, params: SqlValue[] = []): z.output<T>[] {
@@ -94,6 +63,12 @@ const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
   ["turns", "approval_offset", "INTEGER NOT NULL DEFAULT 0"],
   ["connections", "expires_at", "TEXT"],
   ["connections", "renewal", "BLOB"],
+  // Vault key ids. NULL is the local install's key, so every value sealed before this column opens unchanged.
+  ["sandbox_connections", "key_id", "TEXT"],
+  ["subscriptions", "key_id", "TEXT"],
+  ["connections", "sealed_key_id", "TEXT"],
+  ["connections", "renewal_key_id", "TEXT"],
+  ["agent_sessions", "key_id", "TEXT"],
 ];
 
 /** Runs schema.sql in one transaction, then adds the columns an older database lacks. Safe on every start. */

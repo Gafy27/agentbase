@@ -1,0 +1,86 @@
+// The route table: the only place a route exists. The Worker dispatches from it and checks each entry's access rule (access.ts).
+// An entry without a rule does not parse, and test/routes.test.ts fails on it.
+import { callback, login, refresh, token } from "./auth";
+import { deleteAccount, logout } from "./account";
+import { createToken, listTokens, revokeToken } from "./api";
+import { listAgents } from "./agents";
+import { checkMachine, createMachine, deleteMachine, getMachine, listMachines, listSandboxProviders, listSessions, pauseMachine, resumeMachine } from "./machines";
+import { createProvider, createSubscription, deleteProvider, listProviders, listSubscriptions } from "./providers";
+import { createConnection, deleteConnection, listConnections, listConnectors, readSignIn, startSignIn } from "./connections";
+import type { AuthRule, RouteContext } from "./access";
+import type { Scope } from "./tokens";
+
+export interface Route {
+  method: "GET" | "POST" | "DELETE";
+  path: string;
+  auth: AuthRule;
+  handler: (ctx: RouteContext) => Promise<Response>;
+}
+
+const PUBLIC = { kind: "public" } as const;
+const REFRESH = { kind: "refresh" } as const;
+const SESSION = { kind: "session" } as const;
+const scope = (name: Scope): AuthRule => ({ kind: "scope", scope: name });
+
+export const routes: Route[] = [
+  { method: "GET", path: "/health", auth: PUBLIC, handler: async () => Response.json({ ok: true }) },
+  { method: "GET", path: "/auth/login", auth: PUBLIC, handler: login },
+  { method: "GET", path: "/auth/callback", auth: PUBLIC, handler: callback },
+  { method: "POST", path: "/auth/token", auth: PUBLIC, handler: token },
+  { method: "POST", path: "/auth/refresh", auth: REFRESH, handler: refresh },
+  { method: "POST", path: "/auth/logout", auth: SESSION, handler: logout },
+  { method: "DELETE", path: "/account", auth: scope("admin"), handler: deleteAccount },
+  { method: "GET", path: "/tokens", auth: scope("admin"), handler: listTokens },
+  { method: "POST", path: "/tokens", auth: scope("admin"), handler: createToken },
+  { method: "DELETE", path: "/tokens/:id", auth: scope("admin"), handler: revokeToken },
+  { method: "GET", path: "/machines", auth: scope("machines:read"), handler: listMachines },
+  { method: "GET", path: "/machines/:id", auth: scope("machines:read"), handler: getMachine },
+  { method: "POST", path: "/machines", auth: scope("machines:write"), handler: createMachine },
+  { method: "DELETE", path: "/machines/:id", auth: scope("machines:write"), handler: deleteMachine },
+  { method: "POST", path: "/machines/:id/pause", auth: scope("machines:write"), handler: pauseMachine },
+  { method: "POST", path: "/machines/:id/resume", auth: scope("machines:write"), handler: resumeMachine },
+  { method: "POST", path: "/machines/:id/check", auth: scope("machines:write"), handler: checkMachine },
+  { method: "GET", path: "/machines/:id/sessions", auth: scope("machines:read"), handler: listSessions },
+  { method: "GET", path: "/sandbox-providers", auth: scope("machines:read"), handler: listSandboxProviders },
+  { method: "GET", path: "/agents", auth: scope("machines:read"), handler: listAgents },
+  // Provider keys: :id is the provider name, and ?name= picks the key under it (default "default").
+  { method: "GET", path: "/providers", auth: scope("providers:write"), handler: listProviders },
+  { method: "POST", path: "/providers", auth: scope("providers:write"), handler: createProvider },
+  { method: "DELETE", path: "/providers/:id", auth: scope("providers:write"), handler: deleteProvider },
+  { method: "GET", path: "/subscriptions", auth: scope("providers:write"), handler: listSubscriptions },
+  { method: "POST", path: "/subscriptions", auth: scope("providers:write"), handler: createSubscription },
+  // Git connections (P2.5). :id on /connections/:id/sign-in is the connector name; a device sign-in is read at /connections/sign-ins/:id.
+  { method: "GET", path: "/connectors", auth: scope("connections:write"), handler: listConnectors },
+  { method: "GET", path: "/connections", auth: scope("connections:write"), handler: listConnections },
+  { method: "POST", path: "/connections", auth: scope("connections:write"), handler: createConnection },
+  { method: "DELETE", path: "/connections/:id", auth: scope("connections:write"), handler: deleteConnection },
+  { method: "POST", path: "/connections/:id/sign-in", auth: scope("connections:write"), handler: startSignIn },
+  { method: "GET", path: "/connections/sign-ins/:id", auth: scope("connections:write"), handler: readSignIn },
+];
+
+export type Match = { route: Route; params: Record<string, string> } | "method-not-allowed" | null;
+
+/** Matches a path segment by segment. A segment starting with ':' is a parameter. */
+function matchPath(pattern: string, pathname: string): Record<string, string> | null {
+  const want = pattern.split("/");
+  const got = pathname.split("/");
+  if (want.length !== got.length) return null;
+  const params: Record<string, string> = {};
+  for (let i = 0; i < want.length; i++) {
+    if (want[i].startsWith(":")) params[want[i].slice(1)] = got[i];
+    else if (want[i] !== got[i]) return null;
+  }
+  return params;
+}
+
+/** The route for a method and path. null: no such path (404). "method-not-allowed": the path exists under another method (405). */
+export function matchRoute(method: string, pathname: string): Match {
+  let pathExists = false;
+  for (const route of routes) {
+    const params = matchPath(route.path, pathname);
+    if (!params) continue;
+    pathExists = true;
+    if (route.method === method) return { route, params };
+  }
+  return pathExists ? "method-not-allowed" : null;
+}

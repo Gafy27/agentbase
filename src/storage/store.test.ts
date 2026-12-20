@@ -8,9 +8,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { machineView, pairedAdesOf } from "./entities.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { open } from "../adapters/sqlite-node.ts";
 import {
   connectSubscription, createMachine, enabledToolIds, ensureToolIdentity, getMachine, init, listConnections, listMachines, listToolConnections, machineToolSession, many,
-  markPaired, migrate, open, setMachineToolSession, setToolEnabled,
+  markPaired, migrate, setMachineToolSession, setToolEnabled,
   NotFoundError, putConnection, saveToolConnection, setHarnessSession, subscriptionSealed,
 } from "./store.ts";
 

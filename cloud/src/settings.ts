@@ -1,0 +1,57 @@
+import { z } from "zod";
+import { VaultKey, type Keyring } from "./vault";
+import type { Env } from "./env";
+
+/** VAULT_KEYS is a JSON object of key id to key, so keys can rotate with a new id. */
+const vaultKeys = z
+  .string()
+  .transform((value, ctx) => {
+    try {
+      return JSON.parse(value) as unknown;
+    } catch {
+      ctx.addIssue({ code: "custom", message: "must be a JSON object" });
+      return z.NEVER;
+    }
+  })
+  .pipe(z.record(z.string().min(1), VaultKey));
+
+export const settingsSchema = z
+  .object({
+    WORKOS_CLIENT_ID: z.string().min(1),
+    WORKOS_API_KEY: z.string().min(1),
+    PUBLIC_URL: z.url().transform((url) => url.replace(/\/+$/, "")),
+    VAULT_KEYS: vaultKeys,
+    VAULT_KEY_ID: z.string().min(1),
+    ENVIRONMENT: z.enum(["development", "staging", "production"]),
+    /** The GitHub App's Client ID for device sign-in. Optional: without it, a sign-in names its Client ID in the request. */
+    GITHUB_APP_CLIENT_ID: z.string().min(1).optional(),
+  })
+  .superRefine((settings, ctx) => {
+    if (settings.VAULT_KEYS && !Object.hasOwn(settings.VAULT_KEYS, settings.VAULT_KEY_ID)) {
+      ctx.addIssue({ code: "custom", path: ["VAULT_KEY_ID"], message: "must name a key in VAULT_KEYS" });
+    }
+  });
+
+export type Settings = z.infer<typeof settingsSchema>;
+
+/** Thrown when settings are missing or malformed. The message names the settings and never their values. */
+export class SettingsError extends Error {
+  constructor(readonly names: string[]) {
+    super(`missing or invalid settings: ${names.join(", ")}`);
+  }
+}
+
+export function loadSettings(env: Env): Settings {
+  const parsed = settingsSchema.safeParse(env);
+  if (parsed.success) return parsed.data;
+  const names = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0] ?? "settings")))];
+  throw new SettingsError(names);
+}
+
+/** The keyring from the settings. The active key is the one VAULT_KEY_ID names; every key stays to open old values. */
+export function vaultKeyring(settings: Settings): Keyring {
+  const all = Object.entries(settings.VAULT_KEYS).map(([id, key]) => ({ id, key }));
+  const active = all.find((entry) => entry.id === settings.VAULT_KEY_ID);
+  if (!active) throw new SettingsError(["VAULT_KEY_ID"]);
+  return { active, all };
+}
