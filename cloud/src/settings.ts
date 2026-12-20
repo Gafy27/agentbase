@@ -15,6 +15,17 @@ const vaultKeys = z
   })
   .pipe(z.record(z.string().min(1), VaultKey));
 
+/** The deployment's name. Each environment has its own Worker, User namespace and WorkOS environment, so nothing crosses between them. */
+export const ENVIRONMENT = z.enum(["development", "staging", "production"]);
+export type Environment = z.infer<typeof ENVIRONMENT>;
+
+/** The per-user quotas, by the name a 429 carries. Each has a setting QUOTA_<NAME>, so an environment sets its own limit. */
+export const QUOTA = z.enum(["machines", "live_sandboxes", "concurrent_turns", "open_terminals", "api_tokens"]);
+export type Quota = z.infer<typeof QUOTA>;
+
+/** A whole number of at least 1, with a default for when the setting is unset. */
+const positiveInt = (fallback: number) => z.coerce.number().int().min(1).default(fallback);
+
 export const settingsSchema = z
   .object({
     WORKOS_CLIENT_ID: z.string().min(1),
@@ -22,9 +33,19 @@ export const settingsSchema = z
     PUBLIC_URL: z.url().transform((url) => url.replace(/\/+$/, "")),
     VAULT_KEYS: vaultKeys,
     VAULT_KEY_ID: z.string().min(1),
-    ENVIRONMENT: z.enum(["development", "staging", "production"]),
+    ENVIRONMENT,
     /** The GitHub App's Client ID for device sign-in. Optional: without it, a sign-in names its Client ID in the request. */
     GITHUB_APP_CLIENT_ID: z.string().min(1).optional(),
+    // The turn and terminal quotas are read by the routes that start those (P4, P5).
+    QUOTA_MACHINES: positiveInt(10),
+    QUOTA_LIVE_SANDBOXES: positiveInt(3),
+    QUOTA_CONCURRENT_TURNS: positiveInt(2),
+    QUOTA_OPEN_TERMINALS: positiveInt(4),
+    QUOTA_API_TOKENS: positiveInt(20),
+    /** How many daily backups a user keeps in R2 (P6.3). Older ones are deleted when the next backup is written. */
+    BACKUP_RETENTION_DAYS: positiveInt(30),
+    /** The bearer key of the operator routes (restore, backup now). Optional: without it, those routes refuse every caller. */
+    OPERATOR_KEY: z.string().min(32).optional(),
   })
   .superRefine((settings, ctx) => {
     if (settings.VAULT_KEYS && !Object.hasOwn(settings.VAULT_KEYS, settings.VAULT_KEY_ID)) {
@@ -54,4 +75,18 @@ export function vaultKeyring(settings: Settings): Keyring {
   const active = all.find((entry) => entry.id === settings.VAULT_KEY_ID);
   if (!active) throw new SettingsError(["VAULT_KEY_ID"]);
   return { active, all };
+}
+
+/** The keyring the Worker seals and opens with. Every route that touches a secret uses this, so it is loaded in one place. */
+export function keyringOf(env: Env): Keyring {
+  return vaultKeyring(loadSettings(env));
+}
+
+/**
+ * The active key id, read alone and without throwing. The User object uses it to see whether key rotation is due, and it does not
+ * need the rest of the settings for that. Null when VAULT_KEY_ID is unset.
+ */
+export function activeKeyId(env: Env): string | null {
+  const parsed = z.string().min(1).safeParse(env.VAULT_KEY_ID);
+  return parsed.success ? parsed.data : null;
 }

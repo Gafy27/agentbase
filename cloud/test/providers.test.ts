@@ -93,13 +93,14 @@ describe("provider keys", () => {
     const { user, session } = await newUser();
     e2bAnswers(401, { message: "invalid key" });
     const written: string[] = [];
-    vi.spyOn(console, "warn").mockImplementation((line: string) => written.push(line));
+    vi.spyOn(console, "log").mockImplementation((line: string) => written.push(line));
+    vi.spyOn(console, "error").mockImplementation((line: string) => written.push(line));
 
     const res = await call(session, "POST", "/providers", { provider: "e2b", key: E2B_KEY });
     expect(res.status).toBe(400);
     expect(await rowsOf(user, "sandbox_connections")).toHaveLength(0);
     expect(written.join("\n")).not.toContain(E2B_KEY);
-    expect(written.join("\n")).toContain("e2b");
+    expect(written.join("\n")).toContain(res.headers.get("x-request-id")!);
   });
 
   it("a key that cannot be checked returns 502 and stores no row", async () => {

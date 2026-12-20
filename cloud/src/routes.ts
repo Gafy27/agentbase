@@ -7,6 +7,7 @@ import { listAgents } from "./agents";
 import { checkMachine, createMachine, deleteMachine, getMachine, listMachines, listSandboxProviders, listSessions, pauseMachine, resumeMachine } from "./machines";
 import { createProvider, createSubscription, deleteProvider, listProviders, listSubscriptions } from "./providers";
 import { createConnection, deleteConnection, listConnections, listConnectors, readSignIn, startSignIn } from "./connections";
+import { backupUser, restoreBackup } from "./backups";
 import type { AuthRule, RouteContext } from "./access";
 import type { Scope } from "./tokens";
 
@@ -20,6 +21,7 @@ export interface Route {
 const PUBLIC = { kind: "public" } as const;
 const REFRESH = { kind: "refresh" } as const;
 const SESSION = { kind: "session" } as const;
+const OPERATOR = { kind: "operator" } as const;
 const scope = (name: Scope): AuthRule => ({ kind: "scope", scope: name });
 
 export const routes: Route[] = [
@@ -57,6 +59,9 @@ export const routes: Route[] = [
   { method: "DELETE", path: "/connections/:id", auth: scope("connections:write"), handler: deleteConnection },
   { method: "POST", path: "/connections/:id/sign-in", auth: scope("connections:write"), handler: startSignIn },
   { method: "GET", path: "/connections/sign-ins/:id", auth: scope("connections:write"), handler: readSignIn },
+  // Operator routes (P6.3). They take OPERATOR_KEY, never a user's token. Restore is refused while a turn runs.
+  { method: "POST", path: "/operator/backup", auth: OPERATOR, handler: backupUser },
+  { method: "POST", path: "/operator/restore", auth: OPERATOR, handler: restoreBackup },
 ];
 
 export type Match = { route: Route; params: Record<string, string> } | "method-not-allowed" | null;

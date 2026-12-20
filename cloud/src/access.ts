@@ -1,7 +1,9 @@
 // Who may call a route. The Worker checks a token's kind and scope here, before any handler runs. A missing, wrong, expired,
 // revoked or refresh-kind token is the same 401. Only a valid token that lacks the scope gets 403, and the body names the scope.
+import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { HttpError } from "./http";
+import { loadSettings } from "./settings";
 import { SCOPES, parseToken, type Principal } from "./tokens";
 import type { Env } from "./env";
 
@@ -11,6 +13,8 @@ export const authRule = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("refresh") }),
   z.object({ kind: z.literal("session") }),
   z.object({ kind: z.literal("scope"), scope: SCOPES }),
+  // The operator's key (OPERATOR_KEY), not a user's token. Used by the restore and backup-now routes (P6.3).
+  z.object({ kind: z.literal("operator") }),
 ]);
 export type AuthRule = z.infer<typeof authRule>;
 
@@ -39,14 +43,29 @@ export function unauthorized(): HttpError {
   return new HttpError(401, "unauthorized");
 }
 
-function bearer(request: Request): string | null {
+export function bearer(request: Request): string | null {
   const match = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "");
   return match ? match[1] : null;
+}
+
+/** Compares a presented secret with the expected one in constant time. A missing secret never matches. */
+function sameSecret(presented: string | null, expected: string): boolean {
+  if (presented === null) return false;
+  const a = Buffer.from(presented);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /** Null for a public route. Throws 401 or 403 for a caller that may not proceed. */
 export async function authorize(rule: AuthRule, request: Request, env: Env): Promise<Caller | null> {
   if (rule.kind === "public") return null;
+  // Every protected route needs the settings, so a missing or bad one is a named 500 here, before any User object is woken.
+  const settings = loadSettings(env);
+
+  if (rule.kind === "operator") {
+    if (!settings.OPERATOR_KEY || !sameSecret(bearer(request), settings.OPERATOR_KEY)) throw unauthorized();
+    return null;
+  }
 
   const token = bearer(request);
   const parsed = token ? parseToken(token) : null;

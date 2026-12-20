@@ -244,3 +244,18 @@ describe("API tokens and scopes", () => {
     expect((await call("DELETE", "/tokens/no-such-token", signed.session)).status).toBe(404);
   });
 });
+
+describe("API token quota (P6.2)", () => {
+  it("the 21st live API token is a 429 that names the quota, and revoking one lets the next one through", async () => {
+    const { session } = await signIn();
+    const made: string[] = [];
+    for (let i = 0; i < 20; i++) made.push((await apiToken(session, ["machines:read"])).id);
+
+    const refused = await call("POST", "/tokens", session, { name: "agent", scopes: ["machines:read"] });
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ error: "quota", quota: "api_tokens", limit: 20 });
+
+    expect((await call("DELETE", `/tokens/${made[0]}`, session)).status).toBe(200);
+    expect((await call("POST", "/tokens", session, { name: "agent", scopes: ["machines:read"] })).status).toBe(201);
+  });
+});

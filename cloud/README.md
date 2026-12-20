@@ -17,18 +17,20 @@ The control plane on Cloudflare Workers. Phase 1.2: the Worker, its settings, Wo
 | `src/agents.ts` | The agent registry for `/agents`, with the names the local API uses |
 | `src/providers.ts` | Provider keys (`/providers`, e2b only) and agent logins (`/subscriptions`). zod schemas for the bodies, the views and each login file. One read-only call checks a key before it is sealed |
 | `src/connections.ts` | Git connections (P2.5): `/connectors`, `/connections` and a GitHub device sign-in (`/connections/:id/sign-in`, `/connections/sign-ins/:id`). Forge defaults and bodies are zod schemas, parsed at load. A pasted key or a sign-in's token is sealed and never returned |
-| `src/account.ts` | `POST /auth/logout` (session) and `DELETE /account` (admin): mark deleting, destroy sandboxes, wipe the object |
-| `src/settings.ts` | Settings as a zod schema. A missing or bad setting returns 500 and names it, never its value |
+| `src/account.ts` | `POST /auth/logout` (session) and `DELETE /account` (admin): mark deleting, destroy sandboxes, wipe the object, delete its backups |
+| `src/settings.ts` | Settings as a zod schema, `ENVIRONMENT` included. A missing or bad setting returns 500 and names it, never its value. `keyringOf` is the one place the keyring is loaded |
 | `src/auth.ts` | `/auth/login`, `/auth/callback` (web, session cookie), `POST /auth/token` (CLI and desktop, PKCE, returns a token pair) and `POST /auth/refresh` |
 | `src/workos.ts` | WorkOS AuthKit over plain `fetch`, with zod on its responses |
-| `src/user.ts` | The `User` Durable Object, one per WorkOS user id: the `users` row and the `tokens` table |
+| `src/user.ts` | The `User` Durable Object, one per WorkOS user id: the `users` row, the `tokens` table, and one alarm that runs the key rotation job (P6.1) and the daily backup (P6.3) |
+| `src/backups.ts` | Backups and restore (P6.3): the snapshot's zod schema, the R2 keys, retention, `POST /operator/backup` and `POST /operator/restore` |
 | `src/sealed.ts` | Cookie values sealed under the vault keys (AES-GCM), so the browser can read neither the state nor the session |
 | `src/vault.ts` | AES-256-GCM on `node:crypto` (`nodejs_compat`), synchronous. The layout is the control plane's: iv, tag, ciphertext. Key ids are stored beside the blob, never in it |
-| `src/log.ts` | The only log path. Every line passes `src/credentials/secret-scan.ts` before it is written |
+| `src/log.ts` | The only log path. One JSON line per request (`event: request`) and one `server_error` line per 5xx, under the request id the client got. Every line passes `src/credentials/secret-scan.ts` and an email scrub before it is written |
+| `src/limits.ts` | Rate limits (P6.2): a Cloudflare Rate Limiting binding per IP on `/auth/*`, per token elsewhere, checked before any User object is woken |
 | `src/db.ts` | The SQLite adapter from the spike, unchanged |
 
 `wrangler.jsonc` holds the Worker name and bindings only. Routes, domains and settings come from the dashboard or
-`wrangler secret put`.
+`wrangler secret put`. `.github/workflows/cloud-deploy.yml` (repo root) deploys staging, runs the live tests, then deploys production.
 
 ## Settings
 
@@ -40,8 +42,35 @@ The control plane on Cloudflare Workers. Phase 1.2: the Worker, its settings, Wo
 | `VAULT_KEY_ID` | The key id that seals new values. It must be in `VAULT_KEYS` |
 | `ENVIRONMENT` | `development`, `staging` or `production` |
 | `GITHUB_APP_CLIENT_ID` | Optional. The GitHub App's Client ID for device sign-in. Without it a sign-in must name one |
+| `QUOTA_MACHINES` | Most live machines per user. Default 10. A machine that is destroyed frees its slot |
+| `QUOTA_LIVE_SANDBOXES` | Most sandboxes running per user at once. Default 3. Checked when a sandbox is created or resumed |
+| `QUOTA_CONCURRENT_TURNS` | Most turns running per user. Default 2. Read by the turn route (P4), which is not built yet |
+| `QUOTA_OPEN_TERMINALS` | Most open terminals per user. Default 4. Read by the terminal route (P5), which is not built yet |
+| `QUOTA_API_TOKENS` | Most live API tokens per user. Default 20. A revoked or expired token frees its slot |
+| `BACKUP_RETENTION_DAYS` | Days of daily backups kept per user in R2. Default 30. Must be a whole number of at least 1 |
+| `OPERATOR_KEY` | Optional, at least 32 characters. The bearer key of `/operator/restore` and `/operator/backup`. Unset, both refuse every caller |
 
 Local: copy `.dev.vars.example` to `.dev.vars`. Deployed: `wrangler secret put <NAME> --env staging`, or the dashboard.
+
+## Environments and key rotation (P6.1)
+
+Each environment is a wrangler env (`staging`, `production`) with its own Worker, its own `USER` namespace and its own
+settings. Nothing is shared between them, so a token minted in staging names a user that production's storage has never seen.
+
+Key rotation, from a new key to the old one being removed:
+
+1. Add the new key to `VAULT_KEYS` and keep `VAULT_KEY_ID` on the old id. Both keys open values.
+2. Set `VAULT_KEY_ID` to the new id. New values seal under it.
+3. Each User object runs the job on its next wake, which any request causes. The job re-seals 50 rows per alarm and then
+   asks for another alarm while rows remain. It walks every sealed column in `SEALED_COLUMNS` (`src/user.ts`). A row that
+   opens under no key is logged and left alone, and the job stops once only such rows remain.
+4. Remove the old key from `VAULT_KEYS` when no row names it. The check is the storage itself: no route reports it. Backups are
+   sealed too and name no key, so a key also stays until no backup sealed under it is inside the retention window
+   (`BACKUP_RETENTION_DAYS`, 30 days by default).
+
+**Open gap:** there is no directory of User objects, so nothing can list the objects that have not woken since step 2. A
+user who stays away keeps its old key id until it wakes. Until a directory or a sweep exists, remove an old key only after
+every object has woken since step 2, or accept that a dormant user's secrets stop opening.
 
 ## Run it
 
@@ -77,10 +106,76 @@ npm run dev       # wrangler dev --local, needs .dev.vars
   (`test/providers.test.ts`). `DELETE /providers/:id?name=` takes the provider name as `:id`.
 - A git connection's key or token is sealed, and no route returns it. A device sign-in's device code is sealed in the `sign_ins` table, so the sign-in survives the object sleeping. It ends at approval, denial, expiry (10 minutes) or deletion, and a sign-in answers only to the user who started it.
 - Agent logins are validated as the file each agent keeps (`providers.ts`) before they are sealed. The Worker never reads a disk. A provider key in a message is written as `[redacted: <kind>]`.
+- Every protected route loads the settings first, so a missing or bad `ENVIRONMENT` (or any other setting) is a named 500
+  (`test/environments.test.ts`).
+- Staging and production share nothing. A staging token gets 401 on production, and the reverse
+  (`test/live/environments.test.ts`, against the deployed Workers).
+- Key rotation re-seals every row under the active key, and afterwards every value still opens and no row names the old key
+  (`test/rotation.test.ts`).
+- Production deploys only from a `cloud-v*` tag, and only after the staging deploy and its live tests pass for that commit.
+  A commit without the tag runs no deploy job.
+
+## Quotas, rate limits and logs (P6.2)
+
+- A user past a quota gets 429 `{ error: "quota", quota, limit, request_id }`. Machines, live sandboxes and API tokens are checked in the User
+  object, inside the transaction that inserts (`test/machines.test.ts`, `test/tokens.test.ts`). The 11th machine is refused, and deleting one lets the next through.
+- The rate limits are the Cloudflare binding `AUTH_RATE_LIMITER` (30 a minute per IP, `/auth/*`) and `API_RATE_LIMITER` (120 a minute per
+  token, or per IP without one). A limited request is 429 with `retry-after` and never reaches a User object (`test/rate-limits.test.ts`).
+  The limits live in `wrangler.jsonc`, not in settings: the binding takes its limit from its own config. `vitest.config.mts` repeats them for the test pool.
+- Every request writes one `request` line: `ts`, `level`, `event`, `request_id`, `user_id`, `route` (the pattern, not the path), `status`, `ms`.
+  A server error also writes one `server_error` line under the same request id. Bodies and emails are never logged, and a provider error
+  is logged by its name only (`test/logs.test.ts`).
+
+## Backups and restore (P6.3)
+
+- Each User object takes a backup once a day, from its one alarm. The first is due a day after the account is first seen. A backup
+  is `backups/<user_id>/<YYYY-MM-DD>.sealed` in the environment's R2 bucket: a snapshot of every table in the object, taken in one
+  synchronous step, as JSON, then sealed whole under the active vault key (AES-256-GCM, the vault's own layout). So nothing in it is
+  readable without a vault key: not the email, not a sandbox name, not a provider key (see `RESTORE_RUNBOOK.md`).
+- A backup older than `BACKUP_RETENTION_DAYS` is deleted when the next backup is written. Retention is a setting, not a constant, and
+  there is no separate R2 lifecycle rule to keep in step with it.
+- `POST /operator/backup` `{ user_id }` takes a backup now. `POST /operator/restore` `{ user_id, date, confirm }` writes one back, where
+  `confirm` must be the user id. Both take `OPERATOR_KEY`, never a user's token, and both are in the route table.
+- `scripts/restore.ts <user_id> <date>` asks for the user id, then calls the restore route. The data never passes through the script.
+- A restore replaces every row of the object, then revokes every token, so each device signs in again. It is refused (409) while a turn
+  is running or the account is being deleted, and a refusal changes nothing.
+- Account deletion deletes the account's backups after the wipe. A backup that cannot be deleted is listed in `backups_left`. If R2
+  cannot be listed at all, the request fails after the wipe: the account is gone, and its backups stay until someone removes
+  `backups/<user_id>/` by hand.
+- A snapshot is built in memory in one request. A very large object, mostly its events, has not been measured against the Worker's
+  memory limit. If one gets close, export it in pieces.
+
+Rules this phase keeps:
+
+- A backup holds only the object's own rows, sealed whole. It is never written for a user who has no account or who is being deleted.
+- A snapshot is validated by zod before a restore writes anything. Every table and column must exist in this schema, or the whole
+  restore is refused.
+- Old backups are deleted only after the new one is written. A failed write throws before any older backup is touched.
+- Restoring a backup into another user's object is refused: the snapshot's `user_id` must match the route's.
+- A failed backup is logged with its error name only and retried an hour later.
+
+`test/backups.test.ts` covers the backup, the daily alarm, retention, the restore and its refusals, the operator routes, and account
+deletion. The restore drill in `RESTORE_RUNBOOK.md` is not run here: it needs a deployed staging Worker.
+
+## Load check (P6.4)
+
+`test/load/check.ts`, run with `npm run load:check` (Node 22.6 or later, for `--experimental-strip-types`). It is by hand, never in `npm test`.
+The API case lists machines at a rate from test accounts against a deployed Worker. Every number is an environment variable with no
+default: `AGENTBASE_LOAD_URL`, `AGENTBASE_LOAD_TOKENS` (comma-separated, one per test account), `AGENTBASE_LOAD_LIST_PER_SECOND`,
+`AGENTBASE_LOAD_SECONDS`. A missing or bad one prints its name and rule, never its value. The turns and terminals cases wait for P4 and P5.
 
 ## Not verified here
 
 - A live sign-in on WorkOS and a `wrangler deploy --env staging`. Both need the owner's WorkOS app and Cloudflare account.
-  `wrangler deploy --dry-run --env staging` builds.
+  `wrangler deploy --dry-run --env staging` and `--env production` build.
+- The cross-environment and rotation checks on deployed staging, and the tagged deploy in CI. They need the staging and
+  production URLs, the tokens and the GitHub environments. `test/live/environments.test.ts` skips without them.
+- The rate limit binding runs under miniflare in the tests. Cloudflare's own enforcement is checked only by a deployed Worker.
+- The live-sandbox quota reads the count, then starts the sandbox. Two starts that arrive together can both pass the read, so the
+  quota can be exceeded by one while they race. The machine and token quotas do not have this gap.
+- The Composio key. It is not built yet. The R2 buckets are named in `wrangler.jsonc` (P6.3); create them in the account before a deploy.
+- The staging restore drill and the production restore run. They need the deployed Workers, their R2 buckets and the operator key.
+- Installs: `npm ci` fails on the committed lock, because wrangler 4.x peer-depends on vitest 4 and the test pool needs
+  vitest 3.2. Use `npm ci --legacy-peer-deps`, as CI does.
 - Whether WorkOS accepts an any-port loopback redirect for the CLI. `/auth/token` validates the loopback form; WorkOS's
   own redirect check is not exercised by the tests.

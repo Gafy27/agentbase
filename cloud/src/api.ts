@@ -1,7 +1,8 @@
 // Scoped handlers: tokens. access.ts has already checked the caller's scope before any of these runs. Machines are in machines.ts.
 import { z } from "zod";
-import { HttpError, jsonBody } from "./http";
+import { HttpError, jsonBody, quotaExceeded } from "./http";
 import { principalOf, userObject, type RouteContext } from "./access";
+import { loadSettings } from "./settings";
 import { API_MAX_DAYS, SCOPES } from "./tokens";
 
 const createTokenBody = z.object({
@@ -25,11 +26,13 @@ export async function createToken(ctx: RouteContext): Promise<Response> {
   const notHeld = body.scopes.find((scope) => !principal.scopes.includes(scope));
   if (notHeld) throw new HttpError(403, "cannot grant a scope you do not hold", { scope: notHeld });
 
-  const created = await userObject(ctx.env, principal.user_id).createApiToken(principal.user_id, {
-    name: body.name,
-    scopes: body.scopes,
-    expiresInDays: body.expires_in_days,
-  });
+  const limit = loadSettings(ctx.env).QUOTA_API_TOKENS;
+  const created = await userObject(ctx.env, principal.user_id).createApiToken(
+    principal.user_id,
+    { name: body.name, scopes: body.scopes, expiresInDays: body.expires_in_days },
+    limit,
+  );
+  if (!created) throw quotaExceeded("api_tokens", limit);
   return Response.json({ ...created.view, token: created.token }, { status: 201 });
 }
 
