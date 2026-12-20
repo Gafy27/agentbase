@@ -4,15 +4,15 @@
 // one transaction. A tick that fails stores nothing, so the next tick reads the same bytes again. Events reach clients over SSE, resuming
 // from Last-Event-ID.
 import { z } from "zod";
-import { HttpError, jsonBody } from "./http";
+import { HttpError, jsonBody, quotaExceeded } from "./http";
 import { principalOf, userObject, type RouteContext } from "./access";
 import { CLOUD_PROVIDERS } from "./drivers";
 import { ensureRunning, machineOf, providerCall, requireKey, sessionView } from "./machines";
 import { headlessAgent, type HeadlessAgent, HEADLESS_AGENT_NAMES } from "./agents";
 import { base64, gitBindingOf, gitScript, type GitConnectionRow } from "./git";
 import { approvalSettings } from "./approvals";
-import { keyringOf, DEFAULT_CONNECTION_NAME } from "./providers";
-import { loadSettings, type Settings } from "./settings";
+import { DEFAULT_CONNECTION_NAME } from "./providers";
+import { keyringOf, loadSettings, type Settings } from "./settings";
 import { log } from "./log";
 import { openColumn } from "./vault";
 import type { Env } from "./env";
@@ -205,10 +205,11 @@ export async function startTurn(ctx: RouteContext): Promise<Response> {
   const apiKey = await requireKey(ctx.env, user, userId, running);
 
   const turn = crypto.randomUUID();
-  const reserved = await user.reserveTurn(userId, session.id, turn, body.prompt, pumpAt(settings.PUMP_SECONDS));
+  const reserved = await user.reserveTurn(userId, session.id, turn, body.prompt, pumpAt(settings.PUMP_SECONDS), settings.QUOTA_CONCURRENT_TURNS);
   if (reserved === "busy") throw new HttpError(409, "a turn of this session is still running");
   if (reserved === "ended") throw new HttpError(409, "this session has ended: start a new one");
   if (reserved === "missing") throw new HttpError(404, "not found");
+  if (reserved === "quota") throw quotaExceeded("concurrent_turns", settings.QUOTA_CONCURRENT_TURNS);
 
   const driver = CLOUD_PROVIDERS[running.provider];
   const sandbox = running.provider_sandbox_id!;
@@ -302,7 +303,7 @@ const pumpAt = (seconds: number): string => new Date(Date.now() + seconds * 1000
 
 /**
  * Runs every pump job the object's alarm is due for. A tick that throws is counted; the object retries it at the next interval. After
- * PUMP_MAX_FAILURES failed ticks in a row, the turn fails with cause `pump`. Then the alarm is set for the next job, or cleared.
+ * PUMP_MAX_FAILURES failed ticks in a row, the turn fails with cause `pump`. The alarm that called this arms the next one.
  */
 export async function runDueJobs(user: User, env: Env, now: Date): Promise<void> {
   const settings = loadSettings(env);
@@ -316,14 +317,13 @@ export async function runDueJobs(user: User, env: Env, now: Date): Promise<void>
       await pumpTurn(user, env, turn, settings);
     } catch (err) {
       const failures = user.jobFailed(job.name, new Date(now.getTime() + settings.PUMP_SECONDS * 1000).toISOString());
-      log("warn", "turn pump tick failed", { failures, error: err instanceof Error ? err.name : "unknown" });
+      log("error", "turn pump tick failed", { failures, error: err instanceof Error ? err.name : "unknown" });
       const context = user.turnContext(turn);
       if (failures >= settings.PUMP_MAX_FAILURES && context !== null) {
         await user.failTurn(context.user_id, turn, "pump", "the pump could not read the turn's output");
       }
     }
   }
-  await user.rearm();
 }
 
 /**

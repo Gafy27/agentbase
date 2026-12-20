@@ -6,8 +6,7 @@ import { HttpError, jsonBody } from "./http";
 import { principalOf, userObject, type RouteContext } from "./access";
 import { CLOUD_PROVIDERS, PROVIDER_LIST, type ProviderName } from "./drivers";
 import type { CheckOutcome } from "./e2b";
-import { log } from "./log";
-import { loadSettings, vaultKeyring } from "./settings";
+import { keyringOf } from "./settings";
 import { sealColumn } from "./vault";
 
 // --- Providers: keys for sandbox providers. The accepted names are CLOUD_PROVIDERS (drivers.ts). ---
@@ -33,11 +32,9 @@ export const providerQuery = z.object({ name: CONNECTION_NAME.default(DEFAULT_CO
 export const providerView = z.object({ provider: PROVIDER_NAMES, name: z.string(), updated_at: z.string() });
 export type ProviderView = z.infer<typeof providerView>;
 
-/** Runs the provider's own key check. Only the provider name and the status are logged: the key is never in a log line. */
+/** Runs the provider's own key check. The key is never logged: a refused or unchecked key is the request's 400 or 502. */
 export async function checkKey(provider: ProviderName, key: string): Promise<CheckOutcome> {
-  const outcome = await CLOUD_PROVIDERS[provider].check(key);
-  if (outcome !== "ok") log("warn", "provider key check did not pass", { provider, outcome });
-  return outcome;
+  return CLOUD_PROVIDERS[provider].check(key);
 }
 
 // --- Subscriptions: agent logins, stored as the login file each agent keeps. The provider name is the one the local API uses

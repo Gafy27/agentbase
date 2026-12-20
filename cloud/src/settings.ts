@@ -15,8 +15,16 @@ const vaultKeys = z
   })
   .pipe(z.record(z.string().min(1), VaultKey));
 
-/** A positive whole number, read from the environment as text. */
-const runNumber = z.coerce.number().int().positive();
+/** The deployment's name. Each environment has its own Worker, User namespace and WorkOS environment, so nothing crosses between them. */
+export const ENVIRONMENT = z.enum(["development", "staging", "production"]);
+export type Environment = z.infer<typeof ENVIRONMENT>;
+
+/** The per-user quotas, by the name a 429 carries. Each has a setting QUOTA_<NAME>, so an environment sets its own limit. */
+export const QUOTA = z.enum(["machines", "live_sandboxes", "concurrent_turns", "open_terminals", "api_tokens"]);
+export type Quota = z.infer<typeof QUOTA>;
+
+/** A whole number of at least 1, read from the environment as text, with a default for when the setting is unset. */
+const positiveInt = (fallback: number) => z.coerce.number().int().min(1).default(fallback);
 
 export const settingsSchema = z
   .object({
@@ -28,19 +36,29 @@ export const settingsSchema = z
     ENVIRONMENT,
     /** The GitHub App's Client ID for device sign-in. Optional: without it, a sign-in names its Client ID in the request. */
     GITHUB_APP_CLIENT_ID: z.string().min(1).optional(),
+    // The turn and terminal quotas are read by the routes that start those (P4, P5).
+    QUOTA_MACHINES: positiveInt(10),
+    QUOTA_LIVE_SANDBOXES: positiveInt(3),
+    QUOTA_CONCURRENT_TURNS: positiveInt(2),
+    QUOTA_OPEN_TERMINALS: positiveInt(4),
+    QUOTA_API_TOKENS: positiveInt(20),
+    /** How many daily backups a user keeps in R2 (P6.3). Older ones are deleted when the next backup is written. */
+    BACKUP_RETENTION_DAYS: positiveInt(30),
+    /** The bearer key of the operator routes (restore, backup now). Optional: without it, those routes refuse every caller. */
+    OPERATOR_KEY: z.string().min(32).optional(),
     /** How long a terminal's pty stays open after its last client leaves, so a reconnect gets the same screen. */
     PTY_KEEP_SECONDS: z.coerce.number().int().min(0).default(60),
     /** Turns (P4.1). Each has a default, so none is needed in the environment; each is overridable there as a plain number. */
-    PUMP_SECONDS: runNumber.default(3),
-    PUMP_MAX_FAILURES: runNumber.default(5),
-    STREAM_POLL_SECONDS: runNumber.default(1),
-    STREAM_KEEPALIVE_SECONDS: runNumber.default(15),
-    MAX_PROMPT_BYTES: runNumber.default(64 * 1024),
+    PUMP_SECONDS: positiveInt(3),
+    PUMP_MAX_FAILURES: positiveInt(5),
+    STREAM_POLL_SECONDS: positiveInt(1),
+    STREAM_KEEPALIVE_SECONDS: positiveInt(15),
+    MAX_PROMPT_BYTES: positiveInt(64 * 1024),
     /** Approvals (P5.2). The hook denies a tool call this many seconds after it asks; the agent's own hook timeout is the grace past that. */
-    APPROVAL_SECONDS: runNumber.default(600),
-    APPROVAL_GRACE_SECONDS: runNumber.default(10),
+    APPROVAL_SECONDS: positiveInt(600),
+    APPROVAL_GRACE_SECONDS: positiveInt(10),
     /** Seconds between pump ticks while an approval request is open, so the client sees it at once. */
-    APPROVAL_PUMP_SECONDS: runNumber.default(1),
+    APPROVAL_PUMP_SECONDS: positiveInt(1),
   })
   .superRefine((settings, ctx) => {
     if (settings.VAULT_KEYS && !Object.hasOwn(settings.VAULT_KEYS, settings.VAULT_KEY_ID)) {

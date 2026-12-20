@@ -5,8 +5,8 @@ import { HttpError, jsonBody, quotaExceeded } from "./http";
 import { principalOf, userObject, type RouteContext, type UserStub } from "./access";
 import { CLOUD_PROVIDERS, DEFAULT_PROVIDER, type ProviderName } from "./drivers";
 import type { SandboxDriver } from "./e2b";
-import { CONNECTION_NAME, DEFAULT_CONNECTION_NAME, PROVIDER_NAMES, keyringOf } from "./providers";
-import { log } from "./log";
+import { CONNECTION_NAME, DEFAULT_CONNECTION_NAME, PROVIDER_NAMES } from "./providers";
+import { keyringOf, loadSettings } from "./settings";
 import { openColumn } from "./vault";
 import type { Env } from "./env";
 import { PermissionMode } from "../../src/agent/approvals.ts";
@@ -105,6 +105,8 @@ export async function machineOf(ctx: RouteContext): Promise<{ user: UserStub; us
  */
 export async function ensureRunning(env: Env, user: UserStub, userId: string, row: MachineRow): Promise<MachineRow> {
   if (row.state === "running") return row;
+  const limit = loadSettings(env).QUOTA_LIVE_SANDBOXES;
+  if (!(await user.canStartSandbox(userId, row.id, limit))) throw quotaExceeded("live_sandboxes", limit);
   const driver = CLOUD_PROVIDERS[row.provider];
   const apiKey = await requireKey(env, user, userId, row);
   if (row.provider_sandbox_id === null) {

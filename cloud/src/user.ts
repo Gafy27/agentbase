@@ -28,7 +28,6 @@ import {
 import type { Env } from "./env";
 import {
   DEFAULT_CONNECTION_NAME,
-  keyringOf,
   providerView,
   subscriptionView,
   type ProviderName,
@@ -38,11 +37,11 @@ import {
 } from "./providers";
 import { CLOUD_PROVIDERS } from "./drivers";
 import { machineRow, sessionRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionRow, type SessionView } from "./machines";
-import { openColumn, type SealedColumn } from "./vault";
-import { loadSettings } from "./settings";
+import { openColumn, openWith, sealColumn, type Keyring, type SealedColumn } from "./vault";
 import { ENDED, FAILED, GONE, TerminalFailure, TerminalQuery, attachCommand, resizeOf, type Attachment, type Close } from "./terminal";
 import type { PtyHandle } from "./e2b";
 import { PendingSignInRow, connectionRow, type ConnectionRow, type NewConnection, type NewSignIn, type PendingSignIn } from "./connections";
+import { cellOf, valueOf, writeBackup, type Snapshot } from "./backups";
 import { ONCE_PER_TURN, pumpJob, runDueJobs, turnRow, type TurnRow } from "./turns";
 import type { PermissionMode } from "../../src/agent/approvals.ts";
 import type { GitConnectionRow } from "./git";
@@ -79,6 +78,13 @@ CREATE TABLE IF NOT EXISTS approvals (
   PRIMARY KEY (user_id, request)
 );
 `;
+
+// The quota counts (P6.2). A machine counts until it is destroyed; a sandbox counts while it runs; a token counts while it is usable;
+// a turn counts while it runs.
+const LIVE_MACHINES = `SELECT COUNT(*) AS n FROM machines WHERE user_id = ? AND state IS NOT 'destroyed'`;
+const RUNNING_MACHINES_EXCEPT = `SELECT COUNT(*) AS n FROM machines WHERE user_id = ? AND state = 'running' AND id IS NOT ?`;
+const RUNNING_TURNS = `SELECT COUNT(*) AS n FROM turns WHERE user_id = ? AND state = 'running'`;
+const LIVE_API_TOKENS = `SELECT COUNT(*) AS n FROM tokens WHERE user_id = ? AND kind = 'api' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`;
 
 /** The account's email, for the deletion check. deleting_at is set once deletion has begun, and every later request is refused. */
 const ACCOUNT_SCHEMA = `
@@ -184,7 +190,7 @@ export class User extends DurableObject<Env> {
       this.createSchema();
       // Waking the object is what starts any job that is due, so a user who has been away is rotated and backed up the next time
       // they come back.
-      await this.arm();
+      await this.rearm();
     });
   }
 
@@ -197,16 +203,10 @@ export class User extends DurableObject<Env> {
     this.db.exec(APPROVALS_SCHEMA);
   }
 
-  /** The object's alarm: closes the kept ptys whose period ran out, then runs every pump job that is due (turns.ts). */
-  async alarm(): Promise<void> {
-    await this.closeKeptPtys();
-    await runDueJobs(this, this.env, new Date());
-  }
-
   /** Creates the user's row on first sign-in, and keeps the email WorkOS confirmed. Repeat sign-ins change nothing else. */
   async signIn(account: Account): Promise<void> {
     this.upsertAccount(account);
-    await this.arm();
+    await this.rearm();
   }
 
   private upsertAccount(account: Account): void {
@@ -226,7 +226,7 @@ export class User extends DurableObject<Env> {
       this.upsertAccount(account);
       for (const row of rows) this.insert(row);
     });
-    await this.arm();
+    await this.rearm();
     return pair;
   }
 
@@ -268,26 +268,33 @@ export class User extends DurableObject<Env> {
   }
 
   /**
-   * The object's one alarm (SPEC §3). It runs a rotation batch when rotation is due and takes the day's backup when one is due, then
-   * arms the next alarm. Rotation asks for another run while rows remain and the run made progress: a run that re-seals nothing has
-   * seen only rows it cannot open, so the job ends.
+   * The object's one alarm (SPEC §3). A Durable Object has a single alarm, so every timed job shares it. It closes the kept ptys whose
+   * period ran out, runs the pump jobs that are due (turns.ts), runs a rotation batch when rotation is due, and takes the day's backup
+   * when one is due. Then it arms the next time any of them needs it. Rotation asks for another run while rows remain and the run made
+   * progress: a run that re-seals nothing has seen only rows it cannot open, so the job ends.
    */
   async alarm(): Promise<void> {
     const settings = loadSettings(this.env);
+    await this.closeKeptPtys();
+    await runDueJobs(this, this.env, new Date());
     const { resealed, remaining } = this.rotateBatch(vaultKeyring(settings), ROTATION_BATCH_ROWS);
     if (Date.now() >= (this.nextBackup() ?? Number.POSITIVE_INFINITY)) await this.runBackupJob(settings.BACKUP_RETENTION_DAYS);
-    await this.arm(resealed > 0 && remaining > 0);
+    await this.rearm(resealed > 0 && remaining > 0);
   }
 
   /**
-   * Arms the one alarm: now while rotation has rows to re-seal, else at the next backup, else none. Called wherever a job may have
-   * changed. Also gives an account that predates the backup job its schedule.
+   * Arms the one alarm for the earliest of: now while rotation has rows to re-seal, the next backup, the next pump job, and the next
+   * kept pty's close. It is cleared when none is left, so an idle user stops waking. Called wherever one of them may have changed.
+   * Also gives an account that predates the backup job its schedule.
    */
-  private async arm(rotating = this.rotationDue()): Promise<void> {
+  async rearm(rotating = this.rotationDue()): Promise<void> {
     this.ensureBackupSchedule();
-    const next = rotating ? Date.now() : this.nextBackup();
-    if (next === null) await this.state.storage.deleteAlarm();
-    else await this.state.storage.setAlarm(next);
+    const [job] = this.db.query("SELECT MIN(due_at) AS due FROM jobs");
+    const due = [rotating ? Date.now() : NaN, this.nextBackup() ?? NaN, job?.due ? Date.parse(String(job.due)) : NaN, ...this.keepUntil.values()].filter(
+      Number.isFinite,
+    );
+    if (due.length > 0) await this.state.storage.setAlarm(Math.min(...due));
+    else await this.state.storage.deleteAlarm();
   }
 
   /** Rotation is due when a row names a key other than the active one. */
@@ -386,7 +393,7 @@ export class User extends DurableObject<Env> {
       }
       this.db.run("UPDATE tokens SET revoked_at = ? WHERE revoked_at IS NULL", [at]);
     });
-    await this.arm();
+    await this.rearm();
     return null;
   }
 
@@ -558,8 +565,11 @@ export class User extends DurableObject<Env> {
     return this.db.query("SELECT 1 FROM agent_sessions WHERE user_id = ? AND id = ? AND machine_id = ?", [userId, id, machineId]).length > 0;
   }
 
-  /** Inserts a machine with no sandbox yet. Null when the user already has a live machine with that name. */
-  insertMachine(userId: string, machine: NewMachine): MachineRow | null {
+  /**
+   * Inserts a machine with no sandbox yet. "taken" when the user already has a live machine with that name; "quota" when the user
+   * already holds `quota` live machines. Deleting a machine frees its slot, since a destroyed machine is not counted.
+   */
+  insertMachine(userId: string, machine: NewMachine, quota: number): MachineRow | "taken" | "quota" {
     return this.db.transaction(() => {
       if (this.count(LIVE_MACHINES, [userId]) >= quota) return "quota";
       const taken = this.db.query("SELECT 1 FROM machines WHERE user_id = ? AND name = ? AND state IS NOT 'destroyed'", [userId, machine.name]);
@@ -640,15 +650,23 @@ export class User extends DurableObject<Env> {
   }
 
   /**
-   * Records a new running turn and schedules its first pump tick. Refused, without a row, when the session is missing or has ended, or
-   * when a turn of it is still running (the same rule the partial unique index keeps).
+   * Records a new running turn and schedules its first pump tick. Refused, without a row, when the session is missing or has ended, when
+   * a turn of it is still running (the same rule the partial unique index keeps), or when the user already runs \`quota\` turns.
    */
-  async reserveTurn(userId: string, sessionId: string, turn: string, prompt: string, firstTickAt: string): Promise<"ok" | "busy" | "ended" | "missing"> {
+  async reserveTurn(
+    userId: string,
+    sessionId: string,
+    turn: string,
+    prompt: string,
+    firstTickAt: string,
+    quota: number,
+  ): Promise<"ok" | "busy" | "ended" | "missing" | "quota"> {
     const outcome = this.db.transaction(() => {
       const [session] = this.db.query("SELECT ended_at FROM agent_sessions WHERE user_id = ? AND id = ?", [userId, sessionId]);
       if (!session) return "missing" as const;
       if (session.ended_at !== null) return "ended" as const;
       if (this.hasRunningTurn(userId, sessionId)) return "busy" as const;
+      if (this.count(RUNNING_TURNS, [userId]) >= quota) return "quota" as const;
       this.db.run("INSERT INTO turns (id, user_id, session, prompt, state) VALUES (?, ?, ?, ?, 'running')", [turn, userId, sessionId, prompt]);
       this.db.run("INSERT INTO jobs (name, due_at) VALUES (?, ?)", [pumpJob(turn), firstTickAt]);
       return "ok" as const;
@@ -825,14 +843,6 @@ export class User extends DurableObject<Env> {
     await this.rearm();
   }
 
-  /** Sets the alarm for the earliest of: the next due job, and the next kept pty's close. It is cleared when neither is left, so an idle user stops waking. */
-  async rearm(): Promise<void> {
-    const [row] = this.db.query("SELECT MIN(due_at) AS due FROM jobs");
-    const due = [row?.due ? Date.parse(String(row.due)) : NaN, ...this.keepUntil.values()].filter(Number.isFinite);
-    if (due.length > 0) await this.state.storage.setAlarm(Math.min(...due));
-    else await this.state.storage.deleteAlarm();
-  }
-
   /** Stores events for a turn. The session comes from the turn. An event that comes once per turn is skipped when one is already stored. */
   private appendEvents(userId: string, turn: string, events: NewEvent[]): void {
     const [row] = this.db.query("SELECT session FROM turns WHERE user_id = ? AND id = ?", [userId, turn]);
@@ -999,6 +1009,11 @@ export class User extends DurableObject<Env> {
       session: query.data.session,
       size: { cols: query.data.cols, rows: query.data.rows },
     };
+    // A session that already has a pty shares it, so only a session without one takes a slot. This is synchronous, so no other socket
+    // is accepted between the count and the accept below.
+    if (!this.ptys.has(attachment.session) && this.ptys.size >= loadSettings(this.env).QUOTA_OPEN_TERMINALS) {
+      return new Response(null, { status: 429 });
+    }
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];

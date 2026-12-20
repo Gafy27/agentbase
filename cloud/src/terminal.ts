@@ -4,9 +4,10 @@
 import { z } from "zod";
 import { principalOf, userObject, type RouteContext } from "./access";
 import type { PtySize } from "./e2b";
-import { HttpError, invalidRequest } from "./http";
+import { HttpError, invalidRequest, quotaExceeded } from "./http";
 import { ensureRunning } from "./machines";
 import { CONNECTION_NAME } from "./providers";
+import { loadSettings } from "./settings";
 
 /** The query a terminal connects with: the machine's name, the session, and the size of the client's terminal. */
 export const TerminalQuery = z.object({
@@ -75,5 +76,7 @@ export async function terminal(ctx: RouteContext): Promise<Response> {
   // Another user's session is not in this object at all, so it is not found here.
   if (!row || !(await user.sessionOn(userId, query.data.session, row.id))) throw new HttpError(404, "not found");
   await ensureRunning(ctx.env, user, userId, row);
-  return user.fetch(ctx.request);
+  const response = await user.fetch(ctx.request);
+  if (response.status === 429) throw quotaExceeded("open_terminals", loadSettings(ctx.env).QUOTA_OPEN_TERMINALS);
+  return response;
 }

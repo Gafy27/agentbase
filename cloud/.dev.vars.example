@@ -9,6 +9,10 @@ VAULT_KEY_ID=local-1
 ENVIRONMENT=development
 # Optional: the GitHub App Client ID for device sign-in (POST /connections/github/sign-in).
 GITHUB_APP_CLIENT_ID=Iv1.replace_me
+# Optional: days of daily backups to keep in R2. Default 30.
+BACKUP_RETENTION_DAYS=30
+# Optional: the operator's key for /operator/restore and /operator/backup (at least 32 characters). Unset, those routes refuse every caller.
+OPERATOR_KEY=replace-with-at-least-32-random-characters
 # Optional turn tunables. These are the defaults; uncomment to change them.
 # PUMP_SECONDS=3
 # PUMP_MAX_FAILURES=5

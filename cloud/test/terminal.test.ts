@@ -258,6 +258,30 @@ describe("terminal relay", () => {
     await vi.waitFor(() => expect(fake.ptys[1].writes).toEqual([`tmux attach -t ${SESSION}\n`]));
   });
 
+  it("a user at the open-terminal quota is refused a terminal on another session, but a session that has one still reconnects", async () => {
+    const limit = loadSettings(env).QUOTA_OPEN_TERMINALS;
+    const token = await machineWithSession("USER_TERMINALS");
+    const sessions = [SESSION, ...Array.from({ length: limit }, () => crypto.randomUUID())];
+    await runInDurableObject(userObject(env, "USER_TERMINALS"), (_instance, state) => {
+      const [{ id: machine }] = state.storage.sql.exec("SELECT id FROM machines").toArray();
+      for (const session of sessions.slice(1)) {
+        state.storage.sql.exec("INSERT INTO agent_sessions (id, user_id, machine_id, agent) VALUES (?, ?, ?, 'claude')", session, "USER_TERMINALS", machine);
+      }
+    });
+
+    for (const session of sessions.slice(0, limit)) expect((await connect(token, "dev", session)).res.status).toBe(101);
+    await vi.waitFor(() => expect(fake.ptys).toHaveLength(limit));
+
+    const over = await connect(token, "dev", sessions[limit]);
+    expect(over.res.status).toBe(429);
+    expect(await over.res.json()).toMatchObject({ error: "quota", quota: "open_terminals", limit });
+    expect(fake.ptys).toHaveLength(limit);
+
+    // The pty a session holds is shared, so a second client on it is not a new terminal.
+    expect((await connect(token, "dev", sessions[0])).res.status).toBe(101);
+    expect(fake.ptys).toHaveLength(limit);
+  });
+
   it("a paused sandbox is resumed before its pty opens", async () => {
     const token = await machineWithSession("USER_PAUSED");
     const machine = (await (await call(token, "GET", "/machines")).json()) as { id: string }[];

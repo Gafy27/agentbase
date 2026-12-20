@@ -143,10 +143,11 @@ async function startTurn(token: string, session: string, prompt = "print 2+2") {
 /** The log path the command reads, which is the one the fake keeps the turn's output at. */
 const logOf = (turn: string) => `$HOME/.agentbase/turns/${turn}/log`;
 
-/** Runs one pump tick of the user's object now, whether or not the tick is due. */
+/** Runs one pump tick of the user's object now, whether or not the tick is due. A due job is one whose time has passed; setAlarm refuses the epoch itself. */
 async function tick(userId: string): Promise<void> {
+  const due = new Date(Date.now() - 1000).toISOString();
   await runInDurableObject(userObject(env, userId), (_instance, state) => {
-    state.storage.sql.exec("UPDATE jobs SET due_at = '1970-01-01T00:00:00.000Z'");
+    state.storage.sql.exec("UPDATE jobs SET due_at = ?", due);
   });
   await runDurableObjectAlarm(userObject(env, userId));
 }
@@ -376,14 +377,47 @@ describe("a turn", () => {
     expect(await res.json()).toMatchObject({ error: "invalid request: prompt" });
   });
 
-  it("when every turn has ended, the object has no alarm set", async () => {
+  it("when every turn has ended, only the daily backup keeps the alarm", async () => {
     const { token, userId } = await signIn("USER_NOALARM");
     const session = await startSession(token, userId);
     const { body } = await startTurn(token, session);
     fake.files.set(logOf(body.id), `${INIT}${exitLine(0)}`);
     await tick(userId);
-    const alarm = await runInDurableObject(userObject(env, userId), (_instance, state) => state.storage.getAlarm());
-    expect(alarm).toBeNull();
+    const { alarm, backup } = await runInDurableObject(userObject(env, userId), async (_instance, state) => ({
+      alarm: await state.storage.getAlarm(),
+      backup: state.storage.kv.get<number>("next_backup"),
+    }));
+    expect(backup).toBeTypeOf("number");
+    expect(alarm).toBe(backup);
+  });
+
+  it("a user at the concurrent-turn quota gets a 429 on the next turn, and a turn that ends frees its slot", async () => {
+    const { token, userId } = await signIn("USER_TURN_QUOTA");
+    const limit = loadSettings(env).QUOTA_CONCURRENT_TURNS;
+    const first = await startSession(token, userId);
+    // More sessions on the same machine: one running turn per session, so only the quota can refuse the last.
+    const [{ id: machine }] = (await (await call(token, "GET", "/machines")).json()) as { id: string }[];
+    const sessions = [first];
+    for (let i = 1; i <= limit; i++) {
+      const res = await call(token, "POST", `/machines/${machine}/sessions`, { agent: "claude-code" });
+      expect(res.status).toBe(201);
+      sessions.push(((await res.json()) as { id: string }).id);
+    }
+
+    const running: string[] = [];
+    for (const session of sessions.slice(0, limit)) {
+      const started = await startTurn(token, session);
+      expect(started.res.status).toBe(201);
+      running.push(started.body.id);
+    }
+    const over = await startTurn(token, sessions[limit]);
+    expect(over.res.status).toBe(429);
+    expect(over.body).toMatchObject({ error: "quota", quota: "concurrent_turns", limit });
+    expect(await eventRows(userId)).toEqual([]);
+
+    fake.files.set(logOf(running[0]), `${INIT}${exitLine(0)}`);
+    await tick(userId);
+    expect((await startTurn(token, sessions[limit])).res.status).toBe(201);
   });
 
   it("a session another user owns is not found", async () => {

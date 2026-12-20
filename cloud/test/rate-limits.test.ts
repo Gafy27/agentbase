@@ -8,6 +8,8 @@ const WORKOS = "https://api.workos.com";
 const VERIFIER = "v".repeat(43);
 const API_LIMIT = 120;
 const AUTH_LIMIT = 30;
+/** The API case sends API_LIMIT + 1 requests one after another, so it needs more than the runner's default 5 seconds when the suite runs in parallel. */
+const SEQUENTIAL_REQUESTS_MS = 30_000;
 
 beforeEach(() => {
   fetchMock.activate();
@@ -51,7 +53,7 @@ describe("rate limits (P6.2)", () => {
     expect(body).toEqual({ error: "rate limited", request_id: refused!.headers.get("x-request-id") });
 
     expect((await listMachines(other)).status).toBe(200);
-  });
+  }, SEQUENTIAL_REQUESTS_MS);
 
   it("/auth/* is limited per IP: the 31st request from one IP is a 429, and another IP is not affected", async () => {
     const post = (ip: string) =>
