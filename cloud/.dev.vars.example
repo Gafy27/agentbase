@@ -9,3 +9,9 @@ VAULT_KEY_ID=local-1
 ENVIRONMENT=development
 # Optional: the GitHub App Client ID for device sign-in (POST /connections/github/sign-in).
 GITHUB_APP_CLIENT_ID=Iv1.replace_me
+# Optional turn tunables. These are the defaults; uncomment to change them.
+# PUMP_SECONDS=3
+# PUMP_MAX_FAILURES=5
+# STREAM_POLL_SECONDS=1
+# STREAM_KEEPALIVE_SECONDS=15
+# MAX_PROMPT_BYTES=65536

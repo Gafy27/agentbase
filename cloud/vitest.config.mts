@@ -23,6 +23,8 @@ export default defineWorkersConfig({
             VAULT_KEY_ID: "test-1",
             ENVIRONMENT: "development",
             GITHUB_APP_CLIENT_ID: "Iv1.testclient",
+            // Test-only: a pump tick never fires by itself. The turn tests run each tick with runDurableObjectAlarm.
+            PUMP_SECONDS: "3600",
           },
         },
       },

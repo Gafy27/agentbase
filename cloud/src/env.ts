@@ -13,4 +13,9 @@ export interface Env {
   VAULT_KEY_ID?: string;
   ENVIRONMENT?: string;
   GITHUB_APP_CLIENT_ID?: string;
+  PUMP_SECONDS?: string;
+  PUMP_MAX_FAILURES?: string;
+  STREAM_POLL_SECONDS?: string;
+  STREAM_KEEPALIVE_SECONDS?: string;
+  MAX_PROMPT_BYTES?: string;
 }

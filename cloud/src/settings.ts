@@ -15,6 +15,9 @@ const vaultKeys = z
   })
   .pipe(z.record(z.string().min(1), VaultKey));
 
+/** A positive whole number, read from the environment as text. */
+const runNumber = z.coerce.number().int().positive();
+
 export const settingsSchema = z
   .object({
     WORKOS_CLIENT_ID: z.string().min(1),
@@ -25,6 +28,12 @@ export const settingsSchema = z
     ENVIRONMENT: z.enum(["development", "staging", "production"]),
     /** The GitHub App's Client ID for device sign-in. Optional: without it, a sign-in names its Client ID in the request. */
     GITHUB_APP_CLIENT_ID: z.string().min(1).optional(),
+    /** Turns (P4.1). Each has a default, so none is needed in the environment; each is overridable there as a plain number. */
+    PUMP_SECONDS: runNumber.default(3),
+    PUMP_MAX_FAILURES: runNumber.default(5),
+    STREAM_POLL_SECONDS: runNumber.default(1),
+    STREAM_KEEPALIVE_SECONDS: runNumber.default(15),
+    MAX_PROMPT_BYTES: runNumber.default(64 * 1024),
   })
   .superRefine((settings, ctx) => {
     if (settings.VAULT_KEYS && !Object.hasOwn(settings.VAULT_KEYS, settings.VAULT_KEY_ID)) {

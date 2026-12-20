@@ -31,6 +31,8 @@ export interface SandboxDriver {
   list(apiKey: string): Promise<{ id: string; state: ListedState; metadata: Record<string, string> }[]>;
   /** Runs a command and returns its stdout. The sandbox is resumed first if it is paused. */
   run(apiKey: string, sandboxId: string, command: string, timeoutMinutes: number): Promise<string>;
+  /** Starts a command in the background and returns its process id. It keeps running after this returns (a turn's run). */
+  start(apiKey: string, sandboxId: string, command: string, timeoutMinutes: number): Promise<number>;
   /** True for the provider's error that says the sandbox no longer exists. */
   isGone(err: unknown): boolean;
 }
@@ -74,6 +76,12 @@ export const e2b: SandboxDriver = {
     const { Sandbox } = await sdk();
     const sandbox = await Sandbox.connect(sandboxId, { apiKey, timeoutMs: timeoutMinutes * 60_000 });
     return (await sandbox.commands.run(command, { requestTimeoutMs: CALL_MS, timeoutMs: CALL_MS })).stdout;
+  },
+  async start(apiKey, sandboxId, command, timeoutMinutes) {
+    const { Sandbox } = await sdk();
+    const sandbox = await Sandbox.connect(sandboxId, { apiKey, timeoutMs: timeoutMinutes * 60_000 });
+    const handle = await sandbox.commands.run(command, { background: true, requestTimeoutMs: CALL_MS, timeoutMs: timeoutMinutes * 60_000 });
+    return handle.pid;
   },
   isGone: (err) => err instanceof Error && GONE.has(err.name),
 };
