@@ -3,18 +3,17 @@
 import { z } from "zod";
 import { HttpError, jsonBody } from "./http";
 import { principalOf, userObject, type RouteContext, type UserStub } from "./access";
-import { e2b, E2B_TIMEOUT_MINUTES, type SandboxDriver } from "./e2b";
-import { CONNECTION_NAME, DEFAULT_CONNECTION_NAME, PROVIDER_NAMES, keyringOf, type ProviderName } from "./providers";
+import { CLOUD_PROVIDERS, DEFAULT_PROVIDER, type ProviderName } from "./drivers";
+import type { SandboxDriver } from "./e2b";
+import { CONNECTION_NAME, DEFAULT_CONNECTION_NAME, PROVIDER_NAMES, keyringOf } from "./providers";
 import { log } from "./log";
 import { openColumn } from "./vault";
 import type { Env } from "./env";
+import { PermissionMode } from "../../src/agent/approvals.ts";
 
 /** The tag a sandbox carries so a listing can find the machine it belongs to, as the local driver does. */
 export const MACHINE_TAG = "agentbase_machine";
 const DEFAULT_TIMEOUT_MINUTES = 30;
-
-/** Every provider's driver. A provider added to PROVIDER_NAMES fails the type check here until it has one. */
-export const DRIVERS: Record<ProviderName, SandboxDriver> = { e2b };
 
 export const MACHINE_STATE = z.enum(["running", "paused", "destroyed"]);
 export type MachineState = z.infer<typeof MACHINE_STATE>;
@@ -37,24 +36,29 @@ export type NewMachine = Pick<MachineRow, "id" | "name" | "provider" | "connecti
 /** A machine as the API shows it. The sandbox id stays inside the Worker. */
 export const machineView = machineRow.omit({ connection: true, image: true, provider_sandbox_id: true });
 
-export const machineCreate = z.looseObject({
-  name: CONNECTION_NAME,
-  provider: PROVIDER_NAMES.default("e2b"),
-  connection: CONNECTION_NAME.default(DEFAULT_CONNECTION_NAME),
-  image: z.string().trim().min(1).max(200).optional(),
-  timeout_minutes: E2B_TIMEOUT_MINUTES.default(DEFAULT_TIMEOUT_MINUTES),
-});
+export const machineCreate = z
+  .looseObject({
+    name: CONNECTION_NAME,
+    provider: PROVIDER_NAMES.default(DEFAULT_PROVIDER),
+    connection: CONNECTION_NAME.default(DEFAULT_CONNECTION_NAME),
+    image: z.string().trim().min(1).max(200).optional(),
+    timeout_minutes: z.number().int().default(DEFAULT_TIMEOUT_MINUTES),
+  })
+  .superRefine((body, ctx) => {
+    // The idle timeout is the provider's to limit: each one's range is in its driver (drivers.ts).
+    const { min, max } = CLOUD_PROVIDERS[body.provider].timeout;
+    if (body.timeout_minutes < min || body.timeout_minutes > max) {
+      ctx.addIssue({ code: "custom", path: ["timeout_minutes"], message: `must be from ${min} to ${max} minutes` });
+    }
+  });
 
-/**
- * An agent session as the User object stores it. Its turns are in turns.ts. policy is "all": a headless turn runs without asking,
- * since approvals arrive in phase 5 (PHASE4_P4.3, rule 2).
- */
+/** An agent session as the User object stores it. Its turns are in turns.ts. policy is what it may do without asking (approvals.ts). */
 export const sessionRow = z.object({
   id: z.string(),
   machine_id: z.string(),
   agent: z.string(),
   model: z.string().nullable(),
-  policy: z.string(),
+  policy: PermissionMode,
   ended_at: z.string().nullable(),
   created_at: z.string(),
 });
@@ -102,7 +106,7 @@ export async function machineOf(ctx: RouteContext): Promise<{ user: UserStub; us
  */
 export async function ensureRunning(env: Env, user: UserStub, userId: string, row: MachineRow): Promise<MachineRow> {
   if (row.state === "running") return row;
-  const driver = DRIVERS[row.provider];
+  const driver = CLOUD_PROVIDERS[row.provider];
   const apiKey = await requireKey(env, user, userId, row);
   if (row.provider_sandbox_id === null) {
     const sandboxId = await providerCall(driver, () =>
@@ -134,7 +138,7 @@ async function readProviderOnce(env: Env, user: UserStub, userId: string): Promi
       const [first] = machines;
       const apiKey = await apiKeyOf(env, user, userId, first.provider, first.connection);
       if (apiKey === null) continue;
-      const driver = DRIVERS[first.provider];
+      const driver = CLOUD_PROVIDERS[first.provider];
       const listed = new Map((await providerCall(driver, () => driver.list(apiKey))).map((sandbox) => [sandbox.id, sandbox.state]));
       for (const row of machines) {
         const state = listed.get(row.provider_sandbox_id!) ?? "destroyed";
@@ -181,7 +185,7 @@ export async function createMachine(ctx: RouteContext): Promise<Response> {
 export async function pauseMachine(ctx: RouteContext): Promise<Response> {
   const { user, userId, row } = await machineOf(ctx);
   if (row.provider_sandbox_id === null || row.state === "paused") return Response.json(machineView.parse(row));
-  const driver = DRIVERS[row.provider];
+  const driver = CLOUD_PROVIDERS[row.provider];
   const apiKey = await requireKey(ctx.env, user, userId, row);
   await providerCall(driver, () => driver.pause(apiKey, row.provider_sandbox_id!));
   await user.updateMachine(userId, row.id, "paused");
@@ -198,7 +202,7 @@ export async function checkMachine(ctx: RouteContext): Promise<Response> {
   const { user, userId, row } = await machineOf(ctx);
   const running = await ensureRunning(ctx.env, user, userId, row);
   const apiKey = await requireKey(ctx.env, user, userId, running);
-  const driver = DRIVERS[running.provider];
+  const driver = CLOUD_PROVIDERS[running.provider];
   const stdout = await providerCall(driver, () => driver.run(apiKey, running.provider_sandbox_id!, "echo ok", running.timeout_minutes));
   return Response.json({ ...machineView.parse(running), ok: stdout.trim() === "ok" });
 }
@@ -208,7 +212,7 @@ export async function deleteMachine(ctx: RouteContext): Promise<Response> {
   const { user, userId, row } = await machineOf(ctx);
   if (row.provider_sandbox_id !== null) {
     const apiKey = await requireKey(ctx.env, user, userId, row);
-    await providerCall(DRIVERS[row.provider], () => DRIVERS[row.provider].destroy(apiKey, row.provider_sandbox_id!));
+    await providerCall(CLOUD_PROVIDERS[row.provider], () => CLOUD_PROVIDERS[row.provider].destroy(apiKey, row.provider_sandbox_id!));
   }
   await user.updateMachine(userId, row.id, "destroyed");
   return Response.json({ deleted: true, id: row.id });
@@ -221,6 +225,6 @@ export async function listSessions(ctx: RouteContext): Promise<Response> {
 
 /** The sandbox providers this Worker offers, with the idle timeout each accepts. */
 export async function listSandboxProviders(): Promise<Response> {
-  return Response.json(Object.entries(DRIVERS).map(([name, driver]) => ({ name, timeout_minutes: driver.timeout })));
+  return Response.json(Object.entries(CLOUD_PROVIDERS).map(([name, driver]) => ({ name, timeout_minutes: driver.timeout })));
 }
 

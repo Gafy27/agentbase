@@ -34,20 +34,22 @@ import {
   type SubscriptionView,
   type LoginProvider,
 } from "./providers";
-import { DRIVERS, machineRow, sessionRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionRow, type SessionView } from "./machines";
+import { CLOUD_PROVIDERS } from "./drivers";
+import { machineRow, sessionRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionRow, type SessionView } from "./machines";
 import { openColumn, type SealedColumn } from "./vault";
 import { loadSettings } from "./settings";
 import { ENDED, FAILED, GONE, TerminalFailure, TerminalQuery, attachCommand, resizeOf, type Attachment, type Close } from "./terminal";
 import type { PtyHandle } from "./e2b";
 import { PendingSignInRow, connectionRow, type ConnectionRow, type NewConnection, type NewSignIn, type PendingSignIn } from "./connections";
 import { ONCE_PER_TURN, pumpJob, runDueJobs, turnRow, type TurnRow } from "./turns";
+import type { PermissionMode } from "../../src/agent/approvals.ts";
 import type { GitConnectionRow } from "./git";
 import type { NewEvent } from "../../src/agent/events.ts";
 
 const SELECT_TOKEN = `SELECT id, user_id, kind, name, scopes, created_at, last_used_at, expires_at, revoked_at, parent_id FROM tokens`;
 const SELECT_MACHINE = `SELECT id, name, provider, connection, image, timeout_minutes, state, provider_sandbox_id, created_at FROM machines`;
 const SELECT_SESSION = `SELECT id, machine_id, agent, model, policy, ended_at, created_at FROM agent_sessions`;
-const SELECT_TURN = `SELECT id, session, prompt, state, sandbox, pid, log_path, read_offset, created_at, ended_at FROM turns`;
+const SELECT_TURN = `SELECT id, session, prompt, state, sandbox, pid, log_path, read_offset, approval_offset, created_at, ended_at FROM turns`;
 
 /**
  * Pump jobs (P4.1): one per running turn, named pump:<turn>, due at the time its next tick runs. failures counts ticks in a row that
@@ -58,6 +60,21 @@ CREATE TABLE IF NOT EXISTS jobs (
   name     TEXT PRIMARY KEY,
   due_at   TEXT NOT NULL,
   failures INTEGER NOT NULL DEFAULT 0
+);
+`;
+
+/**
+ * Approval requests (P5.2): one row per request the hook wrote to a turn's mailbox, with the deadline the hook gave it (epoch seconds).
+ * answered_at is set once the answer is in the sandbox. A request is open while it is unanswered and its deadline has not passed.
+ */
+const APPROVALS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS approvals (
+  user_id     TEXT NOT NULL REFERENCES users,
+  request     TEXT NOT NULL,
+  turn        TEXT NOT NULL REFERENCES turns,
+  deadline    INTEGER NOT NULL,
+  answered_at TEXT,
+  PRIMARY KEY (user_id, request)
 );
 `;
 
@@ -138,6 +155,7 @@ export class User extends DurableObject<Env> {
     this.db.exec(ACCOUNT_SCHEMA);
     this.db.exec(SIGN_INS_SCHEMA);
     this.db.exec(JOBS_SCHEMA);
+    this.db.exec(APPROVALS_SCHEMA);
   }
 
   /** The object's alarm: closes the kept ptys whose period ran out, then runs every pump job that is due (turns.ts). */
@@ -354,7 +372,7 @@ export class User extends DurableObject<Env> {
     return row ? sessionRow.parse(row) : null;
   }
 
-  insertSession(userId: string, session: { id: string; machine_id: string; agent: string; model: string | null; policy: string }): SessionRow {
+  insertSession(userId: string, session: { id: string; machine_id: string; agent: string; model: string | null; policy: PermissionMode }): SessionRow {
     this.db.run("INSERT INTO agent_sessions (id, user_id, machine_id, agent, model, policy) VALUES (?, ?, ?, ?, ?, ?)", [
       session.id,
       userId,
@@ -423,11 +441,12 @@ export class User extends DurableObject<Env> {
   }
 
   /** The turn, its session, and its machine, for the pump. Null when the turn is unknown; machine is null once the machine is destroyed. */
-  turnContext(turn: string): { user_id: string; turn: TurnRow; agent: string; model: string | null; machine: MachineRow | null } | null {
+  turnContext(turn: string): { user_id: string; turn: TurnRow; agent: string; model: string | null; policy: PermissionMode; machine: MachineRow | null } | null {
     const [row] = this.db.query(
-      `SELECT t.user_id AS user_id, s.agent AS agent, s.model AS model, s.machine_id AS machine_id,
+      `SELECT t.user_id AS user_id, s.agent AS agent, s.model AS model, s.policy AS policy, s.machine_id AS machine_id,
               t.id AS id, t.session AS session, t.prompt AS prompt, t.state AS state, t.sandbox AS sandbox, t.pid AS pid,
-              t.log_path AS log_path, t.read_offset AS read_offset, t.created_at AS created_at, t.ended_at AS ended_at
+              t.log_path AS log_path, t.read_offset AS read_offset, t.approval_offset AS approval_offset,
+              t.created_at AS created_at, t.ended_at AS ended_at
          FROM turns t JOIN agent_sessions s ON s.id = t.session WHERE t.id = ?`,
       [turn],
     );
@@ -438,8 +457,31 @@ export class User extends DurableObject<Env> {
       turn: turnRow.parse(row),
       agent: String(row.agent),
       model: row.model === null ? null : String(row.model),
+      policy: row.policy as PermissionMode,
       machine,
     };
+  }
+
+  /** The approval request a session's answer names: its turn, that turn's sandbox and machine, the deadline, and whether it is answered. Null when the session has no such request. */
+  pendingApproval(userId: string, sessionId: string, request: string): { machine_id: string; turn_state: string; sandbox: string | null; deadline: number; answered: boolean } | null {
+    const [row] = this.db.query(
+      `SELECT s.machine_id AS machine_id, t.state AS turn_state, t.sandbox AS sandbox, a.deadline AS deadline, a.answered_at AS answered_at
+         FROM approvals a JOIN turns t ON t.id = a.turn JOIN agent_sessions s ON s.id = t.session
+        WHERE a.user_id = ? AND a.request = ? AND s.id = ?`,
+      [userId, request, sessionId],
+    );
+    if (!row) return null;
+    return {
+      machine_id: String(row.machine_id),
+      turn_state: String(row.turn_state),
+      sandbox: row.sandbox === null ? null : String(row.sandbox),
+      deadline: Number(row.deadline),
+      answered: row.answered_at !== null,
+    };
+  }
+
+  markAnswered(userId: string, request: string): void {
+    this.db.run("UPDATE approvals SET answered_at = ? WHERE user_id = ? AND request = ?", [new Date().toISOString(), userId, request]);
   }
 
   /**
@@ -490,24 +532,48 @@ export class User extends DurableObject<Env> {
   }
 
   /**
-   * Stores one tick: its events, the offset past its complete lines, and the turn's end if the run exited. All of it is one transaction,
-   * so a tick either stores everything or nothing. Events that come once per turn are kept once.
+   * Stores one tick: its events, the approval requests it read, the offsets past both mailbox and log's complete lines, and the turn's end if
+   * the run exited. All of it is one transaction, so a tick either stores everything or nothing. Events that come once per turn are kept once.
+   * While a request is open, the next tick is the sooner one.
    */
-  async commitTick(userId: string, turn: string, tick: { consumed: number; events: NewEvent[]; outcome: "done" | "failed" | null; next: string }): Promise<void> {
+  async commitTick(
+    userId: string,
+    turn: string,
+    tick: {
+      consumed: number;
+      approvalsConsumed: number;
+      events: NewEvent[];
+      requests: { id: string; deadline: number }[];
+      outcome: "done" | "failed" | null;
+      next: { quiet: string; open: string };
+    },
+  ): Promise<void> {
     this.db.transaction(() => {
       this.appendEvents(userId, turn, tick.events);
+      for (const request of tick.requests) {
+        this.db.run("INSERT OR IGNORE INTO approvals (user_id, request, turn, deadline) VALUES (?, ?, ?, ?)", [userId, request.id, turn, request.deadline]);
+      }
+      this.db.run("UPDATE turns SET read_offset = read_offset + ?, approval_offset = approval_offset + ? WHERE user_id = ? AND id = ?", [
+        tick.consumed,
+        tick.approvalsConsumed,
+        userId,
+        turn,
+      ]);
       if (tick.outcome !== null) {
-        this.db.run("UPDATE turns SET state = ?, read_offset = read_offset + ?, ended_at = ? WHERE user_id = ? AND id = ? AND state = 'running'", [
+        this.db.run("UPDATE turns SET state = ?, ended_at = ? WHERE user_id = ? AND id = ? AND state = 'running'", [
           tick.outcome,
-          tick.consumed,
           new Date().toISOString(),
           userId,
           turn,
         ]);
         this.db.run("DELETE FROM jobs WHERE name = ?", [pumpJob(turn)]);
       } else {
-        this.db.run("UPDATE turns SET read_offset = read_offset + ? WHERE user_id = ? AND id = ?", [tick.consumed, userId, turn]);
-        this.db.run("UPDATE jobs SET due_at = ?, failures = 0 WHERE name = ?", [tick.next, pumpJob(turn)]);
+        const open = this.db.query("SELECT 1 FROM approvals WHERE user_id = ? AND turn = ? AND answered_at IS NULL AND deadline > ? LIMIT 1", [
+          userId,
+          turn,
+          Math.floor(Date.now() / 1000),
+        ]);
+        this.db.run("UPDATE jobs SET due_at = ?, failures = 0 WHERE name = ?", [open.length > 0 ? tick.next.open : tick.next.quiet, pumpJob(turn)]);
       }
     });
     await this.rearm();
@@ -769,7 +835,7 @@ export class User extends DurableObject<Env> {
     if (!row || row.provider_sandbox_id === null) throw new TerminalFailure(FAILED);
     const apiKey = this.apiKeyOf(row);
     if (apiKey === null) throw new TerminalFailure(FAILED);
-    const driver = DRIVERS[row.provider];
+    const driver = CLOUD_PROVIDERS[row.provider];
     try {
       const pty = await driver.openPty(apiKey, row.provider_sandbox_id, row.timeout_minutes, attachment.size, (chunk) =>
         this.relay(attachment.session, chunk),

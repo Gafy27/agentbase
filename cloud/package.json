@@ -7,7 +7,7 @@
     "dev": "node scripts/sync-schema.mjs && wrangler dev --local",
     "typecheck": "node scripts/sync-schema.mjs && tsc -p .",
     "test": "node scripts/sync-schema.mjs && vitest run",
-    "test:live": "vitest run -c vitest.live.mts"
+    "test:live": "node scripts/live.mjs"
   },
   "dependencies": {
     "e2b": "^2.68.0",

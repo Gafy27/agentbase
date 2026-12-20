@@ -19,4 +19,7 @@ export interface Env {
   STREAM_POLL_SECONDS?: string;
   STREAM_KEEPALIVE_SECONDS?: string;
   MAX_PROMPT_BYTES?: string;
+  APPROVAL_SECONDS?: string;
+  APPROVAL_GRACE_SECONDS?: string;
+  APPROVAL_PUMP_SECONDS?: string;
 }

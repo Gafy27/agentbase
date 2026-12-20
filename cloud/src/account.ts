@@ -4,7 +4,8 @@
 import { z } from "zod";
 import { HttpError, jsonBody } from "./http";
 import { principalOf, userObject, type RouteContext, type UserStub } from "./access";
-import { DRIVERS, apiKeyOf } from "./machines";
+import { CLOUD_PROVIDERS } from "./drivers";
+import { apiKeyOf } from "./machines";
 import { PROVIDER_NAMES } from "./providers";
 import type { Env } from "./env";
 import type { SandboxRow } from "./user";
@@ -21,7 +22,7 @@ async function destroySandbox(env: Env, user: UserStub, userId: string, row: San
   try {
     const apiKey = await apiKeyOf(env, user, userId, provider.data, row.connection);
     if (apiKey === null) return false;
-    await DRIVERS[provider.data].destroy(apiKey, row.provider_sandbox_id);
+    await CLOUD_PROVIDERS[provider.data].destroy(apiKey, row.provider_sandbox_id);
     return true;
   } catch {
     return false;

@@ -6,17 +6,21 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { APPROVAL_HOOK } from "./approval-hook.ts";
 import { answerCommand, ApprovalBody, Decision, hookCommand, MailboxLine, PermissionMode, RequestId } from "./approvals.ts";
-import { CLAUDE_MODE, ClaudeMode, claudeCode } from "../agents/claude-code/index.ts";
+import { claudeCode } from "../agents/claude-code/index.ts";
+import { CLAUDE_MODE, ClaudeMode } from "../agents/claude-code/policy.ts";
 
 /** The tools Claude Code's policy runs without asking (the provider's headless run). */
 const allowedWithoutAsking = (policy: PermissionMode) => claudeCode.headless!.allowedWithoutAsking(policy);
 const asksClient = (policy: PermissionMode) => allowedWithoutAsking(policy) !== null;
 
-const HOOK = fileURLToPath(new URL("./approval-hook.sh", import.meta.url));
+/** The hook as a file, the way a sandbox has it: the test runs it with sh. */
+const HOOK = join(mkdtempSync(join(tmpdir(), "agentbase-hook-src-")), "approval-hook.sh");
+writeFileSync(HOOK, APPROVAL_HOOK);
+process.once("exit", () => rmSync(dirname(HOOK), { recursive: true, force: true }));
 const TURN = "5d1c2b0e-0000-4000-8000-000000000001";
 const { ask, edits, all } = PermissionMode.enum;
 
@@ -30,7 +34,7 @@ const dirOf = (t: TestContext) => {
 const requests = (dir: string) => {
   const file = join(dir, `${TURN}.req.jsonl`);
   if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { id: string; tool: string; input: unknown });
+  return readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { id: string; tool: string; input: unknown; deadline: number });
 };
 
 const until = async (condition: () => boolean) => {
@@ -85,7 +89,8 @@ test("a tool the client allows once is allowed; the request in the mailbox carri
   assert.equal(result.code, 0);
   assert.equal(result.decision, Decision.enum.allow);
   const [request] = requests(dir);
-  assert.deepEqual(MailboxLine.parse(request), { id: request!.id, tool: "Bash", input: { command: "npm test" } });
+  assert.deepEqual(MailboxLine.parse(request), { id: request!.id, tool: "Bash", input: { command: "npm test" }, deadline: request!.deadline });
+  assert.ok(request!.deadline > Date.now() / 1000, "the deadline is in the future, in epoch seconds");
 });
 
 test("a tool the client rejects is denied, and the reason says why", async (t) => {

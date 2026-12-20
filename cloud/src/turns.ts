@@ -1,25 +1,31 @@
 // Agent sessions and turns (P4.1). A session is one agent's conversation on a machine. A turn is one headless run of that agent in the
 // sandbox: its output goes to a log file there. The User object's alarm runs the turn's pump job, which reads the log from the stored
-// offset. Each tick stores its events and the new offset in one transaction. A tick that fails stores nothing, so the next tick reads the
-// same bytes again. Events reach clients over SSE, resuming from Last-Event-ID.
+// offset, and the turn's approval mailbox from its own offset (P5.2). Each tick stores its events, its approval requests and both offsets in
+// one transaction. A tick that fails stores nothing, so the next tick reads the same bytes again. Events reach clients over SSE, resuming
+// from Last-Event-ID.
 import { z } from "zod";
 import { HttpError, jsonBody } from "./http";
 import { principalOf, userObject, type RouteContext } from "./access";
-import { DRIVERS, ensureRunning, machineOf, providerCall, requireKey, sessionView } from "./machines";
+import { CLOUD_PROVIDERS } from "./drivers";
+import { ensureRunning, machineOf, providerCall, requireKey, sessionView } from "./machines";
 import { headlessAgent, type HeadlessAgent, HEADLESS_AGENT_NAMES } from "./agents";
 import { base64, gitBindingOf, gitScript, type GitConnectionRow } from "./git";
+import { approvalSettings } from "./approvals";
 import { keyringOf, DEFAULT_CONNECTION_NAME } from "./providers";
 import { loadSettings, type Settings } from "./settings";
 import { log } from "./log";
 import { openColumn } from "./vault";
 import type { Env } from "./env";
 import type { User } from "./user";
-import { createNormalizer } from "../../src/agents/claude-code/stream.ts";
+import { createNormalizer, toolKindOf } from "../../src/agents/claude-code/stream.ts";
+import { allowedWithoutAsking, CLAUDE_MODE } from "../../src/agents/claude-code/policy.ts";
 import { EventKind, StoredEvent, type NewEvent } from "../../src/agent/events.ts";
+import { MailboxLine, mailboxOf, parseJson, PermissionMode, placeApprovals } from "../../src/agent/approvals.ts";
 import { quote } from "../../src/sandbox/shell.ts";
 
 /** Where a turn keeps its prompt and its log, under the sandbox user's home. The turn's id names the directory, so it needs no quoting. */
 const TURN_ROOT = "$HOME/.agentbase/turns";
+const logOf = (turn: string): string => `${TURN_ROOT}/${turn}/log`;
 
 /** The line a turn's command writes after the agent exits, with the exit status. The agent's own output never has this form. */
 const EXIT_LINE = /^agentbase-exit:(\d+)$/;
@@ -46,6 +52,8 @@ export const sessionCreate = z.strictObject({
   agent: z.enum(HEADLESS_AGENT_NAMES),
   /** Passed to the agent as its model flag. Letters, digits and . _ : - only, since it goes on a command line. */
   model: z.string().regex(/^[A-Za-z0-9._:-]{1,100}$/).optional(),
+  /** What the session may do without asking. Defaults to ask, as the local server does. */
+  policy: PermissionMode.default(PermissionMode.enum.ask),
 });
 
 /** The prompt of a turn. Its size limit is a setting. */
@@ -67,30 +75,36 @@ export const turnRow = z.object({
   pid: z.string().nullable(),
   log_path: z.string().nullable(),
   read_offset: z.number().int(),
+  approval_offset: z.number().int(),
   created_at: z.string(),
   ended_at: z.string().nullable(),
 });
 export type TurnRow = z.infer<typeof turnRow>;
 
-/** What one tick of the pump read and decided. consumed is the bytes of complete lines, which the offset moves past. */
+/** What one tick of the log read and decided. consumed is the bytes of complete lines, which the offset moves past. */
 export interface Tick {
   consumed: number;
   events: NewEvent[];
   exit: number | null;
 }
 
+/** The complete lines in new bytes: the lines up to the last newline, and their length in bytes. A last line with no newline waits for the next tick. */
+function completeLines(text: string): { lines: string[]; consumed: number } {
+  const end = text.lastIndexOf("\n");
+  if (end < 0) return { lines: [], consumed: 0 };
+  const complete = text.slice(0, end + 1);
+  return { lines: complete.split("\n").filter((line) => line !== ""), consumed: Buffer.byteLength(complete, "utf8") };
+}
+
 /**
- * Turns the new bytes of a log into events. Only complete lines are consumed: a last line with no newline is read again with the rest of
- * its line, on the next tick. Blank lines are passed over. The exit line ends the turn, and nothing after it is read.
+ * Turns the new bytes of a log into events. Only complete lines are consumed. Blank lines are passed over. The exit line ends the turn,
+ * and nothing after it is read.
  */
 export function planTick(text: string, normalize: (line: string) => NewEvent[]): Tick {
-  const end = text.lastIndexOf("\n");
-  if (end < 0) return { consumed: 0, events: [], exit: null };
-  const complete = text.slice(0, end + 1);
+  const { lines, consumed } = completeLines(text);
   const events: NewEvent[] = [];
   let exit: number | null = null;
-  for (const line of complete.split("\n")) {
-    if (line === "") continue;
+  for (const line of lines) {
     const mark = EXIT_LINE.exec(line);
     if (mark) {
       exit = Number(mark[1]);
@@ -98,42 +112,57 @@ export function planTick(text: string, normalize: (line: string) => NewEvent[]):
     }
     events.push(...normalize(line));
   }
-  return { consumed: Buffer.byteLength(complete, "utf8"), events, exit };
+  return { consumed, events, exit };
+}
+
+/** The approval requests in new mailbox bytes. A complete line that is not a request is passed over, as a line of the log is. */
+function planMailbox(text: string): { requests: z.infer<typeof MailboxLine>[]; consumed: number } {
+  const { lines, consumed } = completeLines(text);
+  const requests = lines.flatMap((line) => {
+    const parsed = MailboxLine.safeParse(parseJson(line));
+    return parsed.success ? [parsed.data] : [];
+  });
+  return { requests, consumed };
 }
 
 // --- The sandbox commands ---
 
-/** Writes the turn's prompt and the agent's login into the sandbox, both owner-only. One command, before the run starts. */
-function setupScript(turn: string, prompt: string, loginFile: string, login: string): string {
+/**
+ * Writes the turn's prompt and the agent's login into the sandbox, both owner-only, and places the approval hook when the policy asks.
+ * One command, before the run starts.
+ */
+function setupScript(turn: string, prompt: string, loginFile: string, login: string, asks: boolean): string {
   const dir = `${TURN_ROOT}/${turn}`;
   return [
     "set -e",
     `(umask 077 && mkdir -p "${dir}" && printf %s ${base64(prompt)} | base64 -d > "${dir}/prompt")`,
     `(umask 077 && mkdir -p "$(dirname "$HOME/${loginFile}")" && printf %s ${base64(login)} | base64 -d > "$HOME/${loginFile}")`,
+    ...(asks ? [placeApprovals(turn)] : []),
   ].join("\n");
 }
 
 /** The agent's headless run: the prompt on stdin, its output appended to the log, then the exit line. */
-function turnCommand(input: { agent: HeadlessAgent; mode: string; turn: string; session: string; resume: boolean; model: string | null }): string {
+function turnCommand(input: { agent: HeadlessAgent; policy: PermissionMode; turn: string; session: string; resume: boolean; model: string | null; hooks: string | null }): string {
   const dir = `${TURN_ROOT}/${input.turn}`;
   const conversation = input.resume ? ["--resume", input.session] : ["--session-id", input.session];
   const model = input.model ? ["--model", quote(input.model)] : [];
-  const argv = [input.agent.binary, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", input.mode, ...model, ...conversation];
+  const hooks = input.hooks === null ? [] : ["--settings", quote(input.hooks)];
+  const argv = [input.agent.binary, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", CLAUDE_MODE[input.policy], ...model, ...conversation, ...hooks];
   return `${argv.join(" ")} < "${dir}/prompt" >> "${dir}/log" 2>&1; s=$?; { echo; echo "agentbase-exit:$s"; } >> "${dir}/log"`;
 }
 
-/** The new bytes of a log, from the offset. Empty when the log does not exist yet. */
-const readCommand = (turn: string, offset: number): string => `tail -c +${offset + 1} "${TURN_ROOT}/${turn}/log" 2>/dev/null; true`;
+/** The new bytes of a file in the sandbox, from the offset. Empty when the file does not exist yet. */
+const tailFrom = (path: string, offset: number): string => `tail -c +${offset + 1} "${path}" 2>/dev/null; true`;
 
 // --- Handlers: sessions and turns ---
 
-/** POST /machines/:id/sessions. Starts the sandbox if needed, writes the git credentials into it, and records the session. */
+/** POST /machines/:id/sessions. Starts the sandbox if needed, writes the git credentials into it, and records the session with its policy. */
 export async function startSession(ctx: RouteContext): Promise<Response> {
   const body = await jsonBody(ctx.request, sessionCreate);
   const { user, userId, row } = await machineOf(ctx);
   const running = await ensureRunning(ctx.env, user, userId, row);
   const apiKey = await requireKey(ctx.env, user, userId, running);
-  const driver = DRIVERS[running.provider];
+  const driver = CLOUD_PROVIDERS[running.provider];
   const keyring = keyringOf(ctx.env);
   const bindings = (await user.gitConnections(userId)).flatMap((connection: GitConnectionRow) => {
     const binding = gitBindingOf(connection, keyring);
@@ -148,7 +177,7 @@ export async function startSession(ctx: RouteContext): Promise<Response> {
     machine_id: running.id,
     agent: body.agent,
     model: body.model ?? null,
-    policy: "all",
+    policy: body.policy,
   });
   return Response.json(sessionView.parse(stored), { status: 201 });
 }
@@ -167,8 +196,6 @@ export async function startTurn(ctx: RouteContext): Promise<Response> {
   if (!agent) throw new HttpError(409, `${session.agent} runs interactive sessions only`);
   const login = await user.subscriptionSealed(userId, agent.provider);
   if (!login) throw new HttpError(409, `no ${agent.provider} login is saved; add one with POST /subscriptions`);
-  const mode = agent.headless.modes[session.policy];
-  if (!mode) throw new HttpError(409, `${session.agent} cannot run a session with policy ${session.policy} yet`);
   const machine = await user.machine(userId, session.machine_id);
   if (!machine) throw new HttpError(409, "the session's machine was deleted");
 
@@ -178,22 +205,30 @@ export async function startTurn(ctx: RouteContext): Promise<Response> {
   const apiKey = await requireKey(ctx.env, user, userId, running);
 
   const turn = crypto.randomUUID();
-  const reserved = await user.reserveTurn(userId, session.id, turn, body.prompt, nextPumpAt(settings));
+  const reserved = await user.reserveTurn(userId, session.id, turn, body.prompt, pumpAt(settings.PUMP_SECONDS));
   if (reserved === "busy") throw new HttpError(409, "a turn of this session is still running");
   if (reserved === "ended") throw new HttpError(409, "this session has ended: start a new one");
   if (reserved === "missing") throw new HttpError(404, "not found");
 
-  const driver = DRIVERS[running.provider];
+  const driver = CLOUD_PROVIDERS[running.provider];
   const sandbox = running.provider_sandbox_id!;
-  const logPath = `${TURN_ROOT}/${turn}/log`;
+  const allowed = allowedWithoutAsking(session.policy);
   try {
     const plainLogin = openColumn(keyringOf(ctx.env), login.sealed, login.key_id);
     await providerCall(driver, () =>
-      driver.run(apiKey, sandbox, setupScript(turn, body.prompt, agent.headless.loginFile, plainLogin), running.timeout_minutes),
+      driver.run(apiKey, sandbox, setupScript(turn, body.prompt, agent.headless.loginFile, plainLogin, allowed !== null), running.timeout_minutes),
     );
-    const command = turnCommand({ agent, mode, turn, session: session.id, resume, model: session.model });
+    const command = turnCommand({
+      agent,
+      policy: session.policy,
+      turn,
+      session: session.id,
+      resume,
+      model: session.model,
+      hooks: allowed === null ? null : approvalSettings(turn, allowed, settings),
+    });
     const pid = await providerCall(driver, () => driver.start(apiKey, sandbox, command, running.timeout_minutes));
-    await user.startedTurn(userId, turn, { sandbox, pid: String(pid), log_path: logPath });
+    await user.startedTurn(userId, turn, { sandbox, pid: String(pid), log_path: logOf(turn) });
   } catch (err) {
     await user.failTurn(userId, turn, "start", "the turn did not start");
     if (err instanceof HttpError) throw err;
@@ -262,7 +297,8 @@ export async function streamEvents(ctx: RouteContext): Promise<Response> {
 
 // --- The pump: run by the User object's alarm ---
 
-const nextPumpAt = (settings: Settings): string => new Date(Date.now() + settings.PUMP_SECONDS * 1000).toISOString();
+/** The ISO time `seconds` from now: when the next tick of a job runs. */
+const pumpAt = (seconds: number): string => new Date(Date.now() + seconds * 1000).toISOString();
 
 /**
  * Runs every pump job the object's alarm is due for. A tick that throws is counted; the object retries it at the next interval. After
@@ -290,28 +326,35 @@ export async function runDueJobs(user: User, env: Env, now: Date): Promise<void>
   await user.rearm();
 }
 
-/** One tick: read the turn's new log bytes, store their events and the new offset, and end the turn if the run has exited. */
+/**
+ * One tick: read the turn's new log bytes and, when the policy asks, its approval mailbox from the stored offsets. Store their events, the
+ * approval requests and both offsets, and end the turn if the run has exited.
+ */
 async function pumpTurn(user: User, env: Env, turn: string, settings: Settings): Promise<void> {
   const context = user.turnContext(turn);
   if (context === null || context.turn.state !== "running") {
     user.endJob(pumpJob(turn));
     return;
   }
-  const { turn: row, agent, machine } = context;
+  const { turn: row, agent, machine, policy } = context;
   if (machine === null) {
     await user.failTurn(context.user_id, turn, "sandbox_gone", "the machine was deleted");
     return;
   }
   if (row.sandbox === null) throw new Error("turn has no sandbox yet");
 
-  const driver = DRIVERS[machine.provider];
+  const driver = CLOUD_PROVIDERS[machine.provider];
   const sealed = user.providerSecret(context.user_id, machine.provider, machine.connection ?? DEFAULT_CONNECTION_NAME);
   if (sealed === null) throw new Error("no provider key for the turn's machine");
   const apiKey = openColumn(keyringOf(env), sealed.sealed, sealed.key_id);
 
-  let text: string;
+  let log: string;
+  let mailbox = "";
   try {
-    text = await driver.run(apiKey, row.sandbox, readCommand(turn, row.read_offset), machine.timeout_minutes);
+    log = await driver.run(apiKey, row.sandbox, tailFrom(logOf(turn), row.read_offset), machine.timeout_minutes);
+    if (allowedWithoutAsking(policy) !== null) {
+      mailbox = await driver.run(apiKey, row.sandbox, tailFrom(mailboxOf(turn), row.approval_offset), machine.timeout_minutes);
+    }
   } catch (err) {
     if (driver.isGone(err)) {
       await user.failTurn(context.user_id, turn, "sandbox_gone", "the sandbox is gone");
@@ -320,16 +363,22 @@ async function pumpTurn(user: User, env: Env, turn: string, settings: Settings):
     throw err;
   }
 
-  const tick = planTick(text, normalizerOf(agent)());
-  const events = [...tick.events];
+  const tick = planTick(log, normalizerOf(agent)());
+  const box = planMailbox(mailbox);
+  const events: NewEvent[] = [
+    ...tick.events,
+    ...box.requests.map((line): NewEvent => ({ kind: EventKind.enum.approval_request, request: line.id, tool: line.tool, tool_kind: toolKindOf(line.tool), input: line.input })),
+  ];
   if (tick.exit !== null && tick.exit !== 0) {
     events.push({ kind: EventKind.enum.error, code: "exited", message: `the agent exited with status ${tick.exit}` });
   }
   if (tick.exit === 0) events.push({ kind: EventKind.enum.turn_end, reason: "end_turn" });
   await user.commitTick(context.user_id, turn, {
     consumed: tick.consumed,
+    approvalsConsumed: box.consumed,
     events,
+    requests: box.requests,
     outcome: tick.exit === null ? null : tick.exit === 0 ? "done" : "failed",
-    next: nextPumpAt(settings),
+    next: { quiet: pumpAt(settings.PUMP_SECONDS), open: pumpAt(settings.APPROVAL_PUMP_SECONDS) },
   });
 }

@@ -393,7 +393,7 @@ test("a tool call the hook holds is an approval request; its answer is written i
   const reading = (async () => {
     for await (const event of agent.events(user, session, 0, () => false)) seen.push(event);
   })();
-  fake.request(JSON.stringify({ id: REQUEST, tool: "Bash", input: { command: "ls" } }) + "\n");
+  fake.request(JSON.stringify({ id: REQUEST, tool: "Bash", input: { command: "ls" }, deadline: Math.floor(Date.now() / 1000) + 600 }) + "\n");
   await until(() => seen.some((e) => e.kind === "approval_request"));
 
   await agent.answer(user, session, REQUEST, "allow");

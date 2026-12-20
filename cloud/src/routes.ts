@@ -6,6 +6,7 @@ import { createToken, listTokens, revokeToken } from "./api";
 import { listAgents } from "./agents";
 import { checkMachine, createMachine, deleteMachine, getMachine, listMachines, listSandboxProviders, listSessions, pauseMachine, resumeMachine } from "./machines";
 import { startSession, startTurn, streamEvents } from "./turns";
+import { answerApproval } from "./approvals";
 import { createProvider, createSubscription, deleteProvider, listProviders, listSubscriptions } from "./providers";
 import { createConnection, deleteConnection, listConnections, listConnectors, readSignIn, startSignIn } from "./connections";
 import { terminal } from "./terminal";
@@ -48,6 +49,8 @@ export const routes: Route[] = [
   { method: "POST", path: "/machines/:id/sessions", auth: scope("sessions:write"), handler: startSession },
   { method: "POST", path: "/agent-sessions/:id/turns", auth: scope("sessions:write"), handler: startTurn },
   { method: "GET", path: "/agent-sessions/:id/events", auth: scope("sessions:write"), handler: streamEvents },
+  // The client's answer to an approval request (P5.2). The request id is in the body: an answer is one request, not a path.
+  { method: "POST", path: "/agent-sessions/:id/approvals", auth: scope("sessions:write"), handler: answerApproval },
   { method: "GET", path: "/sandbox-providers", auth: scope("machines:read"), handler: listSandboxProviders },
   { method: "GET", path: "/agents", auth: scope("machines:read"), handler: listAgents },
   // Provider keys: :id is the provider name, and ?name= picks the key under it (default "default").

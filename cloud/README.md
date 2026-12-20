@@ -1,7 +1,7 @@
 # agentbase cloud
 
-The control plane on Cloudflare Workers. Phases 1 to 4.1: the Worker, settings, WorkOS sign-in, tokens with scopes, machines,
-git connections, and agent turns with their event stream. The spike in `../cloud-spike` stays for reference.
+The control plane on Cloudflare Workers. Phases 1 to 5.2: the Worker, settings, WorkOS sign-in, tokens with scopes, machines,
+git connections, agent turns with their event stream, terminals, and approvals. The spike in `../cloud-spike` stays for reference.
 
 ## What is here
 
@@ -13,13 +13,16 @@ git connections, and agent turns with their event stream. The spike in `../cloud
 | `src/tokens.ts` | Token format (`abs_`, `abr_`, `abk_`), scopes, lifetimes, and the SHA-256 hash. All of them zod schemas or named constants |
 | `src/api.ts` | Scoped handlers: `/tokens` (admin) |
 | `src/machines.ts` | `/machines` and its actions (create, pause, resume, check, delete, sessions), `/sandbox-providers`. A sandbox is created on first use. A cold User object reads each sandbox's state from E2B once |
-| `src/e2b.ts` | The E2B driver. Its SDK loads on first use, so the test pool never imports it |
+| `src/drivers.ts` | `CLOUD_PROVIDERS` (P7.1): the providers the API accepts, each with its driver. A provider joins it in the change that passes its live test. Imports driver modules only, so the live test can import it in Node |
+| `src/e2b.ts` | The E2B driver: its calls, its key check and its idle-timeout limits. Its SDK loads on first use, so the test pool never imports it |
 | `src/agents.ts` | The agent registry for `/agents`, with the names the local API uses |
-| `src/providers.ts` | Provider keys (`/providers`, e2b only) and agent logins (`/subscriptions`). zod schemas for the bodies, the views and each login file. One read-only call checks a key before it is sealed |
+| `src/providers.ts` | Provider keys (`/providers`, names from `CLOUD_PROVIDERS`) and agent logins (`/subscriptions`). zod schemas for the bodies, the views and each login file. One read-only call checks a key before it is sealed |
 | `src/connections.ts` | Git connections (P2.5): `/connectors`, `/connections` and a GitHub device sign-in (`/connections/:id/sign-in`, `/connections/sign-ins/:id`). Forge defaults and bodies are zod schemas, parsed at load. A pasted key or a sign-in's token is sealed and never returned |
 | `src/terminal.ts` | `GET /agent-session/terminal` (P5.1): the websocket a terminal connects to. The Worker checks the upgrade, the session and its machine, and wakes a paused sandbox, then the User object relays the pty |
 | `src/git.ts` | Git credentials in a sandbox (P4.1). Writes the git helper and one owner-only cache file per connection, through one exec. The raw token is never in the script text in plain form |
-| `src/turns.ts` | Agent sessions and turns (P4.1): `POST /machines/:id/sessions`, `POST /agent-sessions/:id/turns`, and the SSE stream `GET /agent-sessions/:id/events` (`Last-Event-ID` resumes). The pump reads each turn's log in the sandbox on the User object's alarm and stores the events |
+| `src/turns.ts` | Agent sessions and turns (P4.1, P5.2): `POST /machines/:id/sessions` (with its `policy`), `POST /agent-sessions/:id/turns`, and the SSE stream `GET /agent-sessions/:id/events` (`Last-Event-ID` resumes). The pump reads each turn's log and approval mailbox in the sandbox on the User object's alarm and stores the events, the requests and both offsets |
+| `src/approvals.ts` | Approvals (P5.2): the hook's Claude Code settings and `POST /agent-sessions/:id/approvals`. The hook itself is `../src/agent/approval-hook.ts`, the text the local server places too. The answer is written into the sandbox, and refused once the hook's deadline has passed |
+| `src/agents.ts` | The agent registry. `headless` says which agents run turns and where their login is. The policy-to-flag map is `../src/agents/claude-code/policy.ts`, shared with the local server |
 | `src/account.ts` | `POST /auth/logout` (session) and `DELETE /account` (admin): mark deleting, destroy sandboxes, wipe the object |
 | `src/settings.ts` | Settings as a zod schema. A missing or bad setting returns 500 and names it, never its value |
 | `src/auth.ts` | `/auth/login`, `/auth/callback` (web, session cookie), `POST /auth/token` (CLI and desktop, PKCE, returns a token pair) and `POST /auth/refresh` |
@@ -45,12 +48,15 @@ git connections, and agent turns with their event stream. The spike in `../cloud
 | `GITHUB_APP_CLIENT_ID` | Optional. The GitHub App's Client ID for device sign-in. Without it a sign-in must name one |
 | `PTY_KEEP_SECONDS` | Optional, default `60`. How long a terminal's pty stays open after its last client leaves, so a reconnect gets the same screen |
 | `PUMP_SECONDS` | Seconds between pump ticks for a running turn. Default 3 |
+| `APPROVAL_SECONDS` | How long the hook waits for an answer before it denies. Default 600 |
+| `APPROVAL_GRACE_SECONDS` | Seconds the agent's own hook timeout runs past the deadline, so the hook's deny always comes first. Default 10 |
+| `APPROVAL_PUMP_SECONDS` | Seconds between pump ticks while an approval request is open. Default 1 |
 | `PUMP_MAX_FAILURES` | Failed ticks in a row before a turn ends as `failed` with cause `pump`. Default 5 |
 | `STREAM_POLL_SECONDS` | How often an open event stream checks for new events. Default 1 |
 | `STREAM_KEEPALIVE_SECONDS` | Idle seconds before a stream sends a keepalive comment. Default 15 |
 | `MAX_PROMPT_BYTES` | Largest prompt a turn accepts. Default 65536 |
 
-The six tunables above are optional. A bad value fails settings with the name, like any other setting.
+The nine tunables above are optional. A bad value fails settings with the name, like any other setting.
 
 Local: copy `.dev.vars.example` to `.dev.vars`. Deployed: `wrangler secret put <NAME> --env staging`, or the dashboard.
 
@@ -59,7 +65,7 @@ Local: copy `.dev.vars.example` to `.dev.vars`. Deployed: `wrangler secret put <
 ```bash
 npm install
 npm test          # vitest under workerd, WorkOS mocked
-npm run test:live  # P2.4 against a deployed Worker and real E2B; needs AGENTBASE_LIVE_URL, AGENTBASE_LIVE_TOKEN, E2B_API_KEY
+npm run test:live -- e2b  # P7.1: one provider on a deployed Worker, for real; needs AGENTBASE_LIVE_URL, AGENTBASE_LIVE_TOKEN, AGENTBASE_LIVE_KEY
 npm run typecheck
 npm run dev       # wrangler dev --local, needs .dev.vars
 ```
@@ -89,7 +95,15 @@ npm run dev       # wrangler dev --local, needs .dev.vars
 - A git connection's key or token is sealed, and no route returns it. A device sign-in's device code is sealed in the `sign_ins` table, so the sign-in survives the object sleeping. It ends at approval, denial, expiry (10 minutes) or deletion, and a sign-in answers only to the user who started it.
 - A terminal's pty is one per session, shared by its clients. It is kept `PTY_KEEP_SECONDS` after the last client leaves, then closed. tmux keeps the session running. A session on another user's object is 404.
 - Agent logins are validated as the file each agent keeps (`providers.ts`) before they are sealed. The Worker never reads a disk. A provider key in a message is written as `[redacted: <kind>]`.
-- A turn runs `claude -p` in the sandbox with `bypassPermissions`, and the only accepted policy is `all`. The sandbox is the isolation. Approvals are P4.3.
+- A turn runs `claude -p` in the sandbox in the permission mode its session's policy maps to (`src/agents/claude-code/policy.ts`).
+  `all` runs in `bypassPermissions` with no hook. `ask` and `edits` place the approval hook and route each tool call the policy does not
+  allow to it. A session that names no policy asks, as the local server does. The sandbox is the isolation.
+- An approval request is stored once, with the deadline the hook wrote on its mailbox line. The server keeps no timer for it: the hook denies
+  at its deadline, and the server refuses an answer once that deadline has passed. A refused answer writes nothing (409).
+- A request's answer is written by `driver.run` through `answerCommand`, under a temporary name and renamed into place. A request the session does not have is 404.
+  A request is closed once it is answered, its turn ends, or its deadline passes, and a closed request is 409.
+- While a request is open, the pump ticks every `APPROVAL_PUMP_SECONDS`, so the client sees it at once. The mailbox offset and the log offset move in the same
+  transaction as the events and the requests they stored (`test/turns.test.ts`).
 - A turn's output is a log file in the sandbox. The pump reads only complete lines from the byte offset it last stored, so a partial line is never stored and a failed tick is retried with the same bytes (`test/turns.test.ts`).
 - One turn runs at a time per session (409 while one runs). A new turn on the same session resumes the agent's conversation.
 - Each turn's events are stored with increasing ids. `error` and `turn_end` are stored once per turn. The stream resumes from `Last-Event-ID` and closes when no turn is running.
@@ -101,5 +115,8 @@ npm run dev       # wrangler dev --local, needs .dev.vars
 
 - A live sign-in on WorkOS and a `wrangler deploy --env staging`. Both need the owner's WorkOS app and Cloudflare account.
   `wrangler deploy --dry-run --env staging` builds.
+- Approvals on E2B (P5.2's staging checks): an ACP client gets a request and "allow" runs the tool, no answer denies and the turn
+  continues, and a redeploy during a request loses neither. The tests use a fake sandbox that keeps the files.
+- Claude Code's own reading of the hook's `--settings` on a real run. The shell quoting is checked, the CLI is not run here.
 - Whether WorkOS accepts an any-port loopback redirect for the CLI. `/auth/token` validates the loopback form; WorkOS's
   own redirect check is not exercised by the tests.

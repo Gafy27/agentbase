@@ -1,4 +1,4 @@
-// Runs the live provider tests (test/live) in Node, against a deployed Worker. Not part of `npm test`; see test/live/e2b.test.ts.
+// Runs the live provider tests (test/live) in Node, against a deployed Worker. Not part of `npm test`; see test/live/provider.test.ts.
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({

@@ -36,6 +36,11 @@ export const settingsSchema = z
     STREAM_POLL_SECONDS: runNumber.default(1),
     STREAM_KEEPALIVE_SECONDS: runNumber.default(15),
     MAX_PROMPT_BYTES: runNumber.default(64 * 1024),
+    /** Approvals (P5.2). The hook denies a tool call this many seconds after it asks; the agent's own hook timeout is the grace past that. */
+    APPROVAL_SECONDS: runNumber.default(600),
+    APPROVAL_GRACE_SECONDS: runNumber.default(10),
+    /** Seconds between pump ticks while an approval request is open, so the client sees it at once. */
+    APPROVAL_PUMP_SECONDS: runNumber.default(1),
   })
   .superRefine((settings, ctx) => {
     if (settings.VAULT_KEYS && !Object.hasOwn(settings.VAULT_KEYS, settings.VAULT_KEY_ID)) {
