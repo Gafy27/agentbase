@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The macOS counterpart of the Linux systemd user service (packaging/linux/agentbase.service.in): a launchd agent that starts
+     the server at login and starts it again when it stops unexpectedly. install.sh fills in @PREFIX@ and @HOME@. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.agentbase.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <!-- init only when config.json is missing (first start). The Composio key file (~/.agentbase/env) is optional, as on Linux. -->
+    <string>DATA="${AGENTBASE_HOME:-$HOME/.agentbase}"; [ -e "$DATA/config.json" ] || "@PREFIX@/bin/agentbase" init; if [ -f "$DATA/env" ]; then set -a; . "$DATA/env"; set +a; fi; exec "@PREFIX@/bin/agentbase" serve</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Coding agents (claude, codex, grok) are found on PATH. launchd does not give the login shell's PATH, so list where they live. -->
+    <key>PATH</key>
+    <string>@HOME@/.local/bin:@HOME@/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- A stop from the user (launchctl bootout) is final. A crash or a failed start is retried, at most every 5 seconds. -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardOutPath</key>
+  <string>@HOME@/.agentbase/server.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/.agentbase/server.log</string>
+</dict>
+</plist>

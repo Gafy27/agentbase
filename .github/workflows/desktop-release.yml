@@ -46,9 +46,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf libfuse2
 
-      # The Linux bundles carry the agentbase server, which is staged from the repository root (scripts/stage-desktop-linux.sh).
+      # The Linux and macOS bundles carry the agentbase server, which is staged from the repository root
+      # (scripts/stage-desktop-linux.sh, scripts/stage-desktop-macos.sh).
       - name: Install the repository's dependencies
-        if: matrix.platform == 'linux'
+        if: matrix.platform == 'linux' || matrix.platform == 'macos'
         run: npm ci
 
       - name: Install the desktop app's dependencies
@@ -63,7 +64,7 @@ jobs:
       - name: Build the macOS bundle
         if: matrix.platform == 'macos'
         working-directory: apps/desktop
-        run: npx tauri build --target universal-apple-darwin --bundles dmg
+        run: npm run bundle:macos
 
       - name: Build the Windows bundles
         if: matrix.platform == 'windows'
@@ -129,7 +130,29 @@ jobs:
           pid=$(pgrep -f 'agentbase.app/Contents/MacOS/' | head -n 1 || true)
           if [ -z "$pid" ]; then echo "the app is not running"; exit 1; fi
           if ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i agentbase; then echo "the app left a crash report"; exit 1; fi
+          # A fresh runner has no server and no config, like a new Mac. The app installs the server on first launch
+          # (server.rs, packaging/macos/install.sh), so the app's own request (GET /machines with the config's token) must
+          # start to answer, or the app shows "unreachable".
+          config="$HOME/.agentbase/config.json"
+          code=none
+          for _ in $(seq 1 90); do
+            if [ -f "$config" ]; then
+              token=$(plutil -extract token raw -o - "$config" 2>/dev/null || true)
+              port=$(plutil -extract port raw -o - "$config" 2>/dev/null || echo 3000)
+              code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "http://127.0.0.1:$port/machines" || true)
+              if [ "$code" = "200" ]; then break; fi
+            fi
+            sleep 1
+          done
+          sleep 5
           screencapture -x smoke-macos.png || true
+          if [ "$code" != "200" ]; then
+            echo "the server the app installs does not answer GET /machines (last status: $code)"
+            cat "$HOME/.agentbase/server.log" 2>/dev/null || true
+            launchctl print "gui/$(id -u)/dev.agentbase.server" 2>/dev/null || true
+            exit 1
+          fi
+          echo "the app installed the server and it answers the app's request"
           kill "$pid"
 
       - name: Install and launch the Windows app
@@ -198,10 +221,12 @@ jobs:
             starts at login.
           - **macOS**: the \`.dmg\` is a universal build for Apple silicon and Intel. It is not signed with an Apple developer ID or
             notarized, so the first launch needs *Open* from the context menu (or \`xattr -dr com.apple.quarantine\` on the app).
+            On first launch the app installs the agentbase server for your user: the CLI in \`~/.local/share/agentbase\` and a
+            launchd agent that starts at login.
           - **Windows** (x64): the \`-setup.exe\` installer or the \`.msi\`. They are not code-signed, so Windows SmartScreen may warn
             before the first run.
 
-          On macOS and Windows the app does not install the agentbase server yet. Install the server separately first; see the
+          On Windows the app does not install the agentbase server yet. Install the server separately first; see the
           deployment guide.
 
           SHA-256 checksums are listed below.
