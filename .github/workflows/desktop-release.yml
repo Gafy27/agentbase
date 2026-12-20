@@ -146,6 +146,21 @@ jobs:
           name: bundles-${{ matrix.platform }}
           path: bundles
 
+      # The E2B key from the repository's Actions secrets goes to the server, as the app's Providers tab would send it. The
+      # server checks the key against E2B before it saves it, so a bad key fails here. The key is never printed.
+      - name: Connect E2B to the server
+        if: matrix.platform == 'macos'
+        env:
+          E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
+        run: |
+          set -eu
+          if [ -z "$E2B_API_KEY" ]; then echo "the E2B_API_KEY secret is not set"; exit 1; fi
+          token=$(node -p "require(process.env.HOME + '/.agentbase/config.json').token")
+          body=$(node -e 'process.stdout.write(JSON.stringify({ provider: "e2b", key: process.env.E2B_API_KEY }))')
+          code=$(curl -s -o "$RUNNER_TEMP/provider.json" -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data "$body" http://127.0.0.1:3000/providers || true)
+          if [ "$code" != "201" ]; then echo "the server did not accept the E2B key (status $code)"; exit 1; fi
+          echo "the server accepted the E2B key"
+
       - name: Install and launch the macOS app
         if: matrix.platform == 'macos'
         run: |
@@ -162,12 +177,22 @@ jobs:
           if [ "$code" != "200" ]; then echo "the API stopped answering the app (status $code)"; exit 1; fi
           # Creates a machine through the app's own New machine dialog (apps/desktop/src/views/Machines.tsx), with accessibility
           # scripting: the button, the name field and Create. No provider key is needed: the machine is saved, not started.
+          # WebKit exposes the page to accessibility tools only once the app asks for it (AXEnhancedUserInterface). If the
+          # button is still not found, the error lists what the window does expose, for the log.
           osascript <<OSA
           tell application "System Events"
             tell (first process whose unix id is $pid)
               set frontmost to true
+              try
+                set value of attribute "AXEnhancedUserInterface" to true
+              end try
+              delay 2
               tell window 1
-                click button "New machine"
+                try
+                  click button "New machine"
+                on error errMsg
+                  error "the New machine button is not reachable (" & errMsg & "); the window has: " & (name of every UI element as text)
+                end try
                 delay 2
                 click text field 1
                 keystroke "ci-smoke-machine"
