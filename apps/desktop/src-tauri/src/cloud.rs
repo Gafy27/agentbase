@@ -85,14 +85,14 @@ fn b64(bytes: &[u8]) -> String {
 }
 
 /// A PKCE verifier: 64 random bytes in base64url (86 characters; RFC 7636 allows 43 to 128).
-fn new_verifier() -> Result<String, String> {
+pub(crate) fn new_verifier() -> Result<String, String> {
     let mut bytes = [0u8; 64];
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
     Ok(b64(&bytes))
 }
 
 /// The S256 challenge of a verifier.
-fn challenge(verifier: &str) -> String {
+pub(crate) fn challenge(verifier: &str) -> String {
     b64(&Sha256::digest(verifier.as_bytes()))
 }
 

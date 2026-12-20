@@ -47,6 +47,14 @@ pub struct Server {
     pub token: String,
 }
 
+/// The address of the local server, for the server list: config.json's host and port, or the defaults when `init` has not run.
+pub fn local_address() -> String {
+    match read_server_file() {
+        Ok(file) => address(&file),
+        Err(_) => format!("http://{DEFAULT_HOST}:{DEFAULT_PORT}"),
+    }
+}
+
 pub fn server() -> Result<Server, String> {
     let file = read_server_file()?;
     let token = file.token.clone().filter(|t| !t.is_empty()).ok_or_else(|| format!("{} has no token: run agentbase init", data_dir().join(SERVER_FILE).display()))?;

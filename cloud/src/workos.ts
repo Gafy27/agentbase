@@ -20,13 +20,18 @@ export type Account = z.infer<typeof account>;
 
 const authenticated = z.object({ user: account });
 
-export function authorizeUrl(options: { clientId: string; redirectUri: string; state: string }): string {
+/** The AuthKit authorize URL. A CLI passes its PKCE challenge; the web flow passes none. */
+export function authorizeUrl(options: { clientId: string; redirectUri: string; state: string; codeChallenge?: string }): string {
   const url = new URL("/user_management/authorize", WORKOS_API);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("provider", "authkit");
   url.searchParams.set("client_id", options.clientId);
   url.searchParams.set("redirect_uri", options.redirectUri);
   url.searchParams.set("state", options.state);
+  if (options.codeChallenge) {
+    url.searchParams.set("code_challenge", options.codeChallenge);
+    url.searchParams.set("code_challenge_method", "S256");
+  }
   return url.toString();
 }
 

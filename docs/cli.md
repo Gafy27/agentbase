@@ -6,8 +6,12 @@ agentbase --help
 agentbase --version
 ```
 
-Every command except `init`, `serve` and `daemon` talks to a running `agentbase serve` at `http://<host>:<port>`
-from `config.json`, with its token. The data directory is `$AGENTBASE_HOME` or `~/.agentbase`.
+Every command except `init`, `serve` and `daemon` talks to one server. The server is `AGENTBASE_URL` with `AGENTBASE_TOKEN`
+when both are set, else the one `--server NAME` names, else the current one. `local` is the `agentbase serve` at
+`http://<host>:<port>` from `config.json`, and it always exists. The data directory is `$AGENTBASE_HOME` or `~/.agentbase`.
+
+Other servers are kept in `servers.json` (mode 0600) in the data directory, with their https address and sign-in. A plain
+`http` address is accepted only on a loopback address. `AGENTBASE_URL` and `AGENTBASE_TOKEN` are never written to a file.
 
 Secrets (provider keys and tokens) are always typed hidden at a prompt. They are never read from
 flags, arguments or pipes, so they do not land in shell history.
@@ -18,6 +22,15 @@ flags, arguments or pipes, so they do not land in shell history.
 |---|---|
 | `agentbase init` | Creates the data directory, `config.json` (mode 0600, with a random token and sealing key) and the database. Runs once; refuses to overwrite. |
 | `agentbase serve` | Runs the API in this terminal. Ctrl-C stops it. |
+| `agentbase server add <name> <url>` | Adds a server. The address must be `https`, or `http` on a loopback address. |
+| `agentbase server use <name>` | Makes a server the current one. |
+| `agentbase server list` | Lists the servers, marks the current one, and says whether each is signed in. |
+| `agentbase server remove <name>` | Ends the sign-in there and forgets the server. `local` cannot be removed. |
+| `agentbase login [--no-browser]` | Signs in to the current server (or `--server NAME`) in the browser, with PKCE on a loopback port. The link is printed too. Gives up after `timeouts.signInSeconds` (300 by default). On `local` it says no sign-in is needed. |
+| `agentbase logout` | Ends the sign-in to the current server at the server, and removes its tokens from `servers.json`. |
+| `agentbase tokens create <name> [--scopes a,b] [--expires-in-days N]` | Creates an API token and prints it once. Default scopes are `machines:read,sessions:write`; `admin` must be named. |
+| `agentbase tokens list` | Lists the API tokens on the current server. |
+| `agentbase tokens revoke <id>` | Revokes an API token. |
 
 ## Sandbox provider keys
 

@@ -83,6 +83,7 @@
     "machineSyncSeconds": 10,
     "idleCheckSeconds": 60,
     "reattachSeconds": 3,
+    "signInSeconds": 300,
     "turnPollMs": 250,
     "turnPollMaxMs": 5000,
     "turnPollGrowth": 2,

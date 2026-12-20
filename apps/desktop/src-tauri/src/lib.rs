@@ -5,6 +5,7 @@ mod cloud;
 mod config;
 mod log;
 mod pty;
+mod servers;
 #[cfg(target_os = "linux")]
 mod server;
 mod tray;
@@ -63,6 +64,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(pty::Terminals::default())
         .manage(cloud::Cloud::default())
+        .manage(servers::Connections::default())
         .manage(tray::Shown::default())
         .manage(Crashes::default())
         .setup(|app| {
@@ -78,7 +80,7 @@ pub fn run() {
             let handle = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
                 for link in event.urls() {
-                    cloud::on_link(&handle, link.as_str());
+                    servers::on_link(&handle, link.as_str());
                 }
             });
             Ok(())
@@ -96,6 +98,9 @@ pub fn run() {
             cloud::cloud_state,
             cloud::cloud_sign_in,
             cloud::cloud_sign_out,
+            servers::connection_state,
+            servers::connection_use,
+            servers::connection_sign_in,
             tray::tray_status,
             log::log_error,
             pty::pty_open,

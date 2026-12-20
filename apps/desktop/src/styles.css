@@ -199,3 +199,6 @@ select.input option { background: var(--surface); color: var(--text); }
 .sign-in p { margin: 0; }
 .actions.wrap { flex-wrap: wrap; }
 .sign-in-code { display: block; align-self: center; padding: 10px 16px; font-size: 24px; letter-spacing: 0.15em; border: 1px solid var(--border); user-select: all; }
+
+/* The server picker in the header (components/Servers.tsx). */
+.server select { max-width: 170px; font-family: var(--mono); font-size: 13px; color: var(--muted); background: transparent; border: 1px solid currentColor; padding: 2px 6px; }

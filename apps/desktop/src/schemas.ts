@@ -158,6 +158,25 @@ export const CloudState = z.object({
 });
 export type CloudState = z.infer<typeof CloudState>;
 
+/** A server's name, as `server use` and servers.json name it (src/cli/servers.ts, src-tauri/src/servers.rs). */
+export const ServerName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "a server name: lowercase letters, digits and dashes");
+
+/** One server the app can use. `local` is this computer's server, which needs no sign-in, so `signedIn` is true for it. */
+export const ServerInfo = z.object({ name: ServerName, url: z.url(), local: z.boolean(), signedIn: z.boolean() });
+export type ServerInfo = z.infer<typeof ServerInfo>;
+
+/**
+ * The servers as the shell reports them (src-tauri/src/servers.rs): the list, the one in use, whether a browser sign-in is waiting, and why
+ * the last one failed. No token is in it.
+ */
+export const ConnectionState = z.object({
+  current: ServerName,
+  servers: z.array(ServerInfo).min(1),
+  pending: z.boolean(),
+  error: z.string().nullable(),
+});
+export type ConnectionState = z.infer<typeof ConnectionState>;
+
 /** The sign-in providers the Supabase project is set up with. */
 export const CloudProvider = z.enum(["github", "google"]);
 export type CloudProvider = z.infer<typeof CloudProvider>;

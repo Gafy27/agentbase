@@ -255,3 +255,26 @@ describe("CLI and desktop sign-in", () => {
     expect(res.status).toBe(502);
   });
 });
+
+describe("CLI sign-in start (P3.1)", () => {
+  const challenge = "c".repeat(43);
+  const start = (params: Record<string, string>) =>
+    SELF.fetch(`${ORIGIN}/auth/cli?${new URLSearchParams(params)}`, { redirect: "manual" });
+
+  it("sends the browser to WorkOS with the loopback redirect and the PKCE challenge, and writes nothing", async () => {
+    const res = await start({ redirect_uri: "http://127.0.0.1:49152/callback", code_challenge: challenge, code_challenge_method: "S256", state: "s1" });
+    expect(res.status).toBe(302);
+    const location = new URL(res.headers.get("location") ?? "");
+    expect(location.origin + location.pathname).toBe(`${WORKOS}/user_management/authorize`);
+    expect(location.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:49152/callback");
+    expect(location.searchParams.get("code_challenge")).toBe(challenge);
+    expect(location.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(location.searchParams.get("state")).toBe("s1");
+  });
+
+  it("refuses a redirect that is not a loopback address, and a challenge with another method", async () => {
+    const base = { code_challenge: challenge, code_challenge_method: "S256", state: "s1" };
+    expect((await start({ ...base, redirect_uri: "https://evil.example/callback" })).status).toBe(400);
+    expect((await start({ ...base, redirect_uri: "http://127.0.0.1:1/callback", code_challenge_method: "plain" })).status).toBe(400);
+  });
+});

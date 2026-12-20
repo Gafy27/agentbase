@@ -1,6 +1,6 @@
 // The route table: the only place a route exists. The Worker dispatches from it and checks each entry's access rule (access.ts).
 // An entry without a rule does not parse, and test/routes.test.ts fails on it.
-import { callback, login, refresh, token } from "./auth";
+import { callback, cliLogin, login, refresh, token } from "./auth";
 import { deleteAccount, logout } from "./account";
 import { createToken, listTokens, revokeToken } from "./api";
 import { listAgents } from "./agents";
@@ -25,6 +25,7 @@ const scope = (name: Scope): AuthRule => ({ kind: "scope", scope: name });
 export const routes: Route[] = [
   { method: "GET", path: "/health", auth: PUBLIC, handler: async () => Response.json({ ok: true }) },
   { method: "GET", path: "/auth/login", auth: PUBLIC, handler: login },
+  { method: "GET", path: "/auth/cli", auth: PUBLIC, handler: cliLogin },
   { method: "GET", path: "/auth/callback", auth: PUBLIC, handler: callback },
   { method: "POST", path: "/auth/token", auth: PUBLIC, handler: token },
   { method: "POST", path: "/auth/refresh", auth: REFRESH, handler: refresh },

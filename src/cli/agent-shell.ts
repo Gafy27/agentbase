@@ -11,7 +11,8 @@ import { z } from "zod";
 import { SessionStart } from "../session/interactive.ts";
 import { CLOSE_GONE, CLOSE_REFUSED, SshAttach } from "../session/terminal.ts";
 import { api, ApiError } from "./api.ts";
-import { CliError, describeError, settings } from "./config.ts";
+import { CliError, describeError } from "./config.ts";
+import { settings } from "./servers.ts";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 /** The exit code ssh gives when its own connection fails (not the remote command's). */
@@ -73,8 +74,8 @@ export function sshArgs(target: SshTarget, files: SshFiles, remote: string): str
 type Attach = { kind: "ended"; code: number } | { kind: "lost" } | { kind: "gone" };
 
 /** The pty category: a websocket to the server, with this terminal's input and output piped through it. */
-function runPty(name: string, session: string): Promise<Attach> {
-  const { url, token } = settings();
+async function runPty(name: string, session: string): Promise<Attach> {
+  const { url, token } = await settings();
   const query = new URLSearchParams({
     name,
     session,
@@ -190,8 +191,9 @@ export async function attach(name: string, options: AttachOptions = {}): Promise
         console.error("the sandbox was removed (it sat idle too long), so this session is gone: start a new session");
         return 1;
       }
-      console.error(`connection lost; reattaching to the session in ${settings().config.timeouts.reattachSeconds}s (Ctrl-C to stop)`);
-      await new Promise((resolve) => setTimeout(resolve, settings().config.timeouts.reattachSeconds * 1000));
+      const { config } = await settings();
+      console.error(`connection lost; reattaching to the session in ${config.timeouts.reattachSeconds}s (Ctrl-C to stop)`);
+      await new Promise((resolve) => setTimeout(resolve, config.timeouts.reattachSeconds * 1000));
     }
   } finally {
     for (const signal of SIGNALS) process.off(signal, onSignal);
