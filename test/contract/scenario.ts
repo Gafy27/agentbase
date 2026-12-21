@@ -115,6 +115,29 @@ export async function runScenario(host: ScenarioHost): Promise<Set<Key>> {
   check(paused.body.state === "paused", "pause leaves the machine paused");
   const resumed = await run("POST /machines/:id/resume", { params: { id: "dev" } });
   check(resumed.body.state === "running", "resume starts the machine");
+
+  // Sessions on the running machine: its check, its sessions, an interactive session (the CLI attaches to it), and a headless one with a turn.
+  const checked = await run("POST /machines/:id/check", { params: { id: "dev" }, query: { agent: "claude-code" } });
+  check(checked.body.machine.name === "dev", "POST /machines/:id/check names the machine it checked");
+  await run("GET /machines/:id/sessions", { params: { id: "dev" } });
+  const interactive = await run("POST /agent-session", { body: { name: "dev", agent: "claude-code" }, expect: 201 });
+  check(interactive.body.attach === "pty" || interactive.body.attach === "ssh" || interactive.body.attach === null, "an interactive session says how it attaches");
+  await run("POST /agent-session/end", { body: { name: "dev", session: interactive.body.session }, expect: 204 });
+
+  const headless = await run("POST /agent-sessions", { body: { machine: "dev", agent: "claude-code" }, expect: 201 });
+  const sessionId = headless.body.id;
+  const state = await run("GET /agent-sessions/:id", { params: { id: sessionId } });
+  check(state.body.model.length > 0, "GET /agent-sessions/:id names the model its next turn runs");
+  await run("POST /agent-sessions/:id/model", { params: { id: sessionId }, body: { model: state.body.model }, expect: 204 });
+  await run("POST /agent-sessions/:id/approvals", { params: { id: sessionId }, body: { request: "0123456789abcdef", decision: "allow" }, expect: 409 });
+  await run("POST /agent-sessions/:id/turns", { params: { id: sessionId }, body: { text: "print 2+2" }, expect: 202 });
+  await run("POST /agent-sessions/:id/cancel", { params: { id: sessionId }, expect: 204 });
+  // The events of the session: a stream that ends once no turn runs, so it is read to its end here.
+  exercised.add("GET /agent-sessions/:id/events");
+  const events = await host.send(new Request(`http://host/agent-sessions/${sessionId}/events`, { headers: { authorization: `Bearer ${host.token}` } }));
+  check(events.status === 200 && (events.headers.get("content-type") ?? "").includes("text/event-stream"), "the events are a server-sent event stream");
+  await events.text();
+  await run("POST /agent-sessions/:id/end", { params: { id: sessionId }, expect: 204 });
   await run("POST /machines/:id/pause", { params: { id: "dev" } });
 
   await run("DELETE /machines/:id", { params: { id: "dev" } });

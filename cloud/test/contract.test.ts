@@ -39,6 +39,10 @@ const fake = vi.hoisted(() => {
       if (!sandboxes.has(id)) throw new Error("gone");
       return "ok\n";
     },
+    async start(_key: string, id: string) {
+      if (!sandboxes.has(id)) throw new Error("gone");
+      return "4242";
+    },
     isGone: () => false,
   };
   return { sandboxes, driver };
@@ -114,5 +118,5 @@ describe("the shared contract scenario on the Worker", () => {
     const exercised = await runScenario(host);
     expect(uncovered(exercised)).toEqual([]);
     await checkNotServed(host);
-  });
+  }, 30_000); // the scenario runs every route in order, a turn and its stream included: it is slower than one request
 });

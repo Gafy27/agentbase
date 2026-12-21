@@ -20,7 +20,10 @@ git connections, agent turns with their event stream, terminals, and approvals. 
 | `src/connections.ts` | Git connections (P2.5): `/connectors`, `/connections` and a GitHub device sign-in (`/connections/:id/sign-in`, `/connections/sign-ins/:id`). Forge defaults and bodies are zod schemas, parsed at load. A pasted key or a sign-in's token is sealed and never returned |
 | `src/terminal.ts` | `GET /agent-session/terminal` (P5.1): the websocket a terminal connects to. The Worker checks the upgrade, the session and its machine, and wakes a paused sandbox, then the User object relays the pty |
 | `src/git.ts` | Git credentials in a sandbox (P4.1). Writes the git helper and one owner-only cache file per connection, through one exec. The raw token is never in the script text in plain form |
-| `src/turns.ts` | Agent sessions and turns (P4.1, P5.2): `POST /machines/:id/sessions` (with its `policy`), `POST /agent-sessions/:id/turns`, and the SSE stream `GET /agent-sessions/:id/events` (`Last-Event-ID` resumes). The pump reads each turn's log and approval mailbox in the sandbox on the User object's alarm and stores the events, the requests and both offsets |
+| `src/turns.ts` | Agent sessions and turns (P4.1, P5.2): `POST /machines/:id/sessions` (with its `policy`), `POST /agent-sessions/:id/turns` (body `text`, answers `202 { turn, state }`, as the local server does), and the SSE stream `GET /agent-sessions/:id/events` (`Last-Event-ID` or the `after` query resumes). The pump reads each turn's log and approval mailbox in the sandbox on the User object's alarm and stores the events, the requests and both offsets |
+| `src/agent-sessions.ts` | The headless routes under the local contract: `POST /agent-sessions` (the machine named in the body), `GET /agent-sessions/:id`, `POST .../model`, `POST .../cancel` and `POST .../end`. A repo or a bundle is refused (409) until the cloud can start from one |
+| `src/interactive.ts` | Interactive sessions: `POST /agent-session` starts Claude Code in a detached tmux session in the sandbox and answers `attach: "pty"`, so the terminal relay attaches to it. `POST /agent-session/end` reads the login back |
+| `src/launch.ts` | The launch the Worker writes: the Claude Code command, the tmux start, the seed of the config dir and the login placement. Pure string builders. `test/launch.test.ts` holds the command to the local server's text |
 | `src/approvals.ts` | Approvals (P5.2): the hook's Claude Code settings and `POST /agent-sessions/:id/approvals`. The hook itself is `../src/agent/approval-hook.ts`, the text the local server places too. The answer is written into the sandbox, and refused once the hook's deadline has passed |
 | `src/agents.ts` | The agent registry. `headless` says which agents run turns and where their login is. The policy-to-flag map is `../src/agents/claude-code/policy.ts`, shared with the local server |
 | `src/account.ts` | `POST /auth/logout` (session) and `DELETE /account` (admin): mark deleting, destroy sandboxes, wipe the object, delete its backups |
@@ -93,7 +96,7 @@ every object has woken since step 2, or accept that a dormant user's secrets sto
 
 ```bash
 npm install
-npm test          # vitest under workerd, WorkOS mocked
+npm test          # vitest under workerd, WorkOS mocked. On a VM where the one-process run stalls at worker startup, run the files one at a time: npx vitest run test/<file>
 npm run test:live -- e2b  # P7.1: one provider on a deployed Worker, for real; needs AGENTBASE_LIVE_URL, AGENTBASE_LIVE_TOKEN, AGENTBASE_LIVE_KEY
 npm run typecheck
 npm run dev       # wrangler dev --local, needs .dev.vars
@@ -146,6 +149,14 @@ npm run dev       # wrangler dev --local, needs .dev.vars
 - Each turn's events are stored with increasing ids. `error` and `turn_end` are stored once per turn. The stream resumes from `Last-Event-ID` and closes when no turn is running.
 - A turn ends as `failed` when the agent exits non-zero, when the sandbox is gone (`sandbox_gone`), or after `PUMP_MAX_FAILURES` failed ticks (`pump`).
 - The git setup runs once per session start. The token is written to an owner-only cache file, and the git config holds only the helper.
+- An interactive session's login is placed in its config dir before the agent starts, owner-only, and the command carries it as base64 only. The
+  start answers `attach: "pty"` and never an ssh path. A session's tmux session starts once: a session already running is left as it is.
+- A login the agent refreshed is read back when the session ends (`POST /agent-session/end`, or the headless `end`). It is stored only if the file is
+  that provider's login, it differs from the stored one, and the stored one is still the one that was read (`replaceSubscription`). Otherwise nothing changes.
+- A sandbox the provider removed: a new session starts in a new one, as the local server does. A resumed session is a 409, since its
+  conversation was on that sandbox.
+- Not in the cloud yet, and refused or not done: a headless session that starts from a repo or a bundle (409), a turn filter on the event stream
+  (400), connector tools (the start notes that none are offered), a login refresh before a run, and an interactive launch of any agent but Claude Code (409).
 - Session reads (`GET /agent-sessions/:id/events`) use the `sessions:write` scope. No read-only session scope exists yet.
 
 ## Quotas, rate limits and logs (P6.2)

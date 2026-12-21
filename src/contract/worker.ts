@@ -17,20 +17,8 @@ export const NOT_ON_WORKER: readonly Key[] = [
   "POST /tools/:id/enable",
   "DELETE /tools/:id",
   "POST /tools/:id/connect",
-  // Sessions and turns: the local agent runs (Q3 in the handoff decides how the Worker serves them).
-  "POST /agent-session",
+  // The ssh attach of an interactive session: the Worker attaches by pty instead (interactive.ts), so it does not issue credentials.
   "POST /agent-session/ssh",
-  "POST /agent-session/end",
-  "POST /agent-sessions",
-  "GET /agent-sessions/:id",
-  "POST /agent-sessions/:id/model",
-  "POST /agent-sessions/:id/turns",
-  "GET /agent-sessions/:id/events",
-  "POST /agent-sessions/:id/approvals",
-  "POST /agent-sessions/:id/cancel",
-  "POST /agent-sessions/:id/end",
-  "GET /machines/:id/sessions",
-  "POST /machines/:id/check",
   // Devices: a computer that runs the daemon (a device hub, not a Worker).
   "POST /device/poll",
   "POST /device/result",

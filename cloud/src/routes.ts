@@ -2,7 +2,7 @@
 // and a handler (`handlers`), and the compiler checks both are complete, so a route cannot be added without them. The Worker-only routes
 // (sign-in, the account, API tokens, the operator's routes, the health check and the terminal) are not in the contract, so they are listed
 // here with their own rule. access.ts checks each rule before a handler runs.
-import { routeKey, type Handlers, type Key } from "../../src/contract/routes.ts";
+import { routeKey, type Handlers, type Input, type Key, type Reply } from "../../src/contract/routes.ts";
 import { NOT_ON_WORKER } from "../../src/contract/worker.ts";
 import { NOT_AVAILABLE } from "../../src/contract/errors.ts";
 import { callback, cliLogin, login, refresh, token } from "./auth";
@@ -10,8 +10,12 @@ import { deleteAccount, logout } from "./account";
 import { createToken, listTokens, revokeToken } from "./api";
 import { listAgents } from "./agents";
 import {
-  createMachine, deleteMachine, getMachine, listMachines, listSandboxProviders, pauseMachine, resumeMachine,
+  checkMachine, createMachine, deleteMachine, getMachine, listMachines, listSandboxProviders, listSessions, pauseMachine, resumeMachine,
 } from "./machines";
+import { startSession, startTurn, streamEvents } from "./turns";
+import { cancelAgentSession, createAgentSession, endAgentSession, readAgentSession, setAgentSessionModel } from "./agent-sessions";
+import { endInteractive, startInteractive } from "./interactive";
+import { answerApproval } from "./approvals";
 import { createConnection, deleteConnection, listConnections, listConnectors, readSignIn, startSignIn } from "./connections";
 import { createProvider, createSubscription, deleteProvider, listProviders, listSubscriptions } from "./providers";
 import { backupUser, restoreBackup } from "./backups";
@@ -47,6 +51,8 @@ export const workerRoutes: Route[] = [
   { method: "GET", path: "/tokens", auth: scope("admin"), handler: listTokens },
   { method: "POST", path: "/tokens", auth: scope("admin"), handler: createToken },
   { method: "DELETE", path: "/tokens/:id", auth: scope("admin"), handler: revokeToken },
+  // The Worker's own form of a session start, on the machine named by the path. The contract's form is POST /agent-sessions (below).
+  { method: "POST", path: "/machines/:id/sessions", auth: scope("sessions:write"), handler: startSession },
   // Operator routes (P6.3). They take OPERATOR_KEY, never a user's token. Restore is refused while a turn runs.
   { method: "POST", path: "/operator/backup", auth: OPERATOR, handler: backupUser },
   { method: "POST", path: "/operator/restore", auth: OPERATOR, handler: restoreBackup },
@@ -108,6 +114,24 @@ const notOnWorker = async (): Promise<never> => {
 };
 
 /**
+ * A session handler that answers a Response, run as a contract handler. The contract has parsed the route's params and body already, and
+ * read the request's body, so the handler gets the parsed body again as a request; its reply goes back to the contract, which checks it.
+ * A stream is returned as it is. A 204 is the contract's empty reply.
+ */
+function viaResponse<K extends Key>(handler: (ctx: RouteContext) => Promise<Response>): (input: Input<K>, ctx: RouteContext) => Promise<Reply<K>> {
+  return async (input, ctx) => {
+    const parts = input as { params?: Record<string, string>; body?: unknown };
+    const headers = new Headers(ctx.request.headers);
+    headers.delete("content-length");
+    const request = parts.body === undefined ? ctx.request : new Request(ctx.request.url, { method: ctx.request.method, headers, body: JSON.stringify(parts.body) });
+    const res = await handler({ ...ctx, request, params: { ...ctx.params, ...parts.params } });
+    if (res.status === 204) return null as Reply<K>;
+    if (res.headers.get("content-type")?.includes("text/event-stream")) return res as Reply<K>;
+    return (await res.json()) as Reply<K>;
+  };
+}
+
+/**
  * The handler of every contract route. Each one is typed by the contract: its input is the parsed params, query and body, and its
  * answer is the reply shape. A route the Worker does not serve is listed with notOnWorker, so no route is left out by accident.
  */
@@ -118,8 +142,8 @@ export const handlers: Handlers<RouteContext> = {
   "DELETE /machines/:id": deleteMachine,
   "POST /machines/:id/pause": pauseMachine,
   "POST /machines/:id/resume": resumeMachine,
-  "POST /machines/:id/check": notOnWorker,
-  "GET /machines/:id/sessions": notOnWorker,
+  "POST /machines/:id/check": viaResponse(checkMachine),
+  "GET /machines/:id/sessions": viaResponse(listSessions),
   "POST /machines/:id/install-ade": notOnWorker,
   "POST /machines/:id/pair-ade": notOnWorker,
   "GET /providers": listProviders,
@@ -143,17 +167,17 @@ export const handlers: Handlers<RouteContext> = {
   "POST /tools/:id/enable": notOnWorker,
   "DELETE /tools/:id": notOnWorker,
   "POST /tools/:id/connect": notOnWorker,
-  "POST /agent-session": notOnWorker,
+  "POST /agent-session": viaResponse(startInteractive),
   "POST /agent-session/ssh": notOnWorker,
-  "POST /agent-session/end": notOnWorker,
-  "POST /agent-sessions": notOnWorker,
-  "GET /agent-sessions/:id": notOnWorker,
-  "POST /agent-sessions/:id/model": notOnWorker,
-  "POST /agent-sessions/:id/turns": notOnWorker,
-  "GET /agent-sessions/:id/events": notOnWorker,
-  "POST /agent-sessions/:id/approvals": notOnWorker,
-  "POST /agent-sessions/:id/cancel": notOnWorker,
-  "POST /agent-sessions/:id/end": notOnWorker,
+  "POST /agent-session/end": viaResponse(endInteractive),
+  "POST /agent-sessions": viaResponse(createAgentSession),
+  "GET /agent-sessions/:id": viaResponse(readAgentSession),
+  "POST /agent-sessions/:id/model": viaResponse(setAgentSessionModel),
+  "POST /agent-sessions/:id/turns": viaResponse(startTurn),
+  "GET /agent-sessions/:id/events": viaResponse(streamEvents),
+  "POST /agent-sessions/:id/approvals": viaResponse(answerApproval),
+  "POST /agent-sessions/:id/cancel": viaResponse(cancelAgentSession),
+  "POST /agent-sessions/:id/end": viaResponse(endAgentSession),
   "POST /device/poll": notOnWorker,
   "POST /device/result": notOnWorker,
 };

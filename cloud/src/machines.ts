@@ -11,6 +11,7 @@ import { keyringOf, loadSettings } from "./settings";
 import { openColumn } from "./vault";
 import type { Env } from "./env";
 import { PermissionMode } from "../../src/agent/approvals.ts";
+import { DEFAULT_AGENT, agentNamed } from "./agents";
 import type { Machine as MachineView } from "../../src/contract/machines.ts";
 import type { MachineCreate } from "../../src/contract/machines.ts";
 
@@ -238,3 +239,33 @@ export async function listSandboxProviders(): Promise<{ name: ProviderName; size
   return (Object.entries(CLOUD_PROVIDERS) as [ProviderName, SandboxDriver][]).map(([name, driver]) => ({ name, sizes: driver.sizes }));
 }
 
+
+/**
+ * POST /machines/:id/check: the machine after the check, and each cause that would stop an agent session starting: the sandbox not answering,
+ * or no login saved for the agent (?agent=, the default agent otherwise). The sandbox is started first, as a session would start it.
+ */
+export async function checkMachine(ctx: RouteContext): Promise<Response> {
+  const { user, userId, row } = await machineOf(ctx, ctx.params.id);
+  const running = await ensureRunning(ctx.env, user, userId, row);
+  const apiKey = await requireKey(ctx.env, user, userId, running);
+  const driver = CLOUD_PROVIDERS[running.provider];
+  const findings: { cause: string; detail: string; agent?: string }[] = [];
+  try {
+    const stdout = await providerCall(driver, () => driver.run(apiKey, running.provider_sandbox_id!, "echo ok", running.timeout_minutes));
+    if (stdout.trim() !== "ok") findings.push({ cause: "sandbox", detail: "the sandbox did not answer" });
+  } catch {
+    findings.push({ cause: "sandbox", detail: "the sandbox did not answer" });
+  }
+  const name = new URL(ctx.request.url).searchParams.get("agent") ?? DEFAULT_AGENT;
+  const agent = agentNamed(name);
+  if (agent && !(await user.subscriptionSealed(userId, agent.provider))) {
+    findings.push({ cause: "login", detail: `no ${agent.label} login is saved`, agent: agent.name });
+  }
+  return Response.json({ machine: { name: running.name, kind: "sandbox", state: running.state ?? "running" }, findings });
+}
+
+/** GET /machines/:id/sessions: the agent sessions on the machine, newest first. */
+export async function listSessions(ctx: RouteContext): Promise<Response> {
+  const { user, userId, row } = await machineOf(ctx, ctx.params.id);
+  return Response.json(await user.sessions(userId, row.id));
+}

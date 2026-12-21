@@ -61,6 +61,15 @@ const grokLogin = z.record(z.string().min(1), grokSession).refine((sessions) => 
 
 const LOGIN_FILES: Record<LoginProvider, z.ZodType> = { anthropic: claudeLogin, openai: codexLogin, xai: grokLogin };
 
+/** Whether `text` is that provider's login file. A login the sandbox wrote back is checked here before it is stored. Never throws. */
+export function isLoginFile(provider: LoginProvider, text: string): boolean {
+  try {
+    return LOGIN_FILES[provider].safeParse(JSON.parse(text)).success;
+  } catch {
+    return false;
+  }
+}
+
 const MAX_LOGIN_BYTES = 64 * 1024;
 const LOGIN_SECONDS = 365 * 24 * 60 * 60;
 

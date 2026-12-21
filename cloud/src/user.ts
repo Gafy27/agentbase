@@ -628,16 +628,85 @@ export class User extends DurableObject<Env> {
     return row ? sessionRow.parse(row) : null;
   }
 
-  insertSession(userId: string, session: { id: string; machine_id: string; agent: string; model: string | null; policy: PermissionMode }): SessionRow {
-    this.db.run("INSERT INTO agent_sessions (id, user_id, machine_id, agent, model, policy) VALUES (?, ?, ?, ?, ?, ?)", [
+  insertSession(
+    userId: string,
+    session: { id: string; machine_id: string; agent: string; model: string | null; policy: PermissionMode; repo?: string | null },
+  ): SessionRow {
+    this.db.run("INSERT INTO agent_sessions (id, user_id, machine_id, agent, model, policy, repo) VALUES (?, ?, ?, ?, ?, ?, ?)", [
       session.id,
       userId,
       session.machine_id,
       session.agent,
       session.model,
       session.policy,
+      session.repo ?? null,
     ]);
     return this.sessionRow(userId, session.id)!;
+  }
+
+  /** Sets the model a session's next turn runs. False when the session is not this user's. */
+  setSessionModel(userId: string, sessionId: string, model: string): boolean {
+    return this.db.run("UPDATE agent_sessions SET model = ? WHERE user_id = ? AND id = ?", [model, userId, sessionId]).changes > 0;
+  }
+
+  /** Marks the session ended. An ended session takes no turn, and its login has been read back (interactive.ts). */
+  markSessionEnded(userId: string, sessionId: string): void {
+    this.db.run("UPDATE agent_sessions SET ended_at = ? WHERE user_id = ? AND id = ? AND ended_at IS NULL", [new Date().toISOString(), userId, sessionId]);
+  }
+
+  /** The running turn of a session, with the process it runs, or null. Its machine is named so a cancel can reach the sandbox. */
+  runningTurn(userId: string, sessionId: string): { id: string; sandbox: string | null; pid: string | null; machine_id: string } | null {
+    const [row] = this.db.query(
+      `SELECT t.id AS id, t.sandbox AS sandbox, t.pid AS pid, s.machine_id AS machine_id
+         FROM turns t JOIN agent_sessions s ON s.id = t.session
+        WHERE t.user_id = ? AND t.session = ? AND t.state = 'running' LIMIT 1`,
+      [userId, sessionId],
+    );
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      sandbox: row.sandbox === null ? null : String(row.sandbox),
+      pid: row.pid === null ? null : String(row.pid),
+      machine_id: String(row.machine_id),
+    };
+  }
+
+  /**
+   * Ends a running turn as cancelled, with its turn_end event, and stops its pump. A turn that already ended is left as it is. The process
+   * is stopped by the Worker (cancelAgentSession), since only the Worker holds the provider's key.
+   */
+  async cancelTurn(userId: string, turn: string): Promise<void> {
+    this.db.transaction(() => {
+      const { changes } = this.db.run("UPDATE turns SET state = 'cancelled', ended_at = ? WHERE user_id = ? AND id = ? AND state = 'running'", [
+        new Date().toISOString(),
+        userId,
+        turn,
+      ]);
+      if (changes === 0) return;
+      this.appendEvents(userId, turn, [{ kind: "turn_end", reason: "cancelled" }]);
+      this.db.run("DELETE FROM jobs WHERE name = ?", [pumpJob(turn)]);
+    });
+    await this.rearm();
+  }
+
+  /**
+   * Replaces a stored login only while it is still the one the caller read (`expected`), so a login connected or refreshed since is not
+   * overwritten. False when it changed. Only the Worker seals or opens it.
+   */
+  replaceSubscription(userId: string, provider: string, expected: Uint8Array, sealed: SealedColumn): boolean {
+    const { changes } = this.db.run("UPDATE subscriptions SET sealed = ?, key_id = ? WHERE user_id = ? AND provider = ? AND sealed = ?", [
+      new Uint8Array(sealed.sealed),
+      sealed.key_id,
+      userId,
+      provider,
+      expected,
+    ]);
+    return changes > 0;
+  }
+
+  /** Forgets a machine's sandbox: the provider no longer has it, so the next start creates one. The machine itself stays. */
+  clearSandbox(userId: string, id: string): void {
+    this.db.run("UPDATE machines SET state = NULL, provider_sandbox_id = NULL WHERE user_id = ? AND id = ?", [userId, id]);
   }
 
   /** Whether the session has had a turn, so the next one resumes its conversation rather than starting it. */
