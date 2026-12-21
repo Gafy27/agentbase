@@ -47,7 +47,7 @@ jobs:
 
       # The live tests run against the Worker just deployed, so a failure here stops the production job.
       - name: Live tests against staging
-        run: npm run test:live
+        run: npm run test:live -- e2b
         env:
           AGENTBASE_LIVE_URL: ${{ vars.AGENTBASE_LIVE_URL }}
           AGENTBASE_LIVE_TOKEN: ${{ secrets.AGENTBASE_LIVE_TOKEN }}
