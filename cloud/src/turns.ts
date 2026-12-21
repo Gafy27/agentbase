@@ -5,9 +5,9 @@
 // from Last-Event-ID.
 import { z } from "zod";
 import { HttpError, jsonBody, quotaExceeded } from "./http";
-import { principalOf, userObject, type RouteContext } from "./access";
+import { principalOf, userObject, type RouteContext, type UserStub } from "./access";
 import { CLOUD_PROVIDERS } from "./drivers";
-import { ensureRunning, machineOf, providerCall, requireKey, sessionView } from "./machines";
+import { ensureRunning, machineOf, providerCall, requireKey, sessionView, type MachineRow, type SessionRow } from "./machines";
 import { headlessAgent, type HeadlessAgent, HEADLESS_AGENT_NAMES } from "./agents";
 import { base64, gitBindingOf, gitScript, type GitConnectionRow } from "./git";
 import { approvalSettings } from "./approvals";
@@ -56,10 +56,10 @@ export const sessionCreate = z.strictObject({
   policy: PermissionMode.default(PermissionMode.enum.ask),
 });
 
-/** The prompt of a turn. Its size limit is a setting. */
+/** The text of a turn, the prompt the agent answers. Its size limit is a setting. The field is `text`, as the local server's (src/api/routes.ts). */
 export const turnCreate = (maxBytes: number) =>
   z.strictObject({
-    prompt: z
+    text: z
       .string()
       .min(1)
       .refine((text) => Buffer.byteLength(text, "utf8") <= maxBytes, `must be at most ${maxBytes} bytes`),
@@ -156,14 +156,21 @@ const tailFrom = (path: string, offset: number): string => `tail -c +${offset + 
 
 // --- Handlers: sessions and turns ---
 
-/** POST /machines/:id/sessions. Starts the sandbox if needed, writes the git credentials into it, and records the session with its policy. */
-export async function startSession(ctx: RouteContext): Promise<Response> {
-  const body = await jsonBody(ctx.request, sessionCreate);
-  const { user, userId, row } = await machineOf(ctx);
-  const running = await ensureRunning(ctx.env, user, userId, row);
-  const apiKey = await requireKey(ctx.env, user, userId, running);
+/**
+ * Opens a headless session on a machine: starts the sandbox if needed, writes the git credentials into it, and records the session with its
+ * agent, model and policy. Shared by POST /machines/:id/sessions and POST /agent-sessions (agent-sessions.ts).
+ */
+export async function openSession(
+  env: Env,
+  user: UserStub,
+  userId: string,
+  row: MachineRow,
+  options: { agent: string; model: string | null; policy: PermissionMode },
+): Promise<SessionRow> {
+  const running = await ensureRunning(env, user, userId, row);
+  const apiKey = await requireKey(env, user, userId, running);
   const driver = CLOUD_PROVIDERS[running.provider];
-  const keyring = keyringOf(ctx.env);
+  const keyring = keyringOf(env);
   const bindings = (await user.gitConnections(userId)).flatMap((connection: GitConnectionRow) => {
     const binding = gitBindingOf(connection, keyring);
     return binding ? [binding] : [];
@@ -172,13 +179,14 @@ export async function startSession(ctx: RouteContext): Promise<Response> {
   if (script !== null) {
     await providerCall(driver, () => driver.run(apiKey, running.provider_sandbox_id!, script, running.timeout_minutes));
   }
-  const stored = await user.insertSession(userId, {
-    id: crypto.randomUUID(),
-    machine_id: running.id,
-    agent: body.agent,
-    model: body.model ?? null,
-    policy: body.policy,
-  });
+  return user.insertSession(userId, { id: crypto.randomUUID(), machine_id: running.id, ...options });
+}
+
+/** POST /machines/:id/sessions. The session on the machine named by the path (openSession). */
+export async function startSession(ctx: RouteContext): Promise<Response> {
+  const body = await jsonBody(ctx.request, sessionCreate);
+  const { user, userId, row } = await machineOf(ctx);
+  const stored = await openSession(ctx.env, user, userId, row, { agent: body.agent, model: body.model ?? null, policy: body.policy });
   return Response.json(sessionView.parse(stored), { status: 201 });
 }
 
@@ -205,7 +213,7 @@ export async function startTurn(ctx: RouteContext): Promise<Response> {
   const apiKey = await requireKey(ctx.env, user, userId, running);
 
   const turn = crypto.randomUUID();
-  const reserved = await user.reserveTurn(userId, session.id, turn, body.prompt, pumpAt(settings.PUMP_SECONDS), settings.QUOTA_CONCURRENT_TURNS);
+  const reserved = await user.reserveTurn(userId, session.id, turn, body.text, pumpAt(settings.PUMP_SECONDS), settings.QUOTA_CONCURRENT_TURNS);
   if (reserved === "busy") throw new HttpError(409, "a turn of this session is still running");
   if (reserved === "ended") throw new HttpError(409, "this session has ended: start a new one");
   if (reserved === "missing") throw new HttpError(404, "not found");
@@ -217,7 +225,7 @@ export async function startTurn(ctx: RouteContext): Promise<Response> {
   try {
     const plainLogin = openColumn(keyringOf(ctx.env), login.sealed, login.key_id);
     await providerCall(driver, () =>
-      driver.run(apiKey, sandbox, setupScript(turn, body.prompt, agent.headless.loginFile, plainLogin, allowed !== null), running.timeout_minutes),
+      driver.run(apiKey, sandbox, setupScript(turn, body.text, agent.headless.loginFile, plainLogin, allowed !== null), running.timeout_minutes),
     );
     const command = turnCommand({
       agent,
@@ -235,7 +243,8 @@ export async function startTurn(ctx: RouteContext): Promise<Response> {
     if (err instanceof HttpError) throw err;
     throw new HttpError(502, "the turn did not start; nothing ran");
   }
-  return Response.json({ id: turn, session: session.id, state: "running" }, { status: 201 });
+  // The local server's answer (src/api/routes.ts): the turn's id as `turn`, and its state.
+  return Response.json({ turn, state: "running" }, { status: 202 });
 }
 
 // --- Events: SSE ---
@@ -247,6 +256,17 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 function lastEventId(header: string | null): number {
   const id = Number(header ?? 0);
   return Number.isInteger(id) && id >= 0 ? id : 0;
+}
+
+/**
+ * Where a stream starts: the Last-Event-ID header when the client sends one (SSE's own resume), else the `after` query the local server takes.
+ * A missing or bad value starts from the first event.
+ */
+function streamStart(request: Request): number {
+  const header = request.headers.get("last-event-id");
+  if (header !== null) return lastEventId(header);
+  const after = Number(new URL(request.url).searchParams.get("after") ?? 0);
+  return Number.isInteger(after) && after >= 0 ? after : 0;
 }
 
 const frame = (event: StoredEvent): string => `id: ${event.id}\nevent: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`;
@@ -261,9 +281,11 @@ export async function streamEvents(ctx: RouteContext): Promise<Response> {
   const user = userObject(ctx.env, userId);
   const sessionId = ctx.params.id;
   if (!(await user.sessionRow(userId, sessionId))) throw new HttpError(404, "not found");
+  // The turn filter of the local server is not here yet: a stream names every event of the session.
+  if (new URL(ctx.request.url).searchParams.has("turn")) throw new HttpError(400, "a stream of one turn is not in the cloud yet: read the session's stream");
   const settings = loadSettings(ctx.env);
 
-  let cursor = lastEventId(ctx.request.headers.get("last-event-id"));
+  let cursor = streamStart(ctx.request);
   let lastWrite = Date.now();
   let cancelled = false;
   const body = new ReadableStream<Uint8Array>(

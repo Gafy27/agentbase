@@ -135,9 +135,11 @@ async function startSession(token: string, userId: string, name = "dev", policy:
   return ((await res.json()) as { id: string }).id;
 }
 
-async function startTurn(token: string, session: string, prompt = "print 2+2") {
-  const res = await call(token, "POST", `/agent-sessions/${session}/turns`, { prompt });
-  return { res, body: (await res.json()) as { id: string; state: string; error?: string } };
+/** Starts a turn. The answer is the local server's `{ turn, state }`; `body.id` is the turn's id, for the tests that name it. */
+async function startTurn(token: string, session: string, text = "print 2+2") {
+  const res = await call(token, "POST", `/agent-sessions/${session}/turns`, { text });
+  const answer = (await res.json()) as { turn?: string; state?: string; error?: string };
+  return { res, body: { ...answer, id: answer.turn ?? "", state: answer.state ?? "" } };
 }
 
 /** The log path the command reads, which is the one the fake keeps the turn's output at. */
@@ -257,8 +259,8 @@ describe("a turn", () => {
     const { token, userId } = await signIn("USER_TURN");
     const session = await startSession(token, userId);
     const { res, body } = await startTurn(token, session);
-    expect(res.status).toBe(201);
-    expect(body).toMatchObject({ state: "running", session });
+    expect(res.status).toBe(202);
+    expect(body).toMatchObject({ state: "running" });
     expect(fake.commands.at(-1)).toContain("--session-id");
     expect(fake.commands.at(-1)).toContain("--permission-mode bypassPermissions");
 
@@ -323,7 +325,7 @@ describe("a turn", () => {
     expect(events.map((e) => e.kind)).toEqual(["status", "error"]);
     expect(events[1]).toMatchObject({ code: "exited" });
     const again = await startTurn(token, session);
-    expect(again.res.status).toBe(201);
+    expect(again.res.status).toBe(202);
   });
 
   it("a sandbox that is gone ends its turn at once, as sandbox_gone", async () => {
@@ -348,14 +350,14 @@ describe("a turn", () => {
     const { events } = await readEvents(token, session);
     expect(events).toEqual([expect.objectContaining({ kind: "error", code: "pump" })]);
     const started = await startTurn(token, session);
-    expect(started.res.status).toBe(201);
+    expect(started.res.status).toBe(202);
     expect(body.id).not.toBe(started.body.id);
   });
 
   it("a second turn while one runs is a 409", async () => {
     const { token, userId } = await signIn("USER_BUSY");
     const session = await startSession(token, userId);
-    expect((await startTurn(token, session)).res.status).toBe(201);
+    expect((await startTurn(token, session)).res.status).toBe(202);
     expect((await startTurn(token, session)).res.status).toBe(409);
   });
 
@@ -372,9 +374,9 @@ describe("a turn", () => {
   it("a prompt over MAX_PROMPT_BYTES is a 400 that names the field", async () => {
     const { token, userId } = await signIn("USER_BIG");
     const session = await startSession(token, userId);
-    const res = await call(token, "POST", `/agent-sessions/${session}/turns`, { prompt: "x".repeat(loadSettings(env).MAX_PROMPT_BYTES + 1) });
+    const res = await call(token, "POST", `/agent-sessions/${session}/turns`, { text: "x".repeat(loadSettings(env).MAX_PROMPT_BYTES + 1) });
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ error: "invalid request: prompt" });
+    expect(await res.json()).toMatchObject({ error: "invalid request: text" });
   });
 
   it("when every turn has ended, only the daily backup keeps the alarm", async () => {
@@ -407,7 +409,7 @@ describe("a turn", () => {
     const running: string[] = [];
     for (const session of sessions.slice(0, limit)) {
       const started = await startTurn(token, session);
-      expect(started.res.status).toBe(201);
+      expect(started.res.status).toBe(202);
       running.push(started.body.id);
     }
     const over = await startTurn(token, sessions[limit]);
@@ -417,7 +419,7 @@ describe("a turn", () => {
 
     fake.files.set(logOf(running[0]), `${INIT}${exitLine(0)}`);
     await tick(userId);
-    expect((await startTurn(token, sessions[limit])).res.status).toBe(201);
+    expect((await startTurn(token, sessions[limit])).res.status).toBe(202);
   });
 
   it("a session another user owns is not found", async () => {

@@ -6,6 +6,8 @@ import { createToken, listTokens, revokeToken } from "./api";
 import { listAgents } from "./agents";
 import { checkMachine, createMachine, deleteMachine, getMachine, listMachines, listSandboxProviders, listSessions, pauseMachine, resumeMachine } from "./machines";
 import { startSession, startTurn, streamEvents } from "./turns";
+import { createAgentSession, cancelAgentSession, endAgentSession, readAgentSession, setAgentSessionModel } from "./agent-sessions";
+import { endInteractive, startInteractive } from "./interactive";
 import { answerApproval } from "./approvals";
 import { createProvider, createSubscription, deleteProvider, listProviders, listSubscriptions } from "./providers";
 import { createConnection, deleteConnection, listConnections, listConnectors, readSignIn, startSignIn } from "./connections";
@@ -47,12 +49,21 @@ export const routes: Route[] = [
   { method: "POST", path: "/machines/:id/resume", auth: scope("machines:write"), handler: resumeMachine },
   { method: "POST", path: "/machines/:id/check", auth: scope("machines:write"), handler: checkMachine },
   { method: "GET", path: "/machines/:id/sessions", auth: scope("machines:read"), handler: listSessions },
+  // Interactive sessions: a terminal session on a machine (POST /agent-session), attached through the pty relay below. Its end reads the login back.
+  { method: "POST", path: "/agent-session", auth: scope("sessions:write"), handler: startInteractive },
+  { method: "POST", path: "/agent-session/end", auth: scope("sessions:write"), handler: endInteractive },
   // Agent sessions and turns (P4.1). A turn runs in the sandbox; its events are read from the stream. There is no read-only session scope yet.
+  // POST /machines/:id/sessions is the Worker's own form; POST /agent-sessions is the local server's, which names the machine in its body.
   { method: "POST", path: "/machines/:id/sessions", auth: scope("sessions:write"), handler: startSession },
+  { method: "POST", path: "/agent-sessions", auth: scope("sessions:write"), handler: createAgentSession },
+  { method: "GET", path: "/agent-sessions/:id", auth: scope("sessions:write"), handler: readAgentSession },
+  { method: "POST", path: "/agent-sessions/:id/model", auth: scope("sessions:write"), handler: setAgentSessionModel },
   { method: "POST", path: "/agent-sessions/:id/turns", auth: scope("sessions:write"), handler: startTurn },
   { method: "GET", path: "/agent-sessions/:id/events", auth: scope("sessions:write"), handler: streamEvents },
   // The client's answer to an approval request (P5.2). The request id is in the body: an answer is one request, not a path.
   { method: "POST", path: "/agent-sessions/:id/approvals", auth: scope("sessions:write"), handler: answerApproval },
+  { method: "POST", path: "/agent-sessions/:id/cancel", auth: scope("sessions:write"), handler: cancelAgentSession },
+  { method: "POST", path: "/agent-sessions/:id/end", auth: scope("sessions:write"), handler: endAgentSession },
   { method: "GET", path: "/sandbox-providers", auth: scope("machines:read"), handler: listSandboxProviders },
   { method: "GET", path: "/agents", auth: scope("machines:read"), handler: listAgents },
   // Provider keys: :id is the provider name, and ?name= picks the key under it (default "default").
