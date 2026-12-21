@@ -6,39 +6,8 @@ import type { Config } from "../../config.ts";
 import { imageName, MIB_PER_GIB, sizedImage, TAG, type Driver } from "../adapter.ts";
 import { PortAddress } from "../port.ts";
 import { dockerfileText } from "../provision.ts";
+import { serviceTemplate } from "./template.ts";
 import { quote } from "../shell.ts";
-
-// The process supervisor's loop (src/ades/core.ts, `$HOME/.local/share/<name>-agentbase/run`). systemd is not on this image.
-const SERVICE_WATCH = [
-  "while true; do",
-  '  for run in "$HOME"/.local/share/*-agentbase/run; do',
-  '    [ -f "$run" ] || continue',
-  '    dir=$(dirname "$run")',
-  '    pid=$(cat "$dir/pid" 2>/dev/null || true)',
-  '    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then continue; fi',
-  '    mkdir "$dir/starting" 2>/dev/null || continue',
-  '    sh "$run" >>"$dir/log" 2>&1 &',
-  '    echo $! > "$dir/pid"',
-  '    rmdir "$dir/starting"',
-  "  done",
-  "  sleep 5",
-  "done",
-].join("\n");
-
-const SERVICE_READY = [
-  "for _ in $(seq 30); do",
-  "  missing=0; found=0",
-  '  for run in "$HOME"/.local/share/*-agentbase/run; do',
-  '    [ -f "$run" ] || continue',
-  "    found=1",
-  '    dir=$(dirname "$run"); port=$(cat "$dir/port" 2>/dev/null || true)',
-  '    curl -sf -o /dev/null "http://127.0.0.1:${port}/" || missing=1',
-  "  done",
-  '[ "$found" = 0 ] || [ "$missing" = 0 ] && exit 0',
-  "  sleep 1",
-  "done",
-  "exit 1",
-].join("\n");
 
 /** every call takes the key the server opened for it; nothing is read from the environment. */
 export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
@@ -99,7 +68,7 @@ export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
       // No systemd on this image. The start command brings a process-supervised service back after a cold boot (a pause
       // that kept no memory). It stays running so the loop it starts is not reaped, and it claims `$dir/starting` so a
       // connect does not start a second copy.
-      const template = Template().fromDockerfile(dockerfileText(cfg.image.args)).setStartCmd(SERVICE_WATCH, SERVICE_READY);
+      const template = serviceTemplate(Template, dockerfileText(cfg.image.args));
       await Template.build(template, name, {
         apiKey,
         onBuildLogs: (entry) => log(entry.message),

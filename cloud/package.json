@@ -4,9 +4,9 @@
   "type": "module",
   "description": "agentbase control plane on Cloudflare Workers: Worker, settings and WorkOS sign-in (phase 1).",
   "scripts": {
-    "dev": "node scripts/sync-schema.mjs && wrangler dev --local",
-    "typecheck": "node scripts/sync-schema.mjs && tsc -p .",
-    "test": "node scripts/sync-schema.mjs && vitest run",
+    "dev": "node scripts/sync-schema.mjs && node scripts/sync-image.mjs && wrangler dev --local",
+    "typecheck": "node scripts/sync-schema.mjs && node scripts/sync-image.mjs && node ../scripts/sync-ade-scripts.mjs && tsc -p .",
+    "test": "node scripts/sync-schema.mjs && node scripts/sync-image.mjs && node ../scripts/sync-ade-scripts.mjs && vitest run",
     "test:live": "node scripts/live.mjs",
     "load:check": "node --experimental-strip-types test/load/check.ts"
   },

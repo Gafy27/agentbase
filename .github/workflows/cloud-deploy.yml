@@ -37,7 +37,7 @@ jobs:
 
       # The Worker imports the shared code under src/, which needs the repo root's dependencies, and it needs the generated schema.
       - name: Install the repo root and generate the schema
-        run: (cd .. && npm ci) && node scripts/sync-schema.mjs
+        run: (cd .. && npm ci) && node scripts/sync-schema.mjs && node scripts/sync-image.mjs
 
       - name: Deploy to staging
         run: npx wrangler deploy --env staging
@@ -75,7 +75,7 @@ jobs:
       - run: npm ci --legacy-peer-deps
 
       - name: Install the repo root and generate the schema
-        run: (cd .. && npm ci) && node scripts/sync-schema.mjs
+        run: (cd .. && npm ci) && node scripts/sync-schema.mjs && node scripts/sync-image.mjs
 
       - name: Deploy to production
         run: npx wrangler deploy --env production

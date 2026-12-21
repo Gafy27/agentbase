@@ -1,6 +1,10 @@
 // The E2B sandbox driver (P2.4). Every call takes the key the Worker opened from the vault; nothing is read from the environment.
 // Sandboxes are created with onTimeout "pause", so an idle one pauses (and keeps its memory) instead of dying.
 import { z } from "zod";
+import type { Supervisor } from "../../src/sandbox/sandbox.ts";
+import { ensureImage, memoryBuildLock, parseRecipe } from "../../src/sandbox/image.ts";
+import { serviceTemplate } from "../../src/sandbox/e2b/template.ts";
+import DOCKERFILE from "./image.generated.ts";
 
 /** E2B's own lifetime limits for a sandbox, in minutes. A machine's idle timeout must fall inside them. */
 const E2B_TIMEOUT = { min: 1, max: 1440 } as const;
@@ -31,6 +35,28 @@ export interface PtyHandle {
   exited: Promise<void>;
 }
 
+/** The agentbase template's recipe, from image/Dockerfile (generated into this bundle by scripts/sync-image.mjs). Its name is the image's hash. */
+const RECIPE = parseRecipe(DOCKERFILE);
+/** One build lock for the isolate: two sandboxes created at once share one template build. */
+const BUILDS = memoryBuildLock();
+/** The timeouts of a template build, the same as the desktop's defaults (src/config.ts). */
+const IMAGE_BUILD_MS = 30 * 60_000;
+const IMAGE_POLL_MS = 15_000;
+
+/** The agentbase template's name, built on the account first when it does not exist yet (src/sandbox/provision.ts ensureImage). */
+async function agentbaseImage(apiKey: string): Promise<string> {
+  const { Template } = await sdk();
+  await ensureImage(
+    {
+      hasImage: (name) => Template.exists(name, { apiKey }),
+      buildImage: (name, _steps, log) => Template.build(serviceTemplate(Template, DOCKERFILE), name, { apiKey, onBuildLogs: (entry) => log(entry.message) }).then(() => undefined),
+    },
+    RECIPE,
+    { lock: BUILDS, timeoutMs: IMAGE_BUILD_MS, pollMs: IMAGE_POLL_MS, log: console.log, progress: () => {} },
+  );
+  return RECIPE.image;
+}
+
 /** The E2B SDK loads on first use. Its node:os import does not load in the test pool, so a top-level import would break every test. */
 const sdk = () => import("e2b");
 
@@ -38,6 +64,8 @@ const sdk = () => import("e2b");
 const GONE = new Set(["NotFoundError", "SandboxNotFoundError"]);
 
 export interface SandboxDriver {
+  /** How an ADE's service runs on this provider. E2B has no systemd, so a process loop does it (src/sandbox/e2b/index.ts). */
+  supervisor: Supervisor;
   /** The idle timeout a machine on this provider may set, in minutes. */
   timeout: { readonly min: number; readonly max: number };
   /** The size a machine on this provider has. E2B takes a template, not cpu and memory, so its size is fixed by the provider. */
@@ -52,6 +80,11 @@ export interface SandboxDriver {
   list(apiKey: string): Promise<{ id: string; state: ListedState; metadata: Record<string, string> }[]>;
   /** Runs a command and returns its stdout. The sandbox is resumed first if it is paused. */
   run(apiKey: string, sandboxId: string, command: string, timeoutMinutes: number): Promise<string>;
+  /**
+   * The address a computer reaches a port of the sandbox at, as `https://...`. Optional: a provider that cannot publish a port leaves it out,
+   * and an ADE that needs one says so by the provider's name (src/ades.ts).
+   */
+  publishPort?(apiKey: string, sandboxId: string, port: number, timeoutMinutes: number): Promise<string>;
   /** Starts a shell with a tty. `onData` gets each chunk of its output, in order. Connecting resumes a paused sandbox. */
   openPty(
     apiKey: string,
@@ -69,6 +102,7 @@ export interface SandboxDriver {
 }
 
 export const e2b: SandboxDriver = {
+  supervisor: "process",
   timeout: E2B_TIMEOUT,
   sizes: { fixed: true },
   async check(apiKey) {
@@ -84,7 +118,8 @@ export const e2b: SandboxDriver = {
   async create(apiKey, { image, timeoutMinutes, metadata }) {
     const { Sandbox } = await sdk();
     const options = { apiKey, metadata, timeoutMs: timeoutMinutes * 60_000, lifecycle: { onTimeout: "pause" as const } };
-    const sandbox = image ? await Sandbox.create(image, options) : await Sandbox.create(options);
+    // An explicit image is used as given. Without one, the sandbox starts from the agentbase template (the Dockerfile with Claude Code).
+    const sandbox = await Sandbox.create(image ?? (await agentbaseImage(apiKey)), options);
     return sandbox.sandboxId;
   },
   async pause(apiKey, sandboxId) {
@@ -118,6 +153,12 @@ export const e2b: SandboxDriver = {
     const { Sandbox } = await sdk();
     const sandbox = await Sandbox.connect(sandboxId, { apiKey, timeoutMs: timeoutMinutes * 60_000 });
     return (await sandbox.commands.run(command, { requestTimeoutMs: CALL_MS, timeoutMs: CALL_MS })).stdout;
+  },
+  // E2B serves each port at its own host; the host is public unless the sandbox was made private (as the local driver, src/sandbox/e2b/driver.ts).
+  async publishPort(apiKey, sandboxId, port, timeoutMinutes) {
+    const { Sandbox } = await sdk();
+    const sandbox = await Sandbox.connect(sandboxId, { apiKey, timeoutMs: timeoutMinutes * 60_000 });
+    return `https://${sandbox.getHost(port)}`;
   },
   async openPty(apiKey, sandboxId, timeoutMinutes, size, onData) {
     const { Sandbox } = await sdk();
