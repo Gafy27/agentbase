@@ -3,9 +3,10 @@
 // (adeOpsOf: a provider's port publish and root step live in its driver), the settings (no config file here: the definition's defaults), and
 // the record of each pairing. The Worker pairs by its published URL only: a relay (src/ades/t3/relay) is the local server's.
 //
-// The agents' logins are synced to a machine's sandbox before its ADE is installed or paired (adeLink), and when a login is added
-// (keepRunningAdeLogins), as the local server does (src/ades/logins.ts). The shared sync is src/ades/login-sync.ts. The git credentials are not
-// synced here yet: the local server's git.ts reads the local store.
+// The agents' logins and the git credentials are put on a machine's sandbox before its ADE is installed or paired (adeLink), and again when a
+// login or a git connection is saved (keepRunningAdeCredentials), as the local server does (src/ades/logins.ts, src/ades/git.ts). The shared
+// login sync is src/ades/login-sync.ts. The git setup is the one a session's turn uses (git.ts gitScript), so the ADE's T3 reads the same
+// helper and the user's gitconfig.
 import type { AdeBody, Ade } from "../../src/contract/ades.ts";
 import {
   AdeBusyError, installService, namedSettings, pairService, ServiceAdeSettingsSchema, type ServiceAdeDef,
@@ -26,6 +27,7 @@ import { machineOf, ensureRunning, pairedAdesOf, requireKey } from "./machines";
 import type { RouteContext, UserStub } from "./access";
 import type { Env } from "./env";
 import { keyringOf, loadSettings } from "./settings";
+import { gitBindingOf, gitScript, type GitConnectionRow } from "./git";
 import { openColumn, sealColumn } from "./vault";
 
 /** How long a wait for a published URL lasts, and how often it is asked (src/sandbox/adapter.ts awaitReachable). */
@@ -117,9 +119,9 @@ async function adeLink(ctx: RouteContext, name: string, body: AdeBody, install: 
       desktop: body.desktop,
       wait,
     };
-    // The agents the ADE starts are signed in with the user's stored logins, before the ADE (re)starts and checks them. Best-effort: a failure
-    // is logged (keepLogins) and the pairing goes on, and the next session, turn or pairing syncs again.
-    await keepLogins(loginStoreOf(ctx.env, user, userId), running.name, (command) => input.ops.run(input.id, command), LOGIN_AGENTS);
+    // The agents the ADE starts are signed in with the user's stored logins, and reach git with the user's connections, before the ADE
+    // (re)starts and checks them. Best-effort: a failure is logged and the pairing goes on, and the next session, turn or pairing syncs again.
+    await keepAdeCredentialsOn(ctx.env, user, userId, running.name, (command) => input.ops.run(input.id, command));
     const link = install ? await installService(input) : await pairService(input);
     await user.markPaired(userId, running.id, def.name);
     adeWork.delete(key);
@@ -158,17 +160,45 @@ function loginStoreOf(env: Env, user: UserStub, userId: string): AdeLoginStore {
 }
 
 /**
- * Syncs the agents' logins on each of the user's running machines that has a paired ADE, after a login is added (the local server's
- * keepRunningAdeLogins). It never throws: a machine whose sync cannot start is logged by name, and the others go on.
+ * Puts the user's git credentials on one machine's sandbox: the helper, one owner-only cache file per connection, and git's per-host config
+ * (git.ts gitScript). A machine with no git connection is left as it is. It never throws: the log names the machine and the error's message,
+ * which holds no token.
  */
-export async function keepRunningAdeLogins(env: Env, user: UserStub, userId: string): Promise<void> {
+async function keepGitOn(env: Env, user: UserStub, userId: string, machineName: string, run: (command: string) => Promise<string>): Promise<void> {
+  try {
+    const keyring = keyringOf(env);
+    const bindings = (await user.gitConnections(userId)).flatMap((connection: GitConnectionRow) => {
+      const binding = gitBindingOf(connection, keyring);
+      return binding ? [binding] : [];
+    });
+    const script = gitScript(bindings);
+    if (script !== null) await run(script);
+  } catch (err) {
+    console.error(`machine ${machineName}: ADE git credentials not synced: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * Puts the agents' logins and the git credentials on one machine's sandbox, as the local server's keepAdeLogins does (src/ades/logins.ts).
+ * Never throws: each part logs its own failure.
+ */
+async function keepAdeCredentialsOn(env: Env, user: UserStub, userId: string, machineName: string, run: (command: string) => Promise<string>): Promise<void> {
+  await keepLogins(loginStoreOf(env, user, userId), machineName, run, LOGIN_AGENTS);
+  await keepGitOn(env, user, userId, machineName, run);
+}
+
+/**
+ * Syncs the agents' logins and git credentials on each of the user's running machines that has a paired ADE, after a login or a git connection
+ * is saved (the local server's keepRunningAdeLogins). It never throws: a machine whose sync cannot start is logged by name, and the others go on.
+ */
+export async function keepRunningAdeCredentials(env: Env, user: UserStub, userId: string): Promise<void> {
   const machines = (await user.listMachines(userId)).filter((row) => row.state === "running" && row.provider_sandbox_id !== null && pairedAdesOf(row.paired_ades).length > 0);
   await Promise.all(machines.map(async (row) => {
     try {
       const apiKey = await requireKey(env, user, userId, row);
-      await keepLogins(loginStoreOf(env, user, userId), row.name, (command) => CLOUD_PROVIDERS[row.provider].run(apiKey, row.provider_sandbox_id!, command, row.timeout_minutes), LOGIN_AGENTS);
+      await keepAdeCredentialsOn(env, user, userId, row.name, (command) => CLOUD_PROVIDERS[row.provider].run(apiKey, row.provider_sandbox_id!, command, row.timeout_minutes));
     } catch (err) {
-      console.error(`machine ${row.name}: ADE agent logins not synced: ${err instanceof Error ? err.message : String(err)}`);
+      console.error(`machine ${row.name}: ADE agent logins and git credentials not synced: ${err instanceof Error ? err.message : String(err)}`);
     }
   }));
 }

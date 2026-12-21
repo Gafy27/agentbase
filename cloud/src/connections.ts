@@ -15,6 +15,7 @@ import { CONNECTOR_FIELDS } from "../../src/connectors/fields.ts";
 import type { Connection as ConnectionView, Connector as ConnectorView, ConnectionSaved, SignInPoll as SignInAnswer, SignInStarted } from "../../src/contract/connections.ts";
 import { principalOf, userObject, type RouteContext } from "./access";
 import { keyringOf, loadSettings } from "./settings";
+import { keepRunningAdeCredentials } from "./ades";
 import { openColumn, sealColumn, type Keyring, type SealedColumn } from "./vault";
 
 // --- Limits and protocol constants. Checked by zod once, at load. ---
@@ -285,7 +286,8 @@ export async function createConnection({ body: raw }: { body: unknown }, ctx: Ro
     base_url: base,
     ...(body.username !== undefined ? { username: body.username } : {}),
   });
-  const id = await userObject(ctx.env, principal.user_id).saveConnection(principal.user_id, {
+  const user = userObject(ctx.env, principal.user_id);
+  const id = await user.saveConnection(principal.user_id, {
     connector: body.connector,
     account,
     details,
@@ -293,6 +295,8 @@ export async function createConnection({ body: raw }: { body: unknown }, ctx: Ro
     expires_at: null,
     renewal: null,
   });
+  // A forge token reaches the paired ADE agents now, not at the next session (keepRunningAdeCredentials). It never throws.
+  await keepRunningAdeCredentials(ctx.env, user, principal.user_id);
   return { id, connector: body.connector, account };
 }
 
@@ -418,5 +422,6 @@ async function connectSignIn(
     renewal: grant.refresh_token ? sealColumn(keyring, grant.refresh_token) : null,
   });
   await user.removePendingSignIn(principal.user_id, flow.id);
+  await keepRunningAdeCredentials(ctx.env, user, principal.user_id);
   return { state: "connected", id, connector: flow.connector, login };
 }
