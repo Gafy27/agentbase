@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS machines (
   claimed_until       TEXT,
   harness_session_id  TEXT,
   device_token_hash   TEXT,
+  paired_ades         TEXT,
   created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS machines_named ON machines (user_id, name) WHERE state IS NOT 'destroyed';

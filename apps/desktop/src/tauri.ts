@@ -7,7 +7,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { z } from "zod";
 import type { Method } from "./api/client.ts";
 import { EVENTS } from "./constants.ts";
-import { ApiReply, CloudProvider, CloudState, ConnectionState, DesktopSettings, PtyData, PtyExit, SelectMachine, ServerName } from "./schemas.ts";
+import { ApiReply, CloudState, ConnectionState, DesktopSettings, PtyData, PtyExit, SelectMachine, ServerName } from "./schemas.ts";
 
 /** Calls a shell command, with its reply checked. A refused call is an Error with the shell's message. */
 async function call<T>(command: string, args: Record<string, unknown>, reply: z.ZodType<T>): Promise<T> {
@@ -26,6 +26,12 @@ export const shellTransport = async (method: Method, path: string, body?: unknow
   return call("api_call", args, ApiReply);
 };
 
+/** The local server's API, whatever server is in use (local_api_call in api.rs). */
+export const localTransport = async (method: Method, path: string, body?: unknown) => {
+  const args = ApiArgs.parse({ method, path, body: body ?? null });
+  return call("local_api_call", args, ApiReply);
+};
+
 /** desktop.json, or null when the file is not there. */
 export async function desktopSettings(): Promise<z.infer<typeof DesktopSettings> | null> {
   const text = await call("read_desktop_settings", {}, z.string().nullable());
@@ -35,7 +41,7 @@ export async function desktopSettings(): Promise<z.infer<typeof DesktopSettings>
 
 /** Cloud mode: the state, and the browser sign-in and sign-out. The shell holds the tokens; the webview gets only CloudState. */
 export const cloudState = () => call("cloud_state", {}, CloudState);
-export const cloudSignIn = (provider: CloudProvider) => call("cloud_sign_in", { provider: CloudProvider.parse(provider) }, z.null());
+export const cloudSignIn = () => call("cloud_sign_in", {}, z.null());
 export const cloudSignOut = () => call("cloud_sign_out", {}, z.null());
 export async function listenCloudState(onState: (state: CloudState) => void): Promise<UnlistenFn> {
   return listen(EVENTS.cloud, (e) => onState(CloudState.parse(e.payload)));
@@ -46,6 +52,7 @@ export const connectionState = () => call("connection_state", {}, ConnectionStat
 /** Makes a server the one in use: the terminals open on the old one close, and the machine list reloads. */
 export const connectionUse = (name: string) => call("connection_use", { name: ServerName.parse(name) }, z.null());
 /** Opens the browser at a server's sign-in; the shell takes the tokens when the browser returns. */
+export const connectionAdd = (name: string, url: string) => call("connection_add", { name: ServerName.parse(name), url }, z.null());
 export const connectionSignIn = (name: string) => call("connection_sign_in", { name: ServerName.parse(name) }, z.null());
 export async function listenConnections(onState: (state: ConnectionState) => void): Promise<UnlistenFn> {
   return listen(EVENTS.connections, (e) => onState(ConnectionState.parse(e.payload)));

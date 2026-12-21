@@ -96,6 +96,11 @@ export class RelayHub {
     await Promise.all([...this.running.keys()].map((sandbox) => this.stop(sandbox)));
   }
 
+  /** Releases the sandbox's relay, if one runs, once the sandbox is paused (Relay.sleep): nothing reaches a paused sandbox. */
+  sleep(sandbox: string): void {
+    this.running.get(sandbox)?.sleep();
+  }
+
   /** Stops the sandbox's relay, if one runs. Its port stays given to the sandbox. */
   async stop(sandbox: string): Promise<void> {
     const relay = this.running.get(sandbox);

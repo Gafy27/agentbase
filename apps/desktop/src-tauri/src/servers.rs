@@ -25,10 +25,10 @@ const SCHEME: &str = "agentbase";
 
 /// A sign-in: the session the API calls carry, and the refresh token that renews it. Written by the CLI and by this app.
 #[derive(Deserialize, Serialize, Clone)]
-struct SignIn {
-    session: String,
-    refresh: String,
-    session_expires_at: String,
+pub struct SignIn {
+    pub session: String,
+    pub refresh: String,
+    pub session_expires_at: String,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -154,7 +154,7 @@ fn update(change: impl FnOnce(&mut File) -> Result<(), String>) -> Result<File, 
 }
 
 /// Whether a session has passed its end, or its end cannot be read (then it is renewed).
-fn expired(sign_in: &SignIn) -> bool {
+pub fn expired(sign_in: &SignIn) -> bool {
     match OffsetDateTime::parse(&sign_in.session_expires_at, &Rfc3339) {
         Ok(end) => end <= OffsetDateTime::now_utc(),
         Err(_) => true,
@@ -239,6 +239,31 @@ async fn publish(app: &AppHandle) {
 #[tauri::command]
 pub async fn connection_state(app: AppHandle) -> ConnectionState {
     snapshot(&app).await
+}
+
+/// Adds a named server, as `agentbase server add` does. Only https, or plain http on a loopback address, is accepted.
+#[tauri::command]
+pub async fn connection_add(app: AppHandle, name: String, url: String) -> Result<(), String> {
+    let name = checked_name(&name)?;
+    if name == LOCAL {
+        return Err(format!("{LOCAL} is the server config.json describes: it always exists"));
+    }
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "the address is not a valid URL".to_string())?;
+    let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if !(parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback)) {
+        return Err("the address must be https, or http on a loopback address".into());
+    }
+    let url = parsed.as_str().trim_end_matches('/').to_string();
+    locked(|| {
+        let mut file = read()?;
+        if file.servers.contains_key(&name) {
+            return Err(format!("server {name} exists"));
+        }
+        file.servers.insert(name.clone(), Entry { url: url.clone(), sign_in: None });
+        write(&file)
+    })?;
+    publish(&app).await;
+    Ok(())
 }
 
 /// Makes a server the one in use. The terminals open on the old one are closed, and the webview reloads the machine list.

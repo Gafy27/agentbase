@@ -16,8 +16,8 @@ const HOST = /^(node:(http|https|sqlite|fs|fs\/promises|child_process|os|net|tls
 
 /** Files the route layer reaches through a host module, by the host modules they name. Remove an entry when its file stops doing so. */
 const HOST_DEBT: Record<string, string> = {
-  "ades/orca/index.ts": "node:child_process, node:fs/promises, node:os",
-  "ades/t3/index.ts": "node:child_process, node:fs/promises, node:os",
+  "ades/orca/host.ts": "node:child_process, node:fs/promises, node:os",
+  "ades/t3/host.ts": "node:child_process, node:fs/promises, node:os",
   "ades/t3/relay/hub.ts": "node:fs/promises",
   "ades/t3/relay/relay.ts": "node:http, ws",
   "agents/claude-code/login.ts": "node:child_process, node:fs, node:os",

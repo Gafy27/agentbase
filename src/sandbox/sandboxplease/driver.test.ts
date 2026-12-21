@@ -6,7 +6,6 @@ import { Config } from "../../config.ts";
 import { tempDb } from "../../test-db.ts";
 import type { SandboxRecord } from "../record.ts";
 import type { Driver } from "../adapter.ts";
-import type { ImageBuilder } from "../provision.ts";
 import { sandboxPleaseDriver } from "./driver.ts";
 import { SandboxPleaseError } from "./client.ts";
 import { bindLabels } from "./labels.ts";
@@ -34,42 +33,38 @@ function fakeApi(t: { mock: { method: (...args: any[]) => any } }, answer: (req:
 }
 
 const SPEC: SandboxRecord = { provider: "sandboxplease", cpu: 2, memory_gib: 4, timeout_minutes: 30, image: null, connection: null };
-const SIZED = "agentbase-base-2x4";
 const TAG = "11111111-2222-4333-8444-555555555555";
 
 /** A fresh database for the labels and a driver over it; the config is the defaults. */
 function setup() {
   const db = tempDb();
   bindLabels(db);
-  const driver = sandboxPleaseDriver(Config.parse({}), "sp-test-key", "agentbase-base") as Driver & ImageBuilder;
+  const driver = sandboxPleaseDriver(Config.parse({}), "sp-test-key") as Driver;
   return { db, driver };
 }
 
-test("a sandbox boots from its built image on InstaBox, and its machine tag is kept here", async (t) => {
+test("a sandbox boots on InstaBox with no snapshot, its steps run in it, and its machine tag is kept here", async (t) => {
   const { db, driver } = setup();
   t.after(() => db.close());
   const seen = fakeApi(t, (req) => {
-    if (req.method === "POST" && req.path === "/v1/sandboxes" && req.body?.sandbox) return [201, { id: "builder-1", status: "running" }];
-    if (req.path === "/v1/sandboxes/builder-1/exec") return [200, { exit_code: 0, stdout: "", stderr: "" }];
-    if (req.path === "/v1/sandboxes/builder-1/snapshot") return [200, { id: "snap-1", status: "ready" }];
-    if (req.path === "/v1/snapshots/snap-1") return [200, { id: "snap-1", status: "ready" }];
     if (req.method === "POST" && req.path === "/v1/sandboxes") return [201, { id: "sb-1", status: "running" }];
+    if (req.path === "/v1/sandboxes/sb-1/exec") return [200, { exit_code: 0, stdout: "", stderr: "" }];
     if (req.path === "/v1/sandboxes") return [200, { data: [{ id: "sb-1", status: "running" }, { id: "not-ours", status: "paused" }] }];
     return [200, {}];
   });
 
-  assert.equal(await driver.hasImage(SIZED), false, "no image before the build");
-  await driver.buildImage(SIZED, ["echo built"], () => undefined, { cpu: 2, memory_gib: 4 });
-  assert.equal(await driver.hasImage(SIZED), true, "the built image is a ready snapshot");
-
-  const builder = seen.find((r) => r.method === "POST" && r.body?.sandbox);
-  assert.deepEqual(builder?.body, { sandbox: "instabox/standard", provider: { only: ["instabox"], allow_fallbacks: false }, timeout: 1800 },
-    "the builder is pinned to InstaBox, with no fallback to another provider");
-
   const id = await driver.create(SPEC, TAG);
   assert.equal(id, "sb-1");
-  const made = seen.filter((r) => r.path === "/v1/sandboxes" && r.method === "POST").at(-1);
-  assert.deepEqual(made?.body, { from_snapshot: "snap-1", timeout: 1800 }, "the sandbox starts from the snapshot, at its size");
+  const made = seen.find((r) => r.method === "POST" && r.path === "/v1/sandboxes");
+  assert.deepEqual(made?.body, { sandbox: "instabox/standard", provider: { only: ["instabox"], allow_fallbacks: false }, timeout: 3600 },
+    "the sandbox is the InstaBox base at the spec's size, pinned to InstaBox with no fallback, and no snapshot is named");
+  assert.ok(!seen.some((r) => r.path.startsWith("/v1/snapshots") || r.path.endsWith("/snapshot")), "no snapshot is taken or read");
+
+  await driver.prepare!(id, ["echo built"], () => undefined);
+  const commands = seen.filter((r) => r.path === "/v1/sandboxes/sb-1/exec").map((r) => r.body?.cmd);
+  assert.equal(commands[0], "echo built", "the recipe's step runs first");
+  assert.ok(commands.at(-1)!.startsWith("command -v "), "the last command checks the recipe's tools");
+  assert.equal(commands.length, 2, "one step, then the tool check");
 
   const listed = await driver.list();
   assert.deepEqual(listed, [
@@ -78,34 +73,12 @@ test("a sandbox boots from its built image on InstaBox, and its machine tag is k
   ], "the tag comes back from the database; a sandbox without one is listed with no tag");
 });
 
-test("a snapshot that has expired is not an image, so it is built again under the same name", async (t) => {
+test("a template the caller named boots in its place, at the spec's size", async (t) => {
   const { db, driver } = setup();
   t.after(() => db.close());
-  const snapshots: Record<string, string> = {};
-  let nextSnapshot = "snap-old";
-  fakeApi(t, (req) => {
-    if (req.method === "POST" && req.body?.sandbox) return [201, { id: "builder-2", status: "running" }];
-    if (req.path === "/v1/sandboxes/builder-2/exec") return [200, { exit_code: 0, stdout: "", stderr: "" }];
-    if (req.path === "/v1/sandboxes/builder-2/snapshot") {
-      snapshots[nextSnapshot] = "ready";
-      return [200, { id: nextSnapshot, status: "ready" }];
-    }
-    if (req.path.startsWith("/v1/snapshots/")) {
-      const id = req.path.split("/").at(-1)!;
-      return snapshots[id] === undefined ? [404, { error: { code: "unknown_sandbox", message: "no such snapshot" } }] : [200, { id, status: snapshots[id] }];
-    }
-    return [200, {}];
-  });
-
-  await driver.buildImage(SIZED, ["echo one"], () => undefined, { cpu: 2, memory_gib: 4 });
-  assert.equal(await driver.hasImage(SIZED), true);
-  // the first snapshot expires after seven days: SandboxPlease no longer has it
-  delete snapshots["snap-old"];
-  assert.equal(await driver.hasImage(SIZED), false, "an expired snapshot is not an image");
-
-  nextSnapshot = "snap-new";
-  await driver.buildImage(SIZED, ["echo two"], () => undefined, { cpu: 2, memory_gib: 4 });
-  assert.equal(await driver.hasImage(SIZED), true, "the image is built again");
+  const seen = fakeApi(t, () => [201, { id: "sb-3", status: "running" }]);
+  await driver.create({ ...SPEC, image: "my-template" }, TAG);
+  assert.deepEqual(seen[0]?.body, { sandbox: "instabox/standard", provider: { only: ["instabox"], allow_fallbacks: false }, template: "my-template", timeout: 3600 });
 });
 
 test("a command that fails throws with its output, and a sandbox the provider no longer has is gone", async (t) => {
@@ -120,6 +93,15 @@ test("a command that fails throws with its output, and a sandbox the provider no
   const gone = await driver.destroy("sb-2").catch((err: unknown) => err);
   assert.ok(gone instanceof SandboxPleaseError);
   assert.equal(driver.isGone(gone), true, "a 404 means the sandbox is gone");
+});
+
+test("a port is published at the URL SandboxPlease gives for it", async (t) => {
+  const { db, driver } = setup();
+  t.after(() => db.close());
+  const seen = fakeApi(t, () => [200, { url: "https://sb-4-3000.sandboxplease.example" }]);
+  assert.deepEqual(await driver.publishPort!("sb-4", 3000), { url: "https://sb-4-3000.sandboxplease.example", port: 3000 });
+  assert.equal(seen[0]?.path, "/v1/sandboxes/sb-4/ports/3000");
+  assert.equal(seen[0]?.method, "GET");
 });
 
 test("the key is checked with GET /v1/key, sent as a bearer token", async (t) => {

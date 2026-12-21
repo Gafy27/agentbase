@@ -58,10 +58,10 @@ test("a sign-in starts with the App's Client ID alone, and the device code stays
   assert.ok(!JSON.stringify(started).includes("dc-secret"));
 });
 
-test("a start without a Client ID is refused before GitHub is called, and GitHub's refusals say what to fix", async () => {
+test("a start without a Client ID uses the agentbase App's, and GitHub's refusals say what to fix", async () => {
   const none = fakeGitHub(() => json({}));
-  await assert.rejects(new DeviceSignIns({ fetch: none.fetch }).start("u1", {}), ConflictError);
-  assert.equal(none.calls.length, 0);
+  await assert.rejects(new DeviceSignIns({ fetch: none.fetch }).start("u1", {}), SignInRefusedError);
+  assert.match(String(none.calls[0]!.init.body), /client_id=Iv23liv6sHimEfVTA4Db/);
   const disabled = fakeGitHub(() => json({ error: "device_flow_disabled" }, 400));
   await assert.rejects(new DeviceSignIns({ fetch: disabled.fetch }).start("u1", { client_id: "Iv1.x" }), (err: Error) =>
     err instanceof SignInRefusedError && /Enable Device Flow/.test(err.message));

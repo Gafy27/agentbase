@@ -262,7 +262,7 @@ export async function listConnectors(_input: unknown, ctx: RouteContext): Promis
       connect: "secret",
       fields: CONNECTOR_FIELDS[name],
       git: true,
-      ...(forge.signIn ? { sign_in: { kind: "github-app" as const, app_client_id: settings.GITHUB_APP_CLIENT_ID ?? null } } : {}),
+      ...(forge.signIn ? { sign_in: { kind: "github-app" as const, app_client_id: settings.GITHUB_APP_CLIENT_ID ?? null, install_url: `https://github.com/apps/${settings.GITHUB_APP_SLUG}/installations/new` } } : {}),
     };
   });
 }

@@ -150,7 +150,10 @@ export function idleCheck(db: Db, deps: SessionDeps, user: string, cfg: Config, 
     // Checked again as the pause starts: a session or a turn may have started while the check ran (src/session/hold.ts).
     const paused = await pauseUnlessHeld(machine.id, () => stopped || turnRunning(db, user, machine), async () => {
       await adapter.suspend(sandboxId);
-      if (!stopped) setMachinePaused(db, user, machine.name);
+      if (!stopped) {
+        setMachinePaused(db, user, machine.name);
+        deps.sleepRelays?.(sandboxId);
+      }
     });
     seen.delete(machine.id);
     if (!paused || stopped) return;
@@ -182,6 +185,7 @@ export function idleCheck(db: Db, deps: SessionDeps, user: string, cfg: Config, 
         const found = listing.find((s) => s.id === m.provider_sandbox_id);
         if (found?.state === "paused") {
           setMachinePaused(db, user, m.name);
+          deps.sleepRelays?.(found.id);
           seen.delete(m.id);
           continue;
         }

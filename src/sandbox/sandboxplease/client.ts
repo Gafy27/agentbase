@@ -46,4 +46,4 @@ export async function spCall(apiKey: string, method: string, path: string, opts:
 export const SandboxObject = z.object({ id: z.string(), status: z.string().optional() });
 export const SandboxListReply = z.object({ data: z.array(SandboxObject) });
 export const ExecReply = z.object({ exit_code: z.number(), stdout: z.string(), stderr: z.string() });
-export const SnapshotObject = z.object({ id: z.string(), status: z.string() });
+export const PortReply = z.object({ url: z.string() });

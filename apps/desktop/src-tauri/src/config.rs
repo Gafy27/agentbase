@@ -76,15 +76,12 @@ pub fn read_desktop_settings() -> Result<Option<String>, String> {
 }
 
 /// Cloud mode's settings, from the `cloud` block of desktop.json. None when the block is absent: cloud is not set up, and Upgrade says so.
-/// Nothing here is a secret. The publishable key ships with every Supabase app; the refresh token is never in a file.
+/// Nothing here is a secret. The refresh token is never in a file: it is kept in the OS keychain.
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudConfig {
-    /// The agentbase server in the cloud, once signed in. Its address is the only one cloud mode sends API calls to.
+    /// The agentbase cloud server. Sign-in and every API call go to this address, and nowhere else.
     pub server_url: String,
-    /// The Supabase project that issues the sign-in and the tokens.
-    pub supabase_url: String,
-    pub publishable_key: String,
     /// The link scheme the browser returns to after sign-in: `<scheme>://auth/callback`. It must match the deep-link scheme in tauri.conf.json.
     pub scheme: String,
 }
@@ -98,13 +95,12 @@ pub fn cloud() -> Result<Option<CloudConfig>, String> {
     let Some(text) = read_optional(DESKTOP_FILE)? else { return Ok(None) };
     let file: DesktopFile = serde_json::from_str(&text).map_err(|e| format!("{DESKTOP_FILE} is not valid: {e}"))?;
     let Some(mut cloud) = file.cloud else { return Ok(None) };
-    if !cloud.server_url.starts_with("https://") || !cloud.supabase_url.starts_with("https://") {
-        return Err(format!("the cloud block in {DESKTOP_FILE} needs https:// addresses"));
+    if !cloud.server_url.starts_with("https://") {
+        return Err(format!("the cloud block in {DESKTOP_FILE} needs an https:// serverUrl"));
     }
     if cloud.scheme.is_empty() || !cloud.scheme.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(format!("the cloud scheme in {DESKTOP_FILE} is letters and digits only"));
     }
     cloud.server_url = cloud.server_url.trim_end_matches('/').into();
-    cloud.supabase_url = cloud.supabase_url.trim_end_matches('/').into();
     Ok(Some(cloud))
 }

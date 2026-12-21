@@ -9,6 +9,7 @@ import { callback, cliLogin, login, refresh, token } from "./auth";
 import { deleteAccount, logout } from "./account";
 import { createToken, listTokens, revokeToken } from "./api";
 import { listAgents } from "./agents";
+import { installAde, listAdes, pairAde } from "./ades";
 import {
   checkMachine, createMachine, deleteMachine, getMachine, listMachines, listSandboxProviders, listSessions, pauseMachine, resumeMachine,
 } from "./machines";
@@ -144,8 +145,8 @@ export const handlers: Handlers<RouteContext> = {
   "POST /machines/:id/resume": resumeMachine,
   "POST /machines/:id/check": viaResponse(checkMachine),
   "GET /machines/:id/sessions": viaResponse(listSessions),
-  "POST /machines/:id/install-ade": notOnWorker,
-  "POST /machines/:id/pair-ade": notOnWorker,
+  "POST /machines/:id/install-ade": installAde,
+  "POST /machines/:id/pair-ade": pairAde,
   "GET /providers": listProviders,
   "POST /providers": createProvider,
   "DELETE /providers/:id": deleteProvider,
@@ -160,7 +161,7 @@ export const handlers: Handlers<RouteContext> = {
   "POST /connections/:id/sign-in": startSignIn,
   "POST /connections/sign-ins/:id": readSignIn,
   "GET /git/repos": notOnWorker,
-  "GET /ades": notOnWorker,
+  "GET /ades": listAdes,
   "GET /tools": notOnWorker,
   "GET /tools/catalog": notOnWorker,
   "GET /tools/connected": notOnWorker,

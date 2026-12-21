@@ -10,6 +10,7 @@ import { contract, type Key, type Spec } from "../../src/contract/routes.ts";
 import { NOT_ON_WORKER } from "../../src/contract/worker.ts";
 import { ErrorBody, NOT_AVAILABLE } from "../../src/contract/errors.ts";
 import { Agents, Subscription, SubscriptionSaved } from "../../src/contract/agents.ts";
+import { Ades } from "../../src/contract/ades.ts";
 
 /** A route's reply as the scenario reads it: the shape the contract parses it with. */
 type Body<K extends Key> = z.output<(typeof contract)[K]["reply"]>;
@@ -115,6 +116,14 @@ export async function runScenario(host: ScenarioHost): Promise<Set<Key>> {
   check(paused.body.state === "paused", "pause leaves the machine paused");
   const resumed = await run("POST /machines/:id/resume", { params: { id: "dev" } });
   check(resumed.body.state === "running", "resume starts the machine");
+
+  // ADEs: the list is the contract's, and a paired app with no desktop version is refused (the Worker needs the version in the request; the local
+  // server finds no desktop app on its computer). A full install needs a sandbox, which the host's own tests run.
+  const ades = await run("GET /ades");
+  check(Ades.safeParse(ades.body).success, "GET /ades is the Ades shape");
+  check(ades.body.some((a: { name: string; kind: string }) => a.name === "t3" && a.kind === "pair"), "GET /ades lists T3 Code as a paired app");
+  await run("POST /machines/:id/install-ade", { params: { id: "dev" }, body: { ade: "t3" }, expect: 409 });
+  await run("POST /machines/:id/pair-ade", { params: { id: "dev" }, body: { ade: "t3" }, expect: 409 });
 
   // Sessions on the running machine: its check, its sessions, an interactive session (the CLI attaches to it), and a headless one with a turn.
   const checked = await run("POST /machines/:id/check", { params: { id: "dev" }, query: { agent: "claude-code" } });

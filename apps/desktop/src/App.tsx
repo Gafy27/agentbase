@@ -13,7 +13,6 @@ import { RepositoriesView } from "./views/Repositories.tsx";
 import { ProvidersView } from "./views/Providers.tsx";
 import { ToolsView } from "./views/Tools.tsx";
 import { E2bField } from "./components/E2bField.tsx";
-import { CloudControl } from "./components/Cloud.tsx";
 import { ServerPicker } from "./components/Servers.tsx";
 import { Button, Notice } from "./components/ui.tsx";
 
@@ -118,7 +117,6 @@ export default function App() {
         <span className="brand">agentbase</span>
         <ServerPicker connection={connection} onError={setNotice} />
         <span className={`api api-${apiState}`}><i aria-hidden="true" />{API_TEXT[apiState]}</span>
-        <CloudControl cloud={cloud} onError={setNotice} />
       </header>
       {(cloud?.error ?? connection?.error ?? notice) && <Notice tone="error">{cloud?.error ?? connection?.error ?? notice}</Notice>}
       {needsSignIn && (

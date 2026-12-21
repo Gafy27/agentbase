@@ -16,8 +16,8 @@ export const Connector = z.object({
   fields: z.array(KeyField).optional(),
   /** Whether the connector is a git forge: the Repositories view lists these. */
   git: z.boolean(),
-  /** A way to connect with no key pasted. `app_client_id` is the App the host is set up with, or null when the form asks for one. */
-  sign_in: z.object({ kind: z.literal("github-app"), app_client_id: z.string().nullable() }).optional(),
+  /** A way to connect with no key pasted. `app_client_id` is the App the host is set up with, or null when the form asks for one. `install_url` is the page that installs the App on an account, shown first. */
+  sign_in: z.object({ kind: z.literal("github-app"), app_client_id: z.string().nullable(), install_url: z.string().nullable().optional(), installed_on: z.array(z.string()).optional() }).optional(),
 });
 export type Connector = z.infer<typeof Connector>;
 export const Connectors = z.array(Connector);

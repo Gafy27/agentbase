@@ -1,4 +1,0 @@
-src/schema.generated.ts
-.dev.vars
-node_modules/
-.wrangler/

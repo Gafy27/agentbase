@@ -5,7 +5,7 @@ Depends on: [SPEC](../../SPEC.md) §3, §4. Code at `4cf110c`.
 
 ## What we build
 
-- A `cloud/` package beside `cloud-spike/`. The spike stays for reference, and its tests move over.
+- A `cloud/` package. The spike was removed, and its tests moved over.
 - `wrangler.jsonc` holds the Worker name and bindings only. `env.staging` and `env.production` take routes and domains
   from the dashboard, not from the file.
 - A settings module (zod): `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `PUBLIC_URL`, `VAULT_KEYS`, `VAULT_KEY_ID`, `ENVIRONMENT`.

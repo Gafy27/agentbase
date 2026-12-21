@@ -5,7 +5,7 @@ Depends on: [SPEC](../../SPEC.md) §5, [P2.1](PHASE2_P2.1_ROUTES_AND_ADAPTERS.md
 
 ## What is wrong today
 
-The vault (`src/credentials/vault.ts`) has one key and no key id. The spike's WebCrypto port (`cloud-spike/src/vault.ts`)
+The vault (`src/credentials/vault.ts`) has one key and no key id. The spike's WebCrypto port (removed with `cloud-spike`; see git history)
 is asynchronous, and every caller of `seal` and `open` is synchronous.
 
 ## What we build

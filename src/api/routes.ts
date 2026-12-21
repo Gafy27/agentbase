@@ -44,6 +44,7 @@ import { DEFAULT_GIT_PROVIDER, isGitProvider } from "../connectors/git/registry.
 import { listGitRepos } from "../connectors/git/repos.ts";
 import { forgeDetails } from "../connectors/git/provider.ts";
 import { DeviceSignIns, SignInRefusedError } from "../connectors/github/sign-in.ts";
+import { githubAppFromEnv, installedAccounts } from "../connectors/github/app.ts";
 import { adapterOf, runningSandbox } from "../session/interactive.ts";
 
 /** A day in milliseconds, for the stored login's lifetime (config `limits.loginDays`). */
@@ -264,10 +265,15 @@ const routes: Handlers<Ctx> = {
     return { ...row, ...(signedInAs ? { signed_in_as: signedInAs } : {}) };
   }),
   // signIn names a way to connect with no key pasted; a GitHub App sign-in also says whether the server has the App's Client ID configured.
-  "GET /connectors": async (_i, c) => registry.flatMap((d) => d.connect === "none" ? [] : [{
-    name: d.name, connect: d.connect, fields: d.fields, git: isGitProvider(d.name),
-    ...(d.signIn ? { sign_in: { kind: d.signIn, app_client_id: c.config.github.appClientId ?? null } } : {}),
-  }]),
+  // installed_on lists the accounts the App is installed on, read with the App's key when this server has it (absent otherwise).
+  "GET /connectors": async (_i, c) => {
+    const app = githubAppFromEnv(process.env, c.config.github);
+    const installedOn = app ? await installedAccounts(app).catch(() => undefined) : undefined;
+    return registry.flatMap((d) => d.connect === "none" ? [] : [{
+      name: d.name, connect: d.connect, fields: d.fields, git: isGitProvider(d.name),
+      ...(d.signIn ? { sign_in: { kind: d.signIn, app_client_id: c.config.github.appClientId ?? null, install_url: `https://github.com/apps/${c.config.github.appSlug}/installations/new`, ...(installedOn ? { installed_on: installedOn } : {}) } } : {}),
+    }]);
+  },
   // A sign-in with no key pasted (src/connectors/github/sign-in.ts): the start gives the code the person types at GitHub; each poll asks
   // GitHub once whether they approved, and saves the connection when they did.
   "POST /connections/:id/sign-in": async ({ params, body }, c) => {
@@ -523,6 +529,9 @@ export function createApi(db: Db, { config, secret, probe = checkKey, router = n
   const user = init(db);
   const session: SessionDeps = {
     secret, tools: { env: config.connectors, router, composio: config.composio }, sandbox, defaultAgent: config.defaultAgent ?? DEFAULT_AGENT, buildLock: memoryBuildLock(),
+    sleepRelays: (sandboxId) => {
+      for (const relay of relays.values()) relay.sleep(sandboxId);
+    },
     machineSyncMs: config.timeouts.machineSyncSeconds * 1000,
   };
   const commands = new Map<string, string>();

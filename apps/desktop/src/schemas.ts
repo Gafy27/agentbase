@@ -26,7 +26,6 @@ export const CloudState = z.object({
   mode: z.enum(["local", "cloud"]),
   configured: z.boolean(),
   pending: z.boolean(),
-  email: z.string().nullable(),
   error: z.string().nullable(),
 });
 export type CloudState = z.infer<typeof CloudState>;
@@ -50,6 +49,3 @@ export const ConnectionState = z.object({
 });
 export type ConnectionState = z.infer<typeof ConnectionState>;
 
-/** The sign-in providers the Supabase project is set up with. */
-export const CloudProvider = z.enum(["github", "google"]);
-export type CloudProvider = z.infer<typeof CloudProvider>;

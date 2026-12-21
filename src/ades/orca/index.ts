@@ -4,23 +4,14 @@
 // server's WebSocket endpoint, a device token and the server's public key (pinned at pairing, end to end encrypted), so the desktop app
 // connects straight to the published port. Orca does not open its own pairing links from the system, so the desktop app shows the link to
 // paste into Orca (pasteInto). InstaADE (github.com/InsForge/instaADE) reaches Orca over SSH on InstaBox only; its idle probe's rules are
-// the ones ./probe.cjs follows.
+// the ones ./probe.cjs follows. The desktop app's version on this computer is in ./host.ts, which only the local server imports.
 
-import { execFile } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { promisify } from "node:util";
 import { z } from "zod";
-import { parseVersion, Version, type ServiceAde, type ServiceAdeDef } from "../core.ts";
-
-const run = promisify(execFile);
+import { type ServiceAde, type ServiceAdeDef, type Version } from "../core.ts";
+import { ADE_SCRIPTS } from "../scripts.generated.ts";
 
 /** The scheme of Orca's pairing link (`orca://pair?code=...`). */
 const ORCA_SCHEME = "orca";
-
-/** The idle probe: agentbase runs it before it changes a running Orca, and the idle check and InstaBox's guest agent run it too. */
-const PROBE = new URL("./probe.cjs", import.meta.url);
 
 /** Where Orca's server is installed on the sandbox and where its releases come from. A person's `ades.orca` block overrides these. */
 export const ORCA_DEFAULTS = {
@@ -58,7 +49,7 @@ export const orca: ServiceAdeDef = {
   artifact: (_version: Version, arch) => `orca-server-linux-${arch}.tar.gz`,
   checksums: "orca-server-sha256sums.txt",
   binary: "bin/orca-ide",
-  probe: await readFile(PROBE, "utf8"),
+  probe: ADE_SCRIPTS["orca/probe.cjs"],
   probeRuntime: "node",
   // orcad writes orca-runtime.json, with its pid and transports, once it serves.
   ready: "orca-runtime.json",
@@ -93,7 +84,6 @@ export const orca: ServiceAdeDef = {
     }
     return `${ORCA_SCHEME}://pair?code=${code}`;
   },
-  desktopVersion: (settings) => desktopOrcaVersion(settings.versionSeconds),
 };
 
 /** The endpoint an Orca pairing code names, or null when the code is not a v2 offer. */
@@ -106,50 +96,4 @@ export function offerEndpoint(code: string): string | null {
   } catch {
     return null;
   }
-}
-
-/**
- * The Orca desktop app's version on this computer, or null when it is not installed. On macOS it is the app bundle's version
- * (/Applications or ~/Applications); on Linux the CLI the .deb or .rpm installs (/usr/bin/orca-ide) or the one the AppImage registers
- * (~/.local/bin/orca-ide), asked for its version.
- */
-export async function desktopOrcaVersion(versionSeconds: number): Promise<Version | null> {
-  const home = homedir();
-  if (process.platform === "darwin") {
-    for (const app of ["/Applications/Orca.app", join(home, "Applications", "Orca.app")]) {
-      const version = await bundleVersion(join(app, "Contents", "Info.plist"), versionSeconds);
-      if (version !== null) return version;
-    }
-    return null;
-  }
-  if (process.platform !== "linux") return null;
-  for (const cli of ["/usr/bin/orca-ide", join(home, ".local", "bin", "orca-ide")]) {
-    if (!(await isFile(cli))) continue;
-    try {
-      const { stdout } = await run(cli, ["--version"], { timeout: versionSeconds * 1000 });
-      const version = parseVersion(stdout);
-      if (version !== null) return version;
-    } catch {
-      // A CLI that fails is not the desktop app's: the next candidate is tried.
-    }
-  }
-  return null;
-}
-
-/** CFBundleShortVersionString of an app's Info.plist: read as XML, else by plutil for a binary plist. Null when there is none. */
-export async function bundleVersion(plist: string, versionSeconds: number): Promise<Version | null> {
-  const text = await readFile(plist, "utf8").catch(() => null);
-  if (text === null) return null;
-  const xml = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(text);
-  if (xml) return parseVersion(xml[1]!);
-  try {
-    const { stdout } = await run("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist], { timeout: versionSeconds * 1000 });
-    return parseVersion(stdout);
-  } catch {
-    return null;
-  }
-}
-
-async function isFile(path: string): Promise<boolean> {
-  return stat(path).then((s) => s.isFile(), () => false);
 }

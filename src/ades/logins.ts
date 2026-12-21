@@ -109,7 +109,9 @@ export function writeScript(steps: readonly { agent: AgentProvider; step: Step }
     const current = `$(if [ -f ${file} ]; then sha256sum < ${file} | cut -c1-64; else echo ${NONE}; fi)`;
     let act: string;
     if (step.kind === "place") {
-      act = `printf %s ${quote(b64(step.text))} | base64 -d > ${tmp} && chmod 600 ${tmp} && mv -f ${tmp} ${file} && printf %s ${hashOf(step.text)} > ${mark}`;
+      // The rename is the atomic way in. A file that is a mount (boxd serves its agents' logins that way) cannot be renamed over,
+      // so the text is written into it instead; the write is then as complete as the mount takes it.
+      act = `printf %s ${quote(b64(step.text))} | base64 -d > ${tmp} && chmod 600 ${tmp} && { mv -f ${tmp} ${file} 2>/dev/null || { cat ${tmp} > ${file} && chmod 600 ${file} && rm -f ${tmp}; }; } && printf %s ${hashOf(step.text)} > ${mark}`;
     } else if (step.kind === "remove") {
       act = `rm -f ${file} ${mark}`;
     } else {
@@ -154,7 +156,11 @@ export async function syncAdeLogins(db: Db, key: Buffer, user: string, run: (com
   const script = writeScript(steps);
   const out = script === "" ? "" : await run(script);
   const done = new Set(out.split("\n").map((l) => l.trim().split(" ")).filter((w) => w[0] === DONE_MARK && w[2] !== "moved" && w[2] !== "failed").map((w) => w[1]));
-  return steps.map(({ agent, step }) => ({ agent: agent.name, step: step.kind, done: step.kind === "none" || done.has(agent.name) }));
+  const synced = steps.map(({ agent, step }) => ({ agent: agent.name, step: step.kind, done: step.kind === "none" || done.has(agent.name) }));
+  // A step that did not finish is not an error the caller sees (the callers ignore the result), so it is logged here: the agent's name and
+  // the step only, never the login or the file.
+  for (const s of synced) if (!s.done) console.error(`ADE agent login ${s.agent} not synced: its ${s.step} step did not finish on the sandbox`);
+  return synced;
 }
 
 /**

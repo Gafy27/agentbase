@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ApiReply, CloudProvider, CloudState, ConnectionState, DesktopSettings, PtyData } from "./schemas.ts";
+import { ApiReply, CloudState, ConnectionState, DesktopSettings, PtyData } from "./schemas.ts";
 
 test("an api reply keeps any body, and its status must be a whole number", () => {
   assert.deepEqual(ApiReply.parse({ status: 200, body: [1] }), { status: 200, body: [1] });
@@ -18,16 +18,11 @@ test("pty bytes must be 0 to 255", () => {
   assert.equal(PtyData.parse({ id: 1, data: "AP8=" }).data, "AP8=");
 });
 
-test("the cloud state the shell sends names the mode and the account, and no token", () => {
-  const state = { mode: "cloud", configured: true, pending: false, email: "a@example.com", error: null };
+test("the cloud state the shell sends names the mode and whether a sign-in is waiting, and no token", () => {
+  const state = { mode: "cloud", configured: true, pending: false, error: null };
   assert.deepEqual(CloudState.parse(state), state);
   assert.throws(() => CloudState.parse({ ...state, mode: "remote" }));
-  assert.throws(() => CloudState.parse({ mode: "local", configured: true, pending: false, email: null }));
-});
-
-test("only the two sign-in providers the project has are offered", () => {
-  assert.equal(CloudProvider.parse("github"), "github");
-  assert.throws(() => CloudProvider.parse("gitlab"));
+  assert.throws(() => CloudState.parse({ mode: "local", configured: true, pending: false }));
 });
 
 test("the server list names a server, an https address and whether it is signed in, and holds no token", () => {

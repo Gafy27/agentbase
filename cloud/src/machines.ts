@@ -13,6 +13,7 @@ import type { Env } from "./env";
 import { PermissionMode } from "../../src/agent/approvals.ts";
 import { DEFAULT_AGENT, agentNamed } from "./agents";
 import type { Machine as MachineView } from "../../src/contract/machines.ts";
+import { adeWorkOf } from "./ade-work";
 import type { MachineCreate } from "../../src/contract/machines.ts";
 
 /** The tag a sandbox carries so a listing can find the machine it belongs to, as the local driver does. */
@@ -33,13 +34,18 @@ export const machineRow = z.object({
   state: MACHINE_STATE.nullable(),
   provider_sandbox_id: z.string().nullable(),
   created_at: z.string(),
+  /** The JSON list of the service ADEs this machine is paired with (src/storage/store.ts paired_ades). */
+  paired_ades: z.string().nullable(),
 });
 export type MachineRow = z.infer<typeof machineRow>;
 export type NewMachine = Pick<MachineRow, "id" | "name" | "provider" | "connection" | "image" | "timeout_minutes">;
 
+/** The service ADEs a machine is paired with, from its stored JSON list. */
+export const pairedAdesOf = (raw: string | null): string[] => z.array(z.string()).parse(JSON.parse(raw ?? "[]"));
+
 /**
  * A machine as the contract shows it. The sandbox id and the image stay inside the Worker. A sandbox's size is the provider's, so cpu and
- * memory are null; and no ADE runs on the Worker, so no machine is paired with one.
+ * memory are null. Its paired ADEs and their install or pairing work come from the row and the ADE work map (ade-work.ts).
  */
 export function machineView(row: MachineRow): MachineView {
   return {
@@ -51,7 +57,8 @@ export function machineView(row: MachineRow): MachineView {
     timeout_minutes: row.timeout_minutes,
     state: row.state === "running" ? "running" : "paused",
     kind: "sandbox",
-    paired_ades: [],
+    paired_ades: pairedAdesOf(row.paired_ades),
+    ade_work: adeWorkOf(row.id),
   };
 }
 

@@ -29,8 +29,8 @@
     "prepack": "npm run build",
     "start": "node src/api/main.ts",
     "cli": "node src/cli/bin.ts",
-    "test": "node --test \"src/**/*.test.ts\" \"apps/ade/*.test.ts\"",
-    "typecheck": "tsc -p tsconfig.json",
+    "test": "node scripts/sync-ade-scripts.mjs && node --test \"src/**/*.test.ts\" \"apps/ade/*.test.ts\"",
+    "typecheck": "node scripts/sync-ade-scripts.mjs && tsc -p tsconfig.json",
     "release-check": "node --experimental-strip-types src/sandbox/release-check.ts"
   },
   "dependencies": {

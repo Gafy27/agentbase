@@ -3,6 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { defaultIdleMinutes, Slug, type SandboxRecord } from "../sandbox/record.ts";
 import {
@@ -78,7 +79,7 @@ export function migrate(db: Db): void {
     // below does not create an empty table beside it.
     const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table'") as { name: string }[]).map((t) => t.name);
     if (tables.includes("claude_sessions") && !tables.includes("agent_sessions")) db.exec("ALTER TABLE claude_sessions RENAME TO agent_sessions");
-    db.exec(readFileSync(SCHEMA, "utf8"));
+    db.exec(readFileSync(fileURLToPath(SCHEMA.href), "utf8"));
     // The placeholder table of the removed gateway is dropped: its rows named credentials nothing checks any more.
     db.exec("DROP TABLE IF EXISTS placeholders");
     // Every session recorded before the agent column was a Claude Code session.

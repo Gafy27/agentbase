@@ -1,8 +1,7 @@
 # agentbase cloud
 
 The control plane on Cloudflare Workers. Phases 1 to 5.2: the Worker, settings, WorkOS sign-in, tokens with scopes, machines,
-git connections, agent turns with their event stream, terminals, and approvals. The spike in `../cloud-spike` stays for reference.
-
+git connections, agent turns with their event stream, terminals, and approvals.
 ## What is here
 
 | Path | What it is |

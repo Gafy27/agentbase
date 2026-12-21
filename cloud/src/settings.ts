@@ -34,8 +34,10 @@ export const settingsSchema = z
     VAULT_KEYS: vaultKeys,
     VAULT_KEY_ID: z.string().min(1),
     ENVIRONMENT,
-    /** The GitHub App's Client ID for device sign-in. Optional: without it, a sign-in names its Client ID in the request. */
-    GITHUB_APP_CLIENT_ID: z.string().min(1).optional(),
+    /** The GitHub App's Client ID for device sign-in. Not a secret. Defaults to the agentbase App. */
+    GITHUB_APP_CLIENT_ID: z.string().min(1).default("Iv23liv6sHimEfVTA4Db"),
+    /** The GitHub App's URL name (github.com/apps/<slug>), which the install page is built from. */
+    GITHUB_APP_SLUG: z.string().regex(/^[a-z0-9-]{1,100}$/).default("agentbase-cloud"),
     // The turn and terminal quotas are read by the routes that start those (P4, P5).
     QUOTA_MACHINES: positiveInt(10),
     QUOTA_LIVE_SANDBOXES: positiveInt(3),
@@ -46,6 +48,9 @@ export const settingsSchema = z
     BACKUP_RETENTION_DAYS: positiveInt(30),
     /** The bearer key of the operator routes (restore, backup now). Optional: without it, those routes refuse every caller. */
     OPERATOR_KEY: z.string().min(32).optional(),
+    /** How long an ADE install may take on the sandbox, in minutes, and how often its exit status and published URL are read (src/ades.ts). */
+    ADE_INSTALL_MINUTES: positiveInt(15),
+    ADE_POLL_MS: positiveInt(1000),
     /** How long a terminal's pty stays open after its last client leaves, so a reconnect gets the same screen. */
     PTY_KEEP_SECONDS: z.coerce.number().int().min(0).default(60),
     /** Turns (P4.1). Each has a default, so none is needed in the environment; each is overridable there as a plain number. */

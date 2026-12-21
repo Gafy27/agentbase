@@ -6,10 +6,6 @@ import type { Key } from "./routes.ts";
 
 /** The routes the Worker does not serve. */
 export const NOT_ON_WORKER: readonly Key[] = [
-  // Service ADEs: installed and paired from the desktop app (child processes, relays).
-  "GET /ades",
-  "POST /machines/:id/install-ade",
-  "POST /machines/:id/pair-ade",
   // Tools: Composio toolkits (the Worker has no Composio key path yet).
   "GET /tools",
   "GET /tools/catalog",

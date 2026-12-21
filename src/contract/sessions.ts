@@ -1,6 +1,6 @@
 // Agent sessions (src/api/routes.ts). An agent runs on a machine from the CLI, the desktop or an editor (ACP). A headless session
 // (POST /agent-sessions) takes turns, and its events stream as server-sent events. An interactive one (POST /agent-session) returns the
-// command the CLI runs in the sandbox. The cloud host does not run these yet (cloud-spike/HANDOFF_CLOUD_DESKTOP_CONTRACT.md, Q3).
+// command the CLI runs in the sandbox. The cloud host does not run these yet (the cloud handoff contract, Q3, now only in git history).
 
 import { z } from "zod";
 import { MachineName, MachineKind } from "./machines.ts";

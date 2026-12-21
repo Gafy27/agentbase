@@ -27,7 +27,7 @@ test("a connector without connect kind is refused", () => {
 });
 
 test("a sign-in's answers parse, and a page that is not https or a state that is unknown is refused", () => {
-  assert.equal(Connector.parse({ name: "github", connect: "secret", git: true, sign_in: { kind: "github-app", app_client_id: null } }).sign_in?.kind, "github-app");
+  assert.equal(Connector.parse({ name: "github", connect: "secret", git: true, sign_in: { kind: "github-app", app_client_id: null, install_url: null } }).sign_in?.kind, "github-app");
   assert.equal(Connector.parse({ name: "gitlab", connect: "secret", git: true }).sign_in, undefined);
   const started = { flow: "f", user_code: "ABCD-1234", verification_uri: "https://github.com/login/device", expires_in: 900, interval: 5 };
   assert.equal(SignInStarted.parse(started).user_code, "ABCD-1234");

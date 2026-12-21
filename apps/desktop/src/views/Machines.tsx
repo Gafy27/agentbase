@@ -2,11 +2,12 @@
 // machine's page: a paired app is installed and paired here, a terminal ADE is started in a terminal over the same command `apps/ade` runs.
 
 import { useState, type FormEvent } from "react";
-import { api } from "../api/index.ts";
+import { api, localApi } from "../api/index.ts";
 import { ADE_MODULE, NODE_COMMAND } from "../constants.ts";
 import { desktopSettings, openExternal } from "../tauri.ts";
 import { useLoad } from "../hooks.ts";
 import type { Ade, PairAde, TerminalAde } from "../../../../src/contract/ades.ts";
+import { NOT_AVAILABLE } from "../../../../src/contract/errors.ts";
 import type { Machine as MachineT, MachineCreate } from "../../../../src/contract/machines.ts";
 import type { SandboxProvider } from "../../../../src/contract/providers.ts";
 import { Button, Dialog, Logo, Notice, Status } from "../components/ui.tsx";
@@ -25,12 +26,19 @@ export function MachinesView({ machines, selected, onSelect, onChanged }: Props)
   const [notes, setNotes] = useState<string[]>([]);
   // Reloaded with each machines refresh (App.tsx polls every POLL_MS), so the list fills in when the API comes up after the app.
   const ades = useLoad(() => api.call("GET /ades"), [machines.data]);
+  // The desktop version of a paired app is on this computer, which the server in use may not be (the cloud): the local server reports it, and
+  // an install sends it. No local server: the paired apps show no version, so they cannot be installed.
+  const local = useLoad(() => localApi.call("GET /ades").catch((): Ade[] => []), [machines.data]);
+  const listed = ades.data?.map((ade) => (ade.kind === "pair" ? { ...ade, desktop: local.data?.find((l): l is PairAde => l.kind === "pair" && l.name === ade.name)?.desktop ?? null } : ade));
+  // A server that does not offer ADEs (the cloud before its ADE routes, src/contract/worker.ts) answers 404 NOT_AVAILABLE: the section is hidden.
+  const adesHidden = ades.error === NOT_AVAILABLE;
   const current = machines.data?.find((m) => m.name === selected);
   if (current) {
     return (
       <MachinePage
         machine={current}
-        ades={ades.data}
+        ades={listed}
+        adesHidden={adesHidden}
         onBack={() => onSelect(null)}
         onChanged={onChanged}
         onDeleted={(listed) => { setNotes(listed); onSelect(null); onChanged(); }}
@@ -157,17 +165,7 @@ export function pasteHint(pairing: { label: string; pasteInto: string | null }):
     : "Open this link on this computer. It works once, then expires.";
 }
 
-/** The tool entry's status on a machine, as the server last synced it: a failure, or when it synced and what it left alone. */
-export function toolSyncLine(sync: MachineT["tool_sync"]): string {
-  if (!sync) return "Not synced yet";
-  if (sync.error) return `Not synced: ${sync.error}`;
-  if (sync.synced_at === null) return sync.due ? "Waiting for a sync" : "Not synced yet";
-  const parts = [`Synced ${new Date(sync.synced_at).toLocaleString()}`];
-  if (sync.note) parts.push(sync.note);
-  return parts.join(" · ");
-}
-
-function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine: MachineT; ades: Ade[] | undefined; onBack: () => void; onChanged: () => void; onDeleted: (listed: string[]) => void }) {
+function MachinePage({ machine, ades, adesHidden, onBack, onChanged, onDeleted }: { machine: MachineT; ades: Ade[] | undefined; adesHidden: boolean; onBack: () => void; onChanged: () => void; onDeleted: (listed: string[]) => void }) {
   const settings = useLoad(() => desktopSettings(), []);
   const [opened, setOpened] = useState<{ ade: TerminalAde; run: number } | null>(null);
   const [error, setError] = useState<string | undefined>();
@@ -210,8 +208,8 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
     setCopied(false);
     try {
       const reply = await (kind === "install-ade"
-        ? api.call("POST /machines/:id/install-ade", { params: { id: machine.name }, body: { ade: ade.name } })
-        : api.call("POST /machines/:id/pair-ade", { params: { id: machine.name }, body: { ade: ade.name } }));
+        ? api.call("POST /machines/:id/install-ade", { params: { id: machine.name }, body: { ade: ade.name, desktop: ade.desktop ?? undefined } })
+        : api.call("POST /machines/:id/pair-ade", { params: { id: machine.name }, body: { ade: ade.name, desktop: ade.desktop ?? undefined } }));
       onChanged();
       if (ade.pasteInto) {
         // An ADE that does not open its own pairing links from the system (Orca) takes the link pasted into its own settings.
@@ -251,10 +249,10 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
       <dl className="facts">
         <dt>Provider</dt>
         <dd>{machine.provider}</dd>
-        <dt>Size</dt>
-        <dd>{machine.cpu != null && machine.memory_gib != null ? `${machine.cpu} vCPU · ${machine.memory_gib} GB` : "Default"}</dd>
-        <dt>Tools</dt>
-        <dd>{toolSyncLine(machine.tool_sync)}</dd>
+        <dt>vCPU</dt>
+        <dd>{machine.cpu != null ? machine.cpu : "Default"}</dd>
+        <dt>RAM</dt>
+        <dd>{machine.memory_gib != null ? `${machine.memory_gib} GB` : "Default"}</dd>
       </dl>
       {pairing && (
         <Dialog title={`Pair ${pairing.label}`} onClose={() => setPairing(null)}>
@@ -262,6 +260,7 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
           <div className="actions"><Button variant="solid" onClick={copy}>{copied ? "Copied" : "Copy link"}</Button></div>
         </Dialog>
       )}
+      {!adesHidden && <>
       <h3 className="subhead">ADEs</h3>
       <ul className="list">
         {ades?.map((ade) => ade.kind === "terminal" ? (
@@ -280,7 +279,8 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
                 <span className="muted">Paired</span>
                 {/* A pasted link is added once in the ADE, which then lists the machine itself: there is nothing to open from here. */}
                 {!ade.pasteInto && <Button variant="solid" disabled={!ade.desktop || busy !== null} onClick={() => pair("pair-ade", ade)}>Open</Button>}
-                <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("pair-ade", ade)}>Pair again</Button>
+                {/* A sandbox that was reset loses the app while the machine still lists the pairing: install it again. */}
+                <Button disabled={!ade.desktop || busy !== null} onClick={() => pair("install-ade", ade)}>Install</Button>
               </>
             ) : (
               <>
@@ -295,6 +295,7 @@ function MachinePage({ machine, ades, onBack, onChanged, onDeleted }: { machine:
           </li>
         ))}
       </ul>
+      </>}
       {!repo && <Notice>Opening an ADE needs desktop.json in the agentbase data folder, with the agentbase source folder.</Notice>}
       {opened && repo && (
         <Terminal

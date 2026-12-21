@@ -1,6 +1,6 @@
 # P5.2 Approvals in the cloud
 
-Status: built (2026-12-20). The staging checks under Done when have not run yet.
+Status: implemented (2026-12-20). The staging checks under Done when have not run yet.
 Depends on: [SPEC](../../SPEC.md) §7, [P4.1](../phase-4/PHASE4_P4.1_TURNS_EVENTS_AND_GIT.md).
 
 ## What is wrong today

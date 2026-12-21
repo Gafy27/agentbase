@@ -73,6 +73,11 @@ export interface Relay {
   readonly url: string;
   /** The one-time code the desktop app trades at `url` for the relay's own token. */
   readonly code: string;
+  /**
+   * Releases the sandbox at once, as an idle release does, for a sandbox the user or the idle check paused: the upstream sockets close and the
+   * ticker stops, so nothing reaches the sandbox until T3 Code acts. The downstream sockets stay open.
+   */
+  sleep(): void;
   close(): Promise<void>;
 }
 
@@ -287,6 +292,8 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
    */
   function tick(): void {
     const now = Date.now();
+    // TEMP DEBUG: which idle condition holds the sandbox. Remove after testing.
+    console.log(`[debug] port ${port} tick: sinceUser=${now - lastUser}ms sinceState=${now - lastState}ms idleMs=${settings.idleMs} released=${released} checking=${checking !== null} openUp=${[...pipes].filter((p) => p.up?.readyState === WebSocket.OPEN).length}/${pipes.size} lastBusy=${lastBusy === null ? "none" : `${now - lastBusy}ms`}`);
     if (checking === null && now - Math.max(lastUser, lastState) >= settings.idleMs) {
       checking = releaseWhenIdle().finally(() => {
         checking = null;
@@ -421,7 +428,10 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
       }
       const seen = pipe.streams.get(id);
       if (frame._tag === "Chunk" && seen !== undefined) {
-        if (seen > 0) lastState = now;
+        if (seen > 0) {
+          lastState = now;
+          console.log(`[debug] port ${port} state chunk: stream=${id} chunk#${seen}`); // TEMP DEBUG
+        }
         pipe.streams.set(id, seen + 1);
       }
       if (frame._tag === "Chunk") offerDefaults(pipe, projectIdsIn((frame as { values?: unknown }).values));
@@ -488,7 +498,10 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   async function fromDown(pipe: Pipe, data: RawData, binary: boolean): Promise<void> {
     const sent = frames(data, binary);
     const user = sent.some((frame) => isUserAction(frame));
-    if (user) lastUser = Date.now();
+    if (user) {
+      lastUser = Date.now();
+      console.log(`[debug] port ${port} user action: ${sent.filter((frame) => isUserAction(frame)).map((frame) => frame.tag ?? frame._tag).join(", ")}`); // TEMP DEBUG
+    }
     if (released && !user) {
       if (pipe.down.readyState === WebSocket.OPEN) {
         for (const frame of sent) if (frame._tag === "Request" && frame.id !== undefined) pipe.down.send(dieExit(frame.id, OFFLINE_REASON));
@@ -663,6 +676,9 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   return {
     url: base,
     code: code.value,
+    sleep() {
+      if (!released) release();
+    },
     async close() {
       stopTicker();
       for (const pipe of [...pipes]) {

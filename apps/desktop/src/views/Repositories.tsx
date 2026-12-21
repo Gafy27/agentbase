@@ -81,26 +81,66 @@ function SignInForm({ connector, onSaved }: { connector: Connector; onSaved: () 
   const [error, setError] = useState<string | undefined>();
   const [started, setStarted] = useState<SignInStarted | null>(null);
   const [copied, setCopied] = useState(false);
+  const [waiting, setWaiting] = useState(false);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
   const needsClientId = connector.sign_in?.app_client_id === null;
+  const installUrl = connector.sign_in?.install_url ?? null;
 
-  async function start(e: FormEvent<HTMLFormElement>) {
+  // The accounts the App is installed on, as the server reads them; undefined when the server cannot read them.
+  async function installedOn(): Promise<string[] | undefined> {
+    const list = await api.call("GET /connectors");
+    return list.find((c) => c.name === connector.name)?.sign_in?.installed_on;
+  }
+
+  // Waits, polling the server, until the App shows as installed. False when it does not within about ten minutes or the window closed.
+  async function waitForInstall(): Promise<boolean> {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      if (!alive.current) return false;
+      try {
+        const accounts = await installedOn();
+        if (accounts && accounts.length > 0) return true;
+      } catch {
+        // A failed poll waits for the next tick.
+      }
+    }
+    return false;
+  }
+
+  // One button: if the App is not installed, open its install page and wait for it, then start the device sign-in.
+  async function connect(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(undefined);
     const data = new FormData(e.currentTarget);
     const clientId = String(data.get("client_id") ?? "").trim();
     try {
-      const body = clientId ? { client_id: clientId } : {};
-      const made = await api.call("POST /connections/:id/sign-in", { params: { id: connector.name }, body });
-      if (!signInPageOk(made.verification_uri)) throw new Error(`the sign-in page ${made.verification_uri} is not on github.com`);
-      setStarted(made);
-      void poll(made.flow, made.interval);
-      // GitHub opens by itself: the code is the only thing this window shows.
-      openExternal(made.verification_uri).catch((err) => setError(String(err)));
+      if (installUrl) {
+        const accounts = await installedOn();
+        // A server that cannot read the installs (accounts undefined) skips the check and goes straight to sign-in.
+        if (accounts !== undefined && accounts.length === 0) {
+          setWaiting(true);
+          await openExternal(installUrl);
+          const installed = await waitForInstall();
+          setWaiting(false);
+          if (!installed) throw new Error("The GitHub App was not installed. Press Connect again after installing it on GitHub.");
+        }
+      }
+      await beginSignIn(clientId);
     } catch (err) {
+      setWaiting(false);
       setError(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  async function beginSignIn(clientId: string) {
+    const body = clientId ? { client_id: clientId } : {};
+    const made = await api.call("POST /connections/:id/sign-in", { params: { id: connector.name }, body });
+    if (!signInPageOk(made.verification_uri)) throw new Error(`the sign-in page ${made.verification_uri} is not on github.com`);
+    setStarted(made);
+    void poll(made.flow, made.interval);
+    // GitHub opens by itself: the code is the only thing this window shows.
+    openExternal(made.verification_uri).catch((err) => setError(String(err)));
   }
 
   async function poll(flow: string, interval: number) {
@@ -143,11 +183,12 @@ function SignInForm({ connector, onSaved }: { connector: Connector; onSaved: () 
     );
   }
   return (
-    <form onSubmit={start} className="form" autoComplete="off">
-      <p className="muted">Sign in with your GitHub App. Sessions get a token that lasts eight hours and renews itself, and only for the repositories the App is installed on.</p>
+    <form onSubmit={connect} className="form" autoComplete="off">
+      <p className="muted">Sessions get a token that lasts eight hours and renews itself, and only for the repositories the GitHub App is installed on.</p>
       {needsClientId && <input name="client_id" required placeholder="GitHub App Client ID" className="input" autoComplete="off" />}
       <div className="actions wrap">
-        <Button type="submit" variant="solid">Sign in with GitHub</Button>
+        <Button type="submit" variant="solid" disabled={waiting}>{waiting ? "Waiting for the install…" : "Connect GitHub"}</Button>
+        {waiting && <span className="muted">Approve the App on GitHub, picking your account and repositories. This window continues by itself.</span>}
       </div>
       {error && <Notice tone="error">{error}</Notice>}
     </form>

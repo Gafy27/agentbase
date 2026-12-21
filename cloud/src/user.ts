@@ -36,7 +36,7 @@ import {
   type LoginProvider,
 } from "./providers";
 import { CLOUD_PROVIDERS } from "./drivers";
-import { machineRow, sessionRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionRow, type SessionView } from "./machines";
+import { machineRow, pairedAdesOf, sessionRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionRow, type SessionView } from "./machines";
 import { openColumn, openWith, sealColumn, type Keyring, type SealedColumn } from "./vault";
 import { ENDED, FAILED, GONE, TerminalFailure, TerminalQuery, attachCommand, resizeOf, type Attachment, type Close } from "./terminal";
 import type { PtyHandle } from "./e2b";
@@ -48,7 +48,7 @@ import type { GitConnectionRow } from "./git";
 import type { NewEvent } from "../../src/agent/events.ts";
 
 const SELECT_TOKEN = `SELECT id, user_id, kind, name, scopes, created_at, last_used_at, expires_at, revoked_at, parent_id FROM tokens`;
-const SELECT_MACHINE = `SELECT id, name, provider, connection, image, timeout_minutes, state, provider_sandbox_id, created_at FROM machines`;
+const SELECT_MACHINE = `SELECT id, name, provider, connection, image, timeout_minutes, state, provider_sandbox_id, created_at, paired_ades FROM machines`;
 const SELECT_SESSION = `SELECT id, machine_id, agent, model, policy, ended_at, created_at FROM agent_sessions`;
 const SELECT_TURN = `SELECT id, session, prompt, state, sandbox, pid, log_path, read_offset, approval_offset, created_at, ended_at FROM turns`;
 
@@ -201,6 +201,10 @@ export class User extends DurableObject<Env> {
     this.db.exec(SIGN_INS_SCHEMA);
     this.db.exec(JOBS_SCHEMA);
     this.db.exec(APPROVALS_SCHEMA);
+    // CREATE TABLE IF NOT EXISTS does not add a column to a table an earlier start made: a user object made before paired_ades existed
+    // gets it here (the local store does the same, src/storage/store.ts ADDED_COLUMNS).
+    const machineColumns = this.db.query("PRAGMA table_info(machines)").map((c) => String(c.name));
+    if (!machineColumns.includes("paired_ades")) this.db.exec("ALTER TABLE machines ADD COLUMN paired_ades TEXT");
   }
 
   /** Creates the user's row on first sign-in, and keeps the email WorkOS confirmed. Repeat sign-ins change nothing else. */
@@ -592,6 +596,14 @@ export class User extends DurableObject<Env> {
   private count(sql: string, params: unknown[]): number {
     const [row] = this.db.query(sql, params);
     return Number(row.n);
+  }
+
+  /** Records that the machine's sandbox was paired with a service ADE (src/storage/store.ts markPaired). A pairing already recorded is kept once. */
+  markPaired(userId: string, id: string, ade: string): void {
+    const row = this.machine(userId, id);
+    if (!row) return;
+    const ades = [...new Set([...pairedAdesOf(row.paired_ades), ade])];
+    this.db.run("UPDATE machines SET paired_ades = ? WHERE user_id = ? AND id = ?", [JSON.stringify(ades), userId, id]);
   }
 
   /** Sets a machine's state. A sandbox id is kept once it is set, so a destroyed machine still names the sandbox it had. */

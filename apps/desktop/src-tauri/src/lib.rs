@@ -95,11 +95,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             config::read_desktop_settings,
             api::api_call,
+            api::local_api_call,
             cloud::cloud_state,
             cloud::cloud_sign_in,
             cloud::cloud_sign_out,
             servers::connection_state,
             servers::connection_use,
+            servers::connection_add,
             servers::connection_sign_in,
             tray::tray_status,
             log::log_error,

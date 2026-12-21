@@ -9,11 +9,13 @@ export interface AgentCatalogEntry {
   binary: string;
   provider: string;
   apiKey: boolean;
+  /** The variable the agent reads its home from (its registry entry, src/agents/<name>/index.ts home.env). A service ADE unsets it before it starts the agent. */
+  homeEnv: string;
   models: readonly AgentModel[];
 }
 
 export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
-  { name: "claude-code", label: "Claude Code", binary: "claude", provider: "anthropic", apiKey: false, models: CLAUDE_MODELS },
-  { name: "codex", label: "Codex", binary: "codex", provider: "openai", apiKey: true, models: CODEX_MODELS },
-  { name: "grok", label: "Grok", binary: "grok", provider: "xai", apiKey: false, models: GROK_MODELS },
+  { name: "claude-code", label: "Claude Code", binary: "claude", provider: "anthropic", apiKey: false, homeEnv: "CLAUDE_CONFIG_DIR", models: CLAUDE_MODELS },
+  { name: "codex", label: "Codex", binary: "codex", provider: "openai", apiKey: true, homeEnv: "CODEX_HOME", models: CODEX_MODELS },
+  { name: "grok", label: "Grok", binary: "grok", provider: "xai", apiKey: false, homeEnv: "GROK_HOME", models: GROK_MODELS },
 ];

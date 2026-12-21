@@ -45,7 +45,20 @@ pub async fn api_call(app: AppHandle, method: String, path: String, body: Option
             }
         },
     };
-    let mut req = request(&method, &format!("{base}{path}"), &token)?;
+    send(&base, &token, &method, &path, body).await
+}
+
+/// The local server's API, whatever server is in use. The desktop app reads the versions of its own paired apps here (GET /ades) and sends
+/// one with an install to the cloud, which cannot see this computer.
+#[tauri::command]
+pub async fn local_api_call(method: String, path: String, body: Option<Value>) -> Result<ApiReply, String> {
+    check_path(&path)?;
+    let server = config::server()?;
+    send(&server.url, &server.token, &method, &path, body).await
+}
+
+async fn send(base: &str, token: &str, method: &str, path: &str, body: Option<Value>) -> Result<ApiReply, String> {
+    let mut req = request(method, &format!("{base}{path}"), token)?;
     if let Some(body) = body {
         req = req.json(&body);
     }

@@ -9,7 +9,7 @@ import type { OpenPty } from "./pty.ts";
 import { attachKindOf, type SshCredentials } from "./attach.ts";
 import { SandboxGoneError, type SandboxAdapter } from "../ports.ts";
 import { ensureImage, type ImageBuilder, type ImageSize, type Recipe, type Target } from "./provision.ts";
-import { quote } from "./shell.ts";
+import { asRoot, quote } from "./shell.ts";
 import { waitFor } from "./wait.ts";
 import { REVIVE_LOOPS_SCRIPT } from "../ades/core.ts";
 import type { PortAddress } from "./port.ts";
@@ -48,6 +48,11 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
   publishPort?: (id: string, port: number) => Promise<PortAddress>;
   /** ssh credentials for a public key (the `ssh` attach category). Optional, as openPty is. */
   sshCredentials?: (id: string, publicKey: string, ttlSeconds: number) => Promise<SshCredentials>;
+  /**
+   * Runs the recipe's steps in a sandbox the driver just created, for a provider that cannot save an image (SandboxPlease). Optional:
+   * a provider that builds images leaves it out. A failure destroys the new sandbox, so no half-set-up sandbox is left running.
+   */
+  prepare?(id: string, steps: string[], log: (line: string) => void): Promise<void>;
   /** True for a provider whose image fixes the size its sandboxes get (E2B): each size needs its own image (sizedImage). */
   sizedImages?: boolean;
   /**
@@ -58,14 +63,7 @@ export type Driver = Pick<SandboxAdapter, "create" | "suspend" | "resume" | "des
 } &(ImageBuilder | { [K in keyof ImageBuilder]?: never }); // a provider whose image is built from image/Dockerfile has both members; one without has neither
 
 
-/**
- * A command run as root by a sandbox user who is root or has passwordless sudo. A user who is neither gets an error that says so, not
- * the shell's bare "sudo: not found". Only for a provider without execAsRoot.
- */
-export const asRoot = (command: string): string =>
-  `if [ "$(id -u)" = 0 ]; then sh -c ${quote(command)}; ` +
-  `elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then sudo -n sh -c ${quote(command)}; ` +
-  `else echo "agentbase: this step needs root, and the sandbox user $(id -un) is not root and has no passwordless sudo" >&2; false; fi`;
+export { asRoot } from "./shell.ts";
 
 /** The root exec a driver offers: its own when it has one, else its exec through asRoot. */
 export const rootExec = (driver: Pick<Driver, "exec" | "execAsRoot">) =>
@@ -161,7 +159,18 @@ export function shellAdapter(raw: Driver, recipe: Recipe, cfg: Config): SandboxA
       const sized = raw.sizedImages ? sizedImage(spec, recipe.image) : null;
       if (sized) await ensureImage(driver, recipe, options, sized);
     }),
-    create: driver.create,
+    // A spec with its own image gets no steps: the caller's template is the sandbox as it is.
+    create: driver.prepare ? async (spec: SandboxRecord, tag: string) => {
+      const id = await driver.create(spec, tag);
+      if (spec.image !== null) return id;
+      try {
+        await driver.prepare!(id, recipe.steps, console.log);
+      } catch (err) {
+        await driver.destroy(id).catch(() => undefined);
+        throw err;
+      }
+      return id;
+    } : driver.create,
     suspend: driver.suspend,
     resume: driver.resume,
     destroy: driver.destroy,

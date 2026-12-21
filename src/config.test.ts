@@ -102,6 +102,7 @@ test("no hardcoded value outside the config schema and the code that owns it (do
     "credentials/vault.ts: const IV_BYTES = 12;": "AES-256-GCM's nonce length",
     "credentials/vault.ts: const TAG_BYTES = 16;": "AES-256-GCM's tag length",
     "api/routes.ts: const DAY_MS = 24 * 60 * 60 * 1000;": "a unit conversion",
+    "sandbox/port.ts: export const MAX_PORT = 65535;": "the highest TCP port, a fact of the protocol rather than a setting",
     "ades/t3/index.ts: const T3_SCHEME = \"t3code\";": "T3 Code's pairing link scheme, which the desktop app opens; the ACP client profile t3code is a different thing with the same name",
   };
   const LOCAL = /^https?:\/\/(?:127\.0\.0\.1|localhost|gateway|\$\{)/; // loopback, a URL-parse base, or an address built from config
@@ -115,6 +116,8 @@ test("no hardcoded value outside the config schema and the code that owns it (do
   const used = new Set<string>();
   for (const path of files(SRC)) {
     const file = relative(SRC.pathname, path);
+    // A generated module holds text copied from a file that owns its values (scripts/sync-ade-scripts.mjs), so it is not scanned.
+    if (file.endsWith(".generated.ts")) continue;
     readFileSync(path, "utf8").split("\n").forEach((line, i) => {
       const t = line.trim();
       if (/^(\/\/|\*|\/\*|import\b|export \{|export \*)/.test(t)) return;

@@ -1,6 +1,7 @@
 // ADEs: the apps that run on a machine and are paired from the desktop app (a paired app), or opened in a terminal on this computer.
 
 import { z } from "zod";
+import { Version } from "../ades/version.ts";
 
 const PairApp = z.object({
   name: z.string().min(1),
@@ -23,5 +24,9 @@ export type PairAde = Extract<Ade, { kind: "pair" }>;
 export type TerminalAde = Extract<Ade, { kind: "terminal" }>;
 export const Ades = z.array(Ade);
 
-/** POST /machines/:id/install-ade and pair-ade: which ADE. */
-export const AdeBody = z.strictObject({ ade: z.string().min(1) });
+/**
+ * POST /machines/:id/install-ade and pair-ade: which ADE, and the version of its desktop app. The local server reads that version from this
+ * computer and ignores `desktop`; the cloud has no such file, so the desktop app sends the version its local server reported (GET /ades).
+ */
+export const AdeBody = z.strictObject({ ade: z.string().min(1), desktop: Version.optional() });
+export type AdeBody = z.infer<typeof AdeBody>;
