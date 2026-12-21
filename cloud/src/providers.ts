@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { HttpError, invalidRequest } from "./http";
 import { principalOf, userObject, type RouteContext } from "./access";
+import { keepRunningAdeLogins } from "./ades";
 import { CLOUD_PROVIDERS, PROVIDER_LIST, type ProviderName } from "./drivers";
 import type { CheckOutcome } from "./e2b";
 import { keyringOf } from "./settings";
@@ -140,5 +141,9 @@ export async function createSubscription({ body }: { body: { provider: string; c
   if (!checked.success) throw invalidRequest(checked.error);
   const expiresAt = new Date(Date.now() + LOGIN_SECONDS * 1000).toISOString();
   const sealed = sealColumn(keyringOf(ctx.env), checked.data.credentials);
-  return userObject(ctx.env, principal.user_id).putSubscription(principal.user_id, checked.data.provider, sealed, expiresAt);
+  const user = userObject(ctx.env, principal.user_id);
+  const saved = await user.putSubscription(principal.user_id, checked.data.provider, sealed, expiresAt);
+  // The new login goes to the running machines with a paired ADE now, as the local server does (src/api/routes.ts). It never throws.
+  await keepRunningAdeLogins(ctx.env, user, principal.user_id);
+  return saved;
 }

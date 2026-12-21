@@ -90,9 +90,9 @@ test("no hardcoded value outside the config schema and the code that owns it (do
     ...SANDBOX_LIST.map((p) => p.name), ...AGENT_LIST.map((a) => a.name), ...gitProviders.map((p) => p.id), ...registry.map((d) => d.name),
     ...ADES.map((d) => d.name), ...profiles.map((p) => p.id).filter((id) => id !== DEFAULT_PROFILE),
   ]);
-  // The shared catalogs both hosts read (src/agents/catalog.ts, src/connectors/fields.ts) are registries too: the Worker cannot import a host
+  // The shared catalogs both hosts read (src/agents/catalog.ts, src/agents/login-shapes.ts, src/connectors/fields.ts) are registries too: the Worker cannot import a host
   // folder, so the names and fields the API lists live here, and only here.
-  const registries = new Set(["sandbox/index.ts", "agents/registry.ts", "agents/catalog.ts", "connectors/git/registry.ts", "connectors/registry.ts", "connectors/fields.ts", "ades/registry.ts", "acp/profiles/index.ts"]);
+  const registries = new Set(["sandbox/index.ts", "agents/registry.ts", "agents/catalog.ts", "agents/login-shapes.ts", "connectors/git/registry.ts", "connectors/registry.ts", "connectors/fields.ts", "ades/registry.ts", "acp/profiles/index.ts"]);
   const owns = (file: string, name: string) => file.split("/").some((part) => part === name || part === `${name}.ts`);
   // A service's own folder holds its addresses and limits; config.ts holds every default a person may change.
   const ownerFile = (file: string) => file === "config.ts" || registries.has(file) || [...names].some((n) => owns(file, n));

@@ -3,13 +3,16 @@
 // (adeOpsOf: a provider's port publish and root step live in its driver), the settings (no config file here: the definition's defaults), and
 // the record of each pairing. The Worker pairs by its published URL only: a relay (src/ades/t3/relay) is the local server's.
 //
-// Not yet here: the agents' logins and the git credentials are not synced to a machine on the Worker (the local server's logins.ts and git.ts
-// read the local store), so an ADE started here has no login until that port lands.
+// The agents' logins are synced to a machine's sandbox before its ADE is installed or paired (adeLink), and when a login is added
+// (keepRunningAdeLogins), as the local server does (src/ades/logins.ts). The shared sync is src/ades/login-sync.ts. The git credentials are not
+// synced here yet: the local server's git.ts reads the local store.
 import type { AdeBody, Ade } from "../../src/contract/ades.ts";
 import {
   AdeBusyError, installService, namedSettings, pairService, ServiceAdeSettingsSchema, type ServiceAdeDef,
 } from "../../src/ades/core.ts";
 import { ADE_CATALOG } from "../../src/ades/catalog.ts";
+import { LOGIN_AGENTS } from "../../src/agents/login-shapes.ts";
+import { keepLogins, type AdeLoginStore } from "../../src/ades/login-sync.ts";
 import { CauseError } from "../../src/agent/failures.ts";
 import type { AdeOps } from "../../src/ades/ops.ts";
 import { PortAddress } from "../../src/sandbox/port.ts";
@@ -19,9 +22,11 @@ import { adeWork } from "./ade-work";
 import { CLOUD_PROVIDERS } from "./drivers";
 import type { SandboxDriver } from "./e2b";
 import { HttpError } from "./http";
-import { machineOf, ensureRunning, requireKey } from "./machines";
-import type { RouteContext } from "./access";
-import { loadSettings } from "./settings";
+import { machineOf, ensureRunning, pairedAdesOf, requireKey } from "./machines";
+import type { RouteContext, UserStub } from "./access";
+import type { Env } from "./env";
+import { keyringOf, loadSettings } from "./settings";
+import { openColumn, sealColumn } from "./vault";
 
 /** How long a wait for a published URL lasts, and how often it is asked (src/sandbox/adapter.ts awaitReachable). */
 export interface AdeWait {
@@ -112,6 +117,9 @@ async function adeLink(ctx: RouteContext, name: string, body: AdeBody, install: 
       desktop: body.desktop,
       wait,
     };
+    // The agents the ADE starts are signed in with the user's stored logins, before the ADE (re)starts and checks them. Best-effort: a failure
+    // is logged (keepLogins) and the pairing goes on, and the next session, turn or pairing syncs again.
+    await keepLogins(loginStoreOf(ctx.env, user, userId), running.name, (command) => input.ops.run(input.id, command), LOGIN_AGENTS);
     const link = install ? await installService(input) : await pairService(input);
     await user.markPaired(userId, running.id, def.name);
     adeWork.delete(key);
@@ -130,4 +138,37 @@ function failureText(err: unknown): string {
   const stderr = (err as { result?: { stderr?: unknown } } | null)?.result?.stderr;
   if (typeof stderr !== "string" || stderr.trim() === "") return message;
   return `${message}: ${stderr.trim()}`.slice(0, 4000);
+}
+
+/**
+ * The login store over the User object: a login is the sealed subscription of its provider (user.subscriptionSealed), opened with the keyring,
+ * and a refresh is stored by the User object's compare-and-swap (replaceSubscription), sealed with the keyring's active key.
+ */
+function loginStoreOf(env: Env, user: UserStub, userId: string): AdeLoginStore {
+  const keyring = keyringOf(env);
+  return {
+    async read(provider) {
+      const stored = await user.subscriptionSealed(userId, provider);
+      return stored === null ? null : { plain: openColumn(keyring, stored.sealed, stored.key_id), expected: stored.sealed };
+    },
+    replace(provider, expected, text) {
+      return user.replaceSubscription(userId, provider, expected, sealColumn(keyring, text));
+    },
+  };
+}
+
+/**
+ * Syncs the agents' logins on each of the user's running machines that has a paired ADE, after a login is added (the local server's
+ * keepRunningAdeLogins). It never throws: a machine whose sync cannot start is logged by name, and the others go on.
+ */
+export async function keepRunningAdeLogins(env: Env, user: UserStub, userId: string): Promise<void> {
+  const machines = (await user.listMachines(userId)).filter((row) => row.state === "running" && row.provider_sandbox_id !== null && pairedAdesOf(row.paired_ades).length > 0);
+  await Promise.all(machines.map(async (row) => {
+    try {
+      const apiKey = await requireKey(env, user, userId, row);
+      await keepLogins(loginStoreOf(env, user, userId), row.name, (command) => CLOUD_PROVIDERS[row.provider].run(apiKey, row.provider_sandbox_id!, command, row.timeout_minutes), LOGIN_AGENTS);
+    } catch (err) {
+      console.error(`machine ${row.name}: ADE agent logins not synced: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }));
 }

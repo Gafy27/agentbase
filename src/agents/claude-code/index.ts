@@ -4,7 +4,9 @@
 import { z } from "zod";
 import { quote } from "../../sandbox/shell.ts";
 import { type AgentProvider, type HarnessSpec, type HeadlessRun, type Launch } from "../agent.ts";
-import { CREDENTIALS_FILE, kindOf, localLogin, parseCredentials } from "./login.ts";
+import { CLAUDE_CODE } from "../login-shapes.ts";
+import { kindOf } from "./login-file.ts";
+import { localLogin } from "./login.ts";
 import { allowedWithoutAsking, CLAUDE_MODE, ClaudeMode } from "./policy.ts";
 import { createNormalizer, toolKindOf } from "./stream.ts";
 import { CLAUDE_MODELS } from "../models.ts";
@@ -21,7 +23,7 @@ const BASELINE_MODE = ClaudeMode.enum.acceptEdits;
 const OutputFormat = z.enum(["stream-json"]);
 /** The tools that may read or write the login file. They are denied in every launch, whatever the policy. */
 const LoginTool = z.enum(["Read", "Edit", "Write"]);
-const LOGIN_DENY = LoginTool.options.map((tool) => `${tool}(**/${CREDENTIALS_FILE})`);
+const LOGIN_DENY = LoginTool.options.map((tool) => `${tool}(**/${CLAUDE_CODE.login.file})`);
 
 /** The file Claude Code reads its MCP servers from, in its config dir (`--mcp-config`). */
 export const MCP_FILE = "mcp.json";
@@ -33,11 +35,11 @@ const toolName = (tool: string) => (tool.startsWith("mcp__") ? tool : tool[0]!.t
 const rules = (list: HarnessSpec["permissions"]["allow"]) => list.map((r) => `${toolName(r.tool)}${r.match ? `(${r.match})` : ""}`);
 
 export const claudeCode: AgentProvider = {
-  name: "claude-code",
+  name: CLAUDE_CODE.name,
   label: "Claude Code",
   binary: "claude",
   dir: "claude",
-  home: { env: "CLAUDE_CONFIG_DIR", dir: ".claude" },
+  home: { env: "CLAUDE_CONFIG_DIR", dir: CLAUDE_CODE.home.dir },
   models: CLAUDE_MODELS,
   headless: HEADLESS,
   templates: new URL("./templates/", import.meta.url),
@@ -53,10 +55,7 @@ export const claudeCode: AgentProvider = {
     entry: ({ url, headers }) => ({ type: "http", url, headers }),
   },
   login: {
-    provider: "anthropic",
-    file: CREDENTIALS_FILE,
-    parse: parseCredentials,
-    tokenOf: (text) => parseCredentials(text).claudeAiOauth.accessToken,
+    ...CLAUDE_CODE.login,
     local: localLogin,
     kindOf,
     terms:

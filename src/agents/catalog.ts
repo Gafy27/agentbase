@@ -2,6 +2,7 @@
 // the models. The local registry (src/agents/registry.ts) and the Worker (cloud/src/agents.ts) read this one list. Host-free.
 
 import { CLAUDE_MODELS, CODEX_MODELS, GROK_MODELS, type AgentModel } from "./models.ts";
+import { CLAUDE_CODE, CODEX, GROK } from "./login-shapes.ts";
 
 export interface AgentCatalogEntry {
   name: string;
@@ -15,7 +16,7 @@ export interface AgentCatalogEntry {
 }
 
 export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
-  { name: "claude-code", label: "Claude Code", binary: "claude", provider: "anthropic", apiKey: false, homeEnv: "CLAUDE_CONFIG_DIR", models: CLAUDE_MODELS },
-  { name: "codex", label: "Codex", binary: "codex", provider: "openai", apiKey: true, homeEnv: "CODEX_HOME", models: CODEX_MODELS },
-  { name: "grok", label: "Grok", binary: "grok", provider: "xai", apiKey: false, homeEnv: "GROK_HOME", models: GROK_MODELS },
+  { name: CLAUDE_CODE.name, label: "Claude Code", binary: "claude", provider: CLAUDE_CODE.login.provider, apiKey: false, homeEnv: "CLAUDE_CONFIG_DIR", models: CLAUDE_MODELS },
+  { name: CODEX.name, label: "Codex", binary: "codex", provider: CODEX.login.provider, apiKey: true, homeEnv: "CODEX_HOME", models: CODEX_MODELS },
+  { name: GROK.name, label: "Grok", binary: "grok", provider: GROK.login.provider, apiKey: false, homeEnv: "GROK_HOME", models: GROK_MODELS },
 ];

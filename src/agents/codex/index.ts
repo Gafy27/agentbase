@@ -5,7 +5,9 @@ import { quote } from "../../sandbox/shell.ts";
 import { nativeDir } from "../paths.ts";
 import { instructionText, type AgentProvider, type HarnessSpec, type Launch } from "../agent.ts";
 import { CODEX_MODELS } from "../models.ts";
-import { AUTH_FILE, fromApiKey, kindOf, localLogin, parseAuth, refreshDue, refreshLogin, tokenOf } from "./login.ts";
+import { CODEX } from "../login-shapes.ts";
+import { fromApiKey, kindOf, refreshDue, refreshLogin } from "./login-file.ts";
+import { localLogin } from "./login.ts";
 
 /** The file Codex reads its config from, in its home (CODEX_HOME). Its MCP servers are the `mcp_servers` tables in it. */
 export const CONFIG_FILE = "config.toml";
@@ -27,17 +29,14 @@ const DIR = "codex";
 const HOME_DIR = nativeDir(DIR);
 
 export const codex: AgentProvider = {
-  name: "codex",
+  name: CODEX.name,
   label: "Codex",
   binary: "codex",
   dir: DIR,
-  home: { env: "CODEX_HOME", dir: ".codex" },
+  home: { env: "CODEX_HOME", dir: CODEX.home.dir },
   models: CODEX_MODELS,
   login: {
-    provider: "openai",
-    file: AUTH_FILE,
-    parse: parseAuth,
-    tokenOf,
+    ...CODEX.login,
     local: localLogin,
     fromApiKey,
     kindOf,

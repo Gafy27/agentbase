@@ -13,7 +13,7 @@ import { DEFAULT_PERMISSIONS } from "../../src/session/defaults.ts";
 import { workspaceCommand } from "../../src/session/workspace.ts";
 import settingsTemplate from "../../src/agents/claude-code/templates/settings.json";
 
-/** The file Claude Code reads its login from, in its config dir (src/agents/claude-code/login.ts CREDENTIALS_FILE). */
+/** The file Claude Code reads its login from, in its config dir (src/agents/claude-code/login-file.ts CREDENTIALS_FILE). */
 export const CLAUDE_LOGIN_FILE = ".credentials.json";
 
 /** The agent's folder in a session's config dir. Claude Code's is `claude` (src/agents/claude-code/index.ts `dir`). */
