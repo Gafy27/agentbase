@@ -35,6 +35,10 @@ jobs:
       # --legacy-peer-deps: wrangler 4.x peer-depends on vitest 4, and the test pool needs vitest 3.2. The lock is unchanged.
       - run: npm ci --legacy-peer-deps
 
+      # The Worker imports the shared code under src/, which needs the repo root's dependencies, and it needs the generated schema.
+      - name: Install the repo root and generate the schema
+        run: (cd .. && npm ci) && node scripts/sync-schema.mjs
+
       - name: Deploy to staging
         run: npx wrangler deploy --env staging
         env:
@@ -69,6 +73,9 @@ jobs:
           cache-dependency-path: cloud/package-lock.json
 
       - run: npm ci --legacy-peer-deps
+
+      - name: Install the repo root and generate the schema
+        run: (cd .. && npm ci) && node scripts/sync-schema.mjs
 
       - name: Deploy to production
         run: npx wrangler deploy --env production
