@@ -6,12 +6,17 @@ import { z } from "zod";
 /** The name of the credentials file in Claude Code's config dir. */
 export const CREDENTIALS_FILE = ".credentials.json";
 
-/** The shape of Claude Code's own credentials file. The refresh token is what lets the sandbox refresh the login itself. */
+/**
+ * The shape of Claude Code's own credentials file. The access token is required. The refresh token and the expiry are read when the file
+ * has them: a refresh token is what lets the sandbox refresh the login itself. Claude Code 2.1.354 writes `refreshToken: null` and
+ * `expiresAt: null` for a claude.ai sign-in, so a login without them is accepted; the sandbox then cannot refresh it, and it works until
+ * its access token expires.
+ */
 export const CredentialsFile = z.object({
   claudeAiOauth: z.object({
     accessToken: z.string().min(1),
-    refreshToken: z.string().min(1),
-    expiresAt: z.number().int().positive(),
+    refreshToken: z.string().min(1).nullable().optional(),
+    expiresAt: z.number().int().positive().nullable().optional(),
   }).passthrough(),
 }).passthrough();
 export type CredentialsFile = z.infer<typeof CredentialsFile>;

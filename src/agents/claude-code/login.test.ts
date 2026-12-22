@@ -36,7 +36,21 @@ test("reading back a sandbox with no login gives nothing, not an error", () => {
 
 test("a file that is not a Claude Code login is refused", () => {
   assert.throws(() => claudeCode.login.parse("not json"));
-  assert.throws(() => claudeCode.login.parse(JSON.stringify({ claudeAiOauth: { accessToken: "a", expiresAt: 1 } })), "a login without a refresh token is refused");
+  assert.throws(() => claudeCode.login.parse(JSON.stringify({ notClaude: true })), "no claudeAiOauth");
+  assert.throws(() => claudeCode.login.parse(JSON.stringify({ claudeAiOauth: { expiresAt: 1, refreshToken: "r" } })), "no access token");
+  assert.throws(() => claudeCode.login.parse(JSON.stringify({ claudeAiOauth: { accessToken: "a", refreshToken: "", expiresAt: 1 } })), "an empty refresh token string");
+  assert.throws(() => claudeCode.login.parse(JSON.stringify({ claudeAiOauth: { accessToken: "a", refreshToken: { x: 1 } } })), "a refresh token that is an object");
+  assert.throws(() => claudeCode.login.parse(JSON.stringify({ claudeAiOauth: { accessToken: "a", refreshToken: {} } })), "a refresh token that is an empty object");
+});
+
+test("a claude.ai login as Claude Code 2.1.354 writes it (null refreshToken, null expiresAt) is accepted", () => {
+  const as2134 = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat01-access", refreshToken: null, expiresAt: null, scopes: ["user:inference"], subscriptionType: "pro" }, mcpOAuth: {} });
+  assert.equal(claudeCode.login.tokenOf(as2134), "sk-ant-oat01-access");
+  assert.doesNotThrow(() => claudeCode.login.parse(as2134));
+});
+
+test("a login with a refresh token and no expiry is accepted", () => {
+  assert.equal(claudeCode.login.tokenOf(JSON.stringify({ claudeAiOauth: { accessToken: "a", refreshToken: "r" } })), "a");
 });
 
 test("a pasted Claude secret is a subscription token or an API key by its prefix, and nothing else", () => {
