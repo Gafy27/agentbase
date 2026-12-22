@@ -1,10 +1,15 @@
 {
-  "name": "@agentbase/cloud",
+  "name": "@agentbase.cloud/cloud",
   "version": "0.1.0",
   "description": "agentbase cloud Worker: the control plane's owner sign-in, vault, sessions and sandbox routes. Deployed by a thin template repo.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
-  "files": ["dist"],
-  "publishConfig": { "access": "public" }
+  "files": [
+    "dist/index.js",
+    "dist/README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }
