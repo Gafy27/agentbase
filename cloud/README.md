@@ -14,9 +14,14 @@ git connections, agent turns with their event stream, terminals, and approvals.
 | `src/machines.ts` | `/machines` and its actions (create, pause, resume, check, delete, sessions), `/sandbox-providers`. A sandbox is created on first use. A cold User object reads each sandbox's state from E2B once |
 | `src/drivers.ts` | `CLOUD_PROVIDERS` (P7.1): the providers the API accepts, each with its driver. A provider joins it in the change that passes its live test. Imports driver modules only, so the live test can import it in Node |
 | `src/e2b.ts` | The E2B driver: its calls, its key check and its idle-timeout limits. Its SDK loads on first use, so the test pool never imports it |
+| `src/agent37.ts` | The Agent37 driver (P7.1), over fetch with zod-parsed answers. Headless, so no terminal. In `CLOUD_PROVIDERS`; its live test against staging is still to run |
+| `src/vercel.ts` | The Vercel Sandbox driver (P7.1): a persistent sandbox per machine, stop and resume through snapshots, the image as a tagged builder snapshot. Its key is a JSON string of team, project and token. In `CLOUD_PROVIDERS`; its live test is still to run |
+| `src/freestyle.ts`, `src/boxd.ts`, `src/boat.ts`, `src/instabox.ts`, `src/daytona.ts` | The SDK-backed drivers (P7.1) for the five remaining providers, each in `CLOUD_PROVIDERS` with its live test still to run. Settings come from `src/sandbox/<provider>/settings.ts` (zod). Shared helpers: `src/sdk-common.ts` |
 | `src/agents.ts` | The agent registry for `/agents`, with the names the local API uses |
 | `src/providers.ts` | Provider keys (`/providers`, names from `CLOUD_PROVIDERS`) and agent logins (`/subscriptions`). zod schemas for the bodies, the views and each login file. One read-only call checks a key before it is sealed |
 | `src/connections.ts` | Git connections (P2.5): `/connectors`, `/connections` and a GitHub device sign-in (`/connections/:id/sign-in`, `/connections/sign-ins/:id`). Forge defaults and bodies are zod schemas, parsed at load. A pasted key or a sign-in's token is sealed and never returned |
+| `src/repos.ts` | `GET /git/repos?provider=` (the forge's repository list, as the local server lists it). The list uses the user's stored GitHub sign-in and renews it first when it is near expiry |
+| `src/renewal.ts` | Forge token renewal: a GitHub user-to-server token is refreshed with its single-use refresh token before it expires (`GITHUB_RENEW_MARGIN_MINUTES` before). The new pair is stored by compare-and-set. A refresh that GitHub ends breaks the connection, so the next call asks the user to sign in again |
 | `src/terminal.ts` | `GET /agent-session/terminal` (P5.1): the websocket a terminal connects to. The Worker checks the upgrade, the session and its machine, and wakes a paused sandbox, then the User object relays the pty |
 | `src/git.ts` | Git credentials in a sandbox (P4.1). Writes the git helper and one owner-only cache file per connection, through one exec. The raw token is never in the script text in plain form |
 | `src/turns.ts` | Agent sessions and turns (P4.1, P5.2): `POST /machines/:id/sessions` (with its `policy`), `POST /agent-sessions/:id/turns` (body `text`, answers `202 { turn, state }`, as the local server does), and the SSE stream `GET /agent-sessions/:id/events` (`Last-Event-ID` or the `after` query resumes). The pump reads each turn's log and approval mailbox in the sandbox on the User object's alarm and stores the events, the requests and both offsets |
@@ -50,6 +55,7 @@ git connections, agent turns with their event stream, terminals, and approvals.
 | `VAULT_KEY_ID` | The key id that seals new values. It must be in `VAULT_KEYS` |
 | `ENVIRONMENT` | `development`, `staging` or `production` |
 | `GITHUB_APP_CLIENT_ID` | Optional. The GitHub App's Client ID for device sign-in. Without it a sign-in must name one |
+| `GITHUB_RENEW_MARGIN_MINUTES` | Default 60. A GitHub sign-in whose token expires within this many minutes is renewed before a repo list or git call uses it |
 | `QUOTA_MACHINES` | Most live machines per user. Default 10. A machine that is destroyed frees its slot |
 | `QUOTA_LIVE_SANDBOXES` | Most sandboxes running per user at once. Default 3. Checked when a sandbox is created or resumed |
 | `QUOTA_CONCURRENT_TURNS` | Most turns running per user. Default 2. Checked when a turn starts, in the same step that records it. A turn that ends frees its slot |
@@ -150,12 +156,23 @@ npm run dev       # wrangler dev --local, needs .dev.vars
 - The git setup runs once per session start. The token is written to an owner-only cache file, and the git config holds only the helper.
 - An interactive session's login is placed in its config dir before the agent starts, owner-only, and the command carries it as base64 only. The
   start answers `attach: "pty"` and never an ssh path. A session's tmux session starts once: a session already running is left as it is.
-- A login the agent refreshed is read back when the session ends (`POST /agent-session/end`, or the headless `end`). It is stored only if the file is
-  that provider's login, it differs from the stored one, and the stored one is still the one that was read (`replaceSubscription`). Otherwise nothing changes.
+- A login the agent refreshed is read back when an interactive session ends (`POST /agent-session/end`, or the headless `end`), and when a headless
+  run exits (its pump tick, before the turn ends). OAuth refresh tokens are single-use, so the stored login goes stale on a refresh unless it is kept. It
+  is stored only if the file is that provider's login, it differs from the stored one, and the stored one is still the login the run was given
+  (`turns.login_sealed`, `replaceSubscription`), so a login saved again during a run is never overwritten. Otherwise nothing changes (`src/logins.ts`).
+- A headless session starts from a repo URL: each turn makes its working directory, a worktree of the repo's clone on its own branch, before the agent
+  runs in it. Without a repo the directory is empty. `GET /machines/:id/sessions` lists each session's `repo`.
+- `GET /agent-sessions/:id/events?turn=` carries one turn's events and closes once that turn ends. A turn of another session is 404, and a bad id is 400.
 - A sandbox the provider removed: a new session starts in a new one, as the local server does. A resumed session is a 409, since its
   conversation was on that sandbox.
-- Not in the cloud yet, and refused or not done: a headless session that starts from a repo or a bundle (409), a turn filter on the event stream
-  (400), connector tools (the start notes that none are offered), a login refresh before a run, and an interactive launch of any agent but Claude Code (409).
+- `GET /git/repos` lists the repositories of a forge (default `github`) with the user's stored sign-in. A sign-in whose token expires within
+  `GITHUB_RENEW_MARGIN_MINUTES` is renewed first, its new refresh token stored by compare-and-set (`src/renewal.ts`). Without a connection the
+  answer is 409 `connect github first`; a forge without a list on the Worker (only GitHub has one) is 409 `has no repository list yet`; a forge
+  that refuses the list is 502. A sign-in GitHub ended is broken, and the next call is 409 until the user signs in again.
+- Not in the cloud yet, and refused or not done: a headless session that starts from a bundle (409), connector tools (the start notes that none are
+  offered), a login refresh of a run that was cancelled (the process is killed before its read-back), an interactive launch of any agent but
+  Claude Code (409), and a turn's git setup does not renew a GitHub token first (only `GET /git/repos` does). `POST /agent-session/ssh` answers
+  409 `e2b has no ssh path for this session`: the Worker's providers have no ssh path, and a session attaches by pty.
 - Session reads (`GET /agent-sessions/:id/events`) use the `sessions:write` scope. No read-only session scope exists yet.
 
 ## Quotas, rate limits and logs (P6.2)

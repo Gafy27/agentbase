@@ -74,9 +74,10 @@ async function signIn(user: string): Promise<{ token: string; userId: string }> 
     .get(WORKOS)
     .intercept({ path: "/user_management/authenticate", method: "POST" })
     .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
+  // Each user signs in from its own address: the auth limiter counts per IP, and the test file signs in more often than its limit a minute.
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "cf-connecting-ip": user },
     body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
   });
   return { token: ((await res.json()) as { session: string }).session, userId: user };
@@ -264,15 +265,46 @@ describe("the headless routes under the local contract", () => {
     expect(await (await call(token, "GET", `/agent-sessions/${created.id}`)).json()).toMatchObject({ id: created.id, model: "claude-opus-5-5" });
   });
 
-  it("refuses a session that starts from a repo or a bundle, and an agent with no headless runs", async () => {
-    const { token } = await setUp("USER_HEADLESS_REFUSE");
-    const repo = await call(token, "POST", "/agent-sessions", { machine: "dev", repo: "https://example.com/team/app.git" });
-    expect(repo.status).toBe(409);
+  it("a session starts from a repo, which the session list then shows; a bundle and an agent with no headless runs are refused", async () => {
+    const { token } = await setUp("USER_HEADLESS_REPO");
+    const repo = "https://example.com/team/app.git";
+    const created = await call(token, "POST", "/agent-sessions", { machine: "dev", repo });
+    expect(created.status).toBe(201);
+    const { id } = (await created.json()) as { id: string };
+    const listed = (await (await call(token, "GET", "/machines/dev/sessions")).json()) as { id: string; repo: string | null }[];
+    expect(listed.find((session) => session.id === id)).toMatchObject({ repo });
+
     const bundle = await call(token, "POST", "/agent-sessions", { machine: "dev", bundle: "AAAA", base_sha: "a".repeat(40) });
     expect(bundle.status).toBe(409);
     const codex = await call(token, "POST", "/agent-sessions", { machine: "dev", agent: "codex" });
     expect(codex.status).toBe(409);
     expect(await codex.json()).toMatchObject({ error: expect.stringContaining("no headless runs") });
+  });
+
+  it("GET /machines/:id/sessions answers the contract's shape for every session, with repo null for one with no repo", async () => {
+    const { token } = await setUp("USER_SESSION_LIST");
+    await call(token, "POST", "/agent-sessions", { machine: "dev" });
+    await call(token, "POST", "/agent-sessions", { machine: "dev", repo: "https://example.com/team/app.git" });
+    const res = await call(token, "GET", "/machines/dev/sessions");
+    expect(res.status).toBe(200);
+    const listed = (await res.json()) as { id: string; repo: string | null; agent: string; policy: string; ended_at: string | null; created_at: string }[];
+    expect(listed).toHaveLength(2);
+    expect(listed.filter((session) => session.repo === null)).toHaveLength(1);
+    expect(listed.filter((session) => session.repo === "https://example.com/team/app.git")).toHaveLength(1);
+    for (const session of listed) expect(session).toMatchObject({ agent: "claude-code", policy: "ask", ended_at: null, created_at: expect.any(String) });
+  });
+
+  it("POST /agent-session/ssh: a provider with no ssh path answers 409 for the session, and an unknown session is not found", async () => {
+    const { token } = await setUp("USER_SSH_ATTACH");
+    const started = (await (await call(token, "POST", "/agent-session", { name: "dev", agent: "claude-code" })).json()) as { session: string };
+    const publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey test";
+    const attach = await call(token, "POST", "/agent-session/ssh", { name: "dev", session: started.session, publicKey });
+    expect(attach.status).toBe(409);
+    expect(await attach.json()).toMatchObject({ error: "e2b has no ssh path for this session" });
+    const unknown = await call(token, "POST", "/agent-session/ssh", { name: "dev", session: "00000000-0000-4000-8000-000000000000", publicKey });
+    expect(unknown.status).toBe(404);
+    const malformed = await call(token, "POST", "/agent-session/ssh", { name: "dev", session: started.session });
+    expect(malformed.status).toBe(400);
   });
 
   it("POST /agent-sessions/:id/model: an id the agent does not run is a 422; a valid one is what GET shows", async () => {

@@ -38,6 +38,8 @@ export const settingsSchema = z
     GITHUB_APP_CLIENT_ID: z.string().min(1).default("Iv23liv6sHimEfVTA4Db"),
     /** The GitHub App's URL name (github.com/apps/<slug>), which the install page is built from. */
     GITHUB_APP_SLUG: z.string().regex(/^[a-z0-9-]{1,100}$/).default("agentbase-cloud"),
+    /** A GitHub App sign-in's token is renewed by the forge call that would use it, once it ends within this many minutes (renewal.ts). */
+    GITHUB_RENEW_MARGIN_MINUTES: positiveInt(60),
     // The turn and terminal quotas are read by the routes that start those (P4, P5).
     QUOTA_MACHINES: positiveInt(10),
     QUOTA_LIVE_SANDBOXES: positiveInt(3),
@@ -59,6 +61,8 @@ export const settingsSchema = z
     STREAM_POLL_SECONDS: positiveInt(1),
     STREAM_KEEPALIVE_SECONDS: positiveInt(15),
     MAX_PROMPT_BYTES: positiveInt(64 * 1024),
+    /** The most bytes of a turn's log or mailbox one poll reads from a sandbox. A provider caps a command's output (Agent37 at 512 KB), and a chunk travels as base64, a third larger. */
+    POLL_CHUNK_BYTES: positiveInt(256 * 1024),
     /** Approvals (P5.2). The hook denies a tool call this many seconds after it asks; the agent's own hook timeout is the grace past that. */
     APPROVAL_SECONDS: positiveInt(600),
     APPROVAL_GRACE_SECONDS: positiveInt(10),

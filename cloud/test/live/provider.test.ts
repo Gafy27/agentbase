@@ -104,7 +104,8 @@ describe.skipIf(!live)(`${PROVIDER} machine, live`, () => {
     const second = await api("POST", `/machines/${machineId}/check`);
     expect(second.json).toMatchObject({ state: "running", ok: true });
 
-    await readTerminal();
+    // A headless provider has no terminal (src/agent37.ts): its sessions run by turns, which the turn tests cover.
+    if (driver!.openPty !== undefined) await readTerminal();
 
     expect((await api("DELETE", `/machines/${machineId}`)).status).toBe(200);
     expect(await ownSandboxes()).toHaveLength(0);

@@ -1,6 +1,7 @@
 // The headless session routes under the local server's contract (src/api/routes.ts): POST /agent-sessions names its machine in the body, and
 // the session's model, cancel and end sit under /agent-sessions/:id. The turns and the event stream are in turns.ts; the approval answer is in
-// approvals.ts. A session that starts from a repo or a bundle is not in the cloud yet, so it is refused rather than started without its project.
+// approvals.ts. A session starts from a repo URL (its working directory is a worktree of the repo, set up at each turn). A session that starts
+// from a bundle of a local commit is not in the cloud yet, so it is refused rather than started without its project.
 import { z } from "zod";
 import { HttpError, jsonBody } from "./http";
 import { principalOf, userObject, type RouteContext, type UserStub } from "./access";
@@ -68,8 +69,8 @@ export async function cancelRunning(env: Env, user: UserStub, userId: string, se
 export async function createAgentSession(ctx: RouteContext): Promise<Response> {
   const userId = principalOf(ctx).user_id;
   const body = await jsonBody(ctx.request, AgentSessionCreate);
-  if (body.repo !== undefined || body.bundle !== undefined || body.base_sha !== undefined || body.patch !== undefined) {
-    throw new HttpError(409, "a session that starts from a repo or a bundle is not in the cloud yet");
+  if (body.bundle !== undefined || body.base_sha !== undefined || body.patch !== undefined) {
+    throw new HttpError(409, "a session that starts from a bundle is not in the cloud yet");
   }
   const user = userObject(ctx.env, userId);
   const machine = await user.machineNamed(userId, body.machine);
@@ -79,7 +80,7 @@ export async function createAgentSession(ctx: RouteContext): Promise<Response> {
   if (agent === null) throw new HttpError(409, `${name} has no headless runs yet, so it cannot run a turn: start it as an interactive session`);
   const model = body.model ?? modelsOf(agent)[0]!.id;
   if (!modelsOf(agent).some((m) => m.id === model)) throw new HttpError(409, `${model} is not a model ${agent.label} runs`);
-  const session = await openSession(ctx.env, user, userId, machine, { agent: agent.name, model, policy: body.policy });
+  const session = await openSession(ctx.env, user, userId, machine, { agent: agent.name, model, policy: body.policy, repo: body.repo ?? null });
   return Response.json(
     { id: session.id, machine: { name: machine.name, kind: "sandbox", state: "running" }, model, models: modelsOf(agent) },
     { status: 201 },

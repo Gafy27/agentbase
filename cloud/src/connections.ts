@@ -20,7 +20,7 @@ import { openColumn, sealColumn, type Keyring, type SealedColumn } from "./vault
 
 // --- Limits and protocol constants. Checked by zod once, at load. ---
 
-const LIMITS = z
+export const LIMITS = z
   .object({
     /** One call to a forge, in seconds. */
     callSeconds: z.number().int().positive(),
@@ -34,7 +34,7 @@ const LIMITS = z
   .parse({ callSeconds: 10, signInSeconds: 10 * 60, slowDownSeconds: 5, maxKeyLength: 512, maxNameLength: 100 });
 
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
-const USER_AGENT = "agentbase";
+export const USER_AGENT = "agentbase";
 
 // --- Forges: the three connectors. Each default is parsed here, so a bad entry fails at load, not in a request. ---
 
@@ -89,6 +89,18 @@ export const ForgeDetails = z.strictObject({
   app: z.strictObject({ client_id: z.string().min(1), login: z.string().min(1) }).optional(),
 });
 export type ForgeDetails = z.infer<typeof ForgeDetails>;
+
+/** A connection a forge call may use: its sealed token, the key that sealed it, and the sign-in's renewal (a sealed refresh token), if it has one. */
+export interface UsableConnection {
+  id: string;
+  account: string;
+  sealed: Uint8Array;
+  sealed_key_id: string | null;
+  details: string | null;
+  expires_at: string | null;
+  renewal: Uint8Array | null;
+  renewal_key_id: string | null;
+}
 
 /** The account a connection is stored under. The public site keeps `publicAccount` (so a reconnect replaces it), else the host. */
 export function accountOf(connector: ForgeName, base: string): string {

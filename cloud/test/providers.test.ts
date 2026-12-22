@@ -121,9 +121,9 @@ describe("provider keys", () => {
     expect(await rowsOf(user, "sandbox_connections")).toHaveLength(0);
   });
 
-  it("only e2b is accepted, and an unknown field is refused", async () => {
+  it("a provider not in CLOUD_PROVIDERS is refused, and an unknown field is refused", async () => {
     const { session } = await newUser();
-    expect((await call(session, "POST", "/providers", { provider: "daytona", key: E2B_KEY })).status).toBe(400);
+    expect((await call(session, "POST", "/providers", { provider: "modal", key: E2B_KEY })).status).toBe(400);
     expect((await call(session, "POST", "/providers", { provider: "e2b", key: E2B_KEY, fields: {} })).status).toBe(400);
     expect((await call(session, "POST", "/providers", { provider: "e2b", key: E2B_KEY, name: "Bad Name" })).status).toBe(400);
   });

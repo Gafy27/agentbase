@@ -23,7 +23,7 @@ import { adeWork } from "./ade-work";
 import { CLOUD_PROVIDERS } from "./drivers";
 import type { SandboxDriver } from "./e2b";
 import { HttpError } from "./http";
-import { machineOf, ensureRunning, pairedAdesOf, requireKey } from "./machines";
+import { machineOf, ensureRunning, pairedAdesOf, requireKey, resumeSandbox } from "./machines";
 import type { RouteContext, UserStub } from "./access";
 import type { Env } from "./env";
 import { keyringOf, loadSettings } from "./settings";
@@ -43,7 +43,7 @@ export interface AdeWait {
 export function adeOpsOf(driver: SandboxDriver, apiKey: string, timeoutMinutes: number, wait: AdeWait): AdeOps {
   const publishPort = driver.publishPort;
   return {
-    resume: (id) => driver.resume(apiKey, id, timeoutMinutes),
+    resume: (id) => resumeSandbox(driver, apiKey, id, timeoutMinutes),
     run: (id, command) => driver.run(apiKey, id, command, timeoutMinutes),
     runAsRoot: (id, command) => driver.run(apiKey, id, asRoot(command), timeoutMinutes),
     ...(publishPort && {

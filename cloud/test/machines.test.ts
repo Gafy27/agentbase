@@ -286,10 +286,12 @@ describe("provider state on a cold object", () => {
 });
 
 describe("catalogues", () => {
-  it("lists E2B, whose size is the provider's (fixed)", async () => {
+  it("lists every provider in CLOUD_PROVIDERS order, each with a fixed size (the provider's)", async () => {
     const token = await signIn("USER_CATALOG");
     const res = await call(token, "GET", "/sandbox-providers");
-    expect(await res.json()).toEqual([{ name: "e2b", sizes: { fixed: true } }]);
+    expect(await res.json()).toEqual(
+      ["e2b", "agent37", "vercel", "freestyle", "boxd", "boat", "instabox", "daytona"].map((name) => ({ name, sizes: { fixed: true } })),
+    );
   });
 
   it("lists the agents with the names the local API uses", async () => {

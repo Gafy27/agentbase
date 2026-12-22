@@ -15,9 +15,10 @@ import {
 } from "./machines";
 import { startSession, startTurn, streamEvents } from "./turns";
 import { cancelAgentSession, createAgentSession, endAgentSession, readAgentSession, setAgentSessionModel } from "./agent-sessions";
-import { endInteractive, startInteractive } from "./interactive";
+import { endInteractive, sshAttach, startInteractive } from "./interactive";
 import { answerApproval } from "./approvals";
 import { createConnection, deleteConnection, listConnections, listConnectors, readSignIn, startSignIn } from "./connections";
+import { listGitRepos } from "./repos";
 import { createProvider, createSubscription, deleteProvider, listProviders, listSubscriptions } from "./providers";
 import { backupUser, restoreBackup } from "./backups";
 import { terminal } from "./terminal";
@@ -160,7 +161,7 @@ export const handlers: Handlers<RouteContext> = {
   "DELETE /connections/:id": deleteConnection,
   "POST /connections/:id/sign-in": startSignIn,
   "POST /connections/sign-ins/:id": readSignIn,
-  "GET /git/repos": notOnWorker,
+  "GET /git/repos": listGitRepos,
   "GET /ades": listAdes,
   "GET /tools": notOnWorker,
   "GET /tools/catalog": notOnWorker,
@@ -169,7 +170,7 @@ export const handlers: Handlers<RouteContext> = {
   "DELETE /tools/:id": notOnWorker,
   "POST /tools/:id/connect": notOnWorker,
   "POST /agent-session": viaResponse(startInteractive),
-  "POST /agent-session/ssh": notOnWorker,
+  "POST /agent-session/ssh": viaResponse(sshAttach),
   "POST /agent-session/end": viaResponse(endInteractive),
   "POST /agent-sessions": viaResponse(createAgentSession),
   "GET /agent-sessions/:id": viaResponse(readAgentSession),

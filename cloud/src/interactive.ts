@@ -6,16 +6,18 @@ import { z } from "zod";
 import { HttpError, jsonBody } from "./http";
 import { principalOf, userObject, type RouteContext, type UserStub } from "./access";
 import { CLOUD_PROVIDERS } from "./drivers";
-import { ensureRunning, requireKey, type MachineRow } from "./machines";
+import { ensureRunning, providerCall, requireKey, type MachineRow } from "./machines";
 import { gitBindingOf, gitScript, type GitBinding } from "./git";
 import { DEFAULT_AGENT, interactiveAgent, type Agent } from "./agents";
-import { CONNECTION_NAME, isLoginFile, type LoginProvider } from "./providers";
+import { CONNECTION_NAME, type LoginProvider } from "./providers";
 import { keyringOf } from "./settings";
-import { openColumn, sealColumn, type Keyring } from "./vault";
+import { openColumn, type Keyring } from "./vault";
 import { log } from "./log";
+import { storeRefreshedLogin } from "./logins";
 import { loginReadBack, sessionInner, sessionPlacement, tmuxAttachCommand, tmuxStartCommand } from "./launch";
 import { RepoUrl } from "../../src/session/workspace.ts";
 import { PermissionMode } from "../../src/agent/approvals.ts";
+import { SshAttach, SshRequest } from "../../src/contract/sessions.ts";
 import type { SandboxDriver } from "./e2b";
 import type { Env } from "./env";
 
@@ -153,7 +155,6 @@ export async function readBackLogin(env: Env, user: UserStub, userId: string, ma
   if (agent === null || machine.provider_sandbox_id === null) return;
   const stored = await user.subscriptionSealed(userId, agent.provider);
   if (!stored) return;
-  const keyring = keyringOf(env);
   let apiKey: string;
   let readBack: string;
   try {
@@ -164,12 +165,28 @@ export async function readBackLogin(env: Env, user: UserStub, userId: string, ma
     log("error", "agent login read-back failed", { error: err instanceof Error ? err.name : "unknown" });
     return;
   }
-  if (readBack.trim() === "" || !isLoginFile(agent.provider as LoginProvider, readBack)) return;
-  const current = openColumn(keyring, stored.sealed, stored.key_id);
-  if (JSON.stringify(JSON.parse(current)) === JSON.stringify(JSON.parse(readBack))) return;
-  const sealed = sealColumn(keyring, readBack);
-  const replaced = await user.replaceSubscription(userId, agent.provider, stored.sealed, sealed);
-  if (!replaced) log("info", "agent login read-back skipped: the stored login changed meanwhile");
+  await storeRefreshedLogin(env, user, userId, agent.provider as LoginProvider, stored, readBack);
+}
+
+/**
+ * POST /agent-session/ssh: the ssh attach of an interactive session. A sandbox provider with no ssh path answers 409, as the local server does
+ * (src/session/terminal.ts sshAttach). The Worker's providers have none yet, so a session attaches by pty (terminal.ts).
+ */
+export async function sshAttach(ctx: RouteContext): Promise<Response> {
+  const userId = principalOf(ctx).user_id;
+  const body = await jsonBody(ctx.request, SshRequest);
+  const user = userObject(ctx.env, userId);
+  const machine = await user.machineNamed(userId, body.name);
+  if (!machine) throw new HttpError(404, "not found");
+  const session = await user.sessionRow(userId, body.session);
+  if (!session || session.machine_id !== machine.id) throw new HttpError(404, "not found");
+  const driver = CLOUD_PROVIDERS[machine.provider];
+  if (driver.sshCredentials === undefined) throw new HttpError(409, `${machine.provider} has no ssh path for this session`);
+  if (machine.provider_sandbox_id === null) throw new HttpError(409, `${machine.name} has no sandbox: start a session first`);
+  const apiKey = await requireKey(ctx.env, user, userId, machine);
+  const creds = await providerCall(driver, () => driver.sshCredentials!(apiKey, machine.provider_sandbox_id!, body.publicKey, machine.timeout_minutes));
+  // The session's tmux session is named by its id (launch.ts tmuxStartCommand), so the attach runs that.
+  return Response.json(SshAttach.parse({ ...creds, command: `tmux attach-session -t ${session.id}` }), { status: 201 });
 }
 
 /** POST /agent-session/end: reads the session's login back. The session's tmux session keeps running, as it does locally. 204 either way. */
