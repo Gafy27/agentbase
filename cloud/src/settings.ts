@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { VaultKey, type Keyring } from "./vault";
 import type { Env } from "./env";
@@ -15,7 +16,35 @@ const vaultKeys = z
   })
   .pipe(z.record(z.string().min(1), VaultKey));
 
-/** The deployment's name. Each environment has its own Worker, User namespace and WorkOS environment, so nothing crosses between them. */
+/** The key id ENCRYPTION_KEY is stored under. A deployment that types one secret never has to name it. */
+export const ENCRYPTION_KEY_ID = "default";
+
+/**
+ * The vault key from ENCRYPTION_KEY, the one secret an installer types. A value that is 32 random bytes in base64 (openssl rand -base64
+ * 32) is the key itself. Anything else is a passphrase of at least 32 characters, and its key is the SHA-256 of a fixed label and the
+ * passphrase. A passphrase this long is not guessable, so the hash needs no salt or work factor.
+ */
+export function keyFromEncryptionKey(text: string): string {
+  const decoded = Buffer.from(text, "base64");
+  if (decoded.length === 32 && decoded.toString("base64") === text) return text;
+  return createHash("sha256").update(`agentbase vault key v1\n${text}`).digest("base64");
+}
+
+/**
+ * The vault settings as the keyring reads them. VAULT_KEYS and VAULT_KEY_ID win when set, so rotation still works. Otherwise
+ * ENCRYPTION_KEY stands in for them. Neither set, or a passphrase under 32 characters, names ENCRYPTION_KEY.
+ */
+function vaultOf(env: Env): { VAULT_KEYS?: string; VAULT_KEY_ID?: string } {
+  if (env.VAULT_KEYS !== undefined) return { VAULT_KEYS: env.VAULT_KEYS, VAULT_KEY_ID: env.VAULT_KEY_ID };
+  const text = env.ENCRYPTION_KEY;
+  if (typeof text !== "string" || text.length < 32) throw new SettingsError(["ENCRYPTION_KEY"]);
+  return {
+    VAULT_KEYS: JSON.stringify({ [ENCRYPTION_KEY_ID]: keyFromEncryptionKey(text) }),
+    VAULT_KEY_ID: env.VAULT_KEY_ID ?? ENCRYPTION_KEY_ID,
+  };
+}
+
+/** The deployment's name. Each environment has its own Worker, User namespace and owner login, so nothing crosses between them. */
 export const ENVIRONMENT = z.enum(["development", "staging", "production"]);
 export type Environment = z.infer<typeof ENVIRONMENT>;
 
@@ -28,9 +57,9 @@ const positiveInt = (fallback: number) => z.coerce.number().int().min(1).default
 
 export const settingsSchema = z
   .object({
-    WORKOS_CLIENT_ID: z.string().min(1),
-    WORKOS_API_KEY: z.string().min(1),
-    PUBLIC_URL: z.url().transform((url) => url.replace(/\/+$/, "")),
+    /** The owner's login name, and the password (a Worker secret). Both are checked in owner.ts. The password is at least 12 characters. */
+    OWNER_USERNAME: z.string().min(1).max(64).regex(/^\S+$/, "no spaces").default("owner"),
+    OWNER_PASSWORD: z.string().min(12).max(256),
     VAULT_KEYS: vaultKeys,
     VAULT_KEY_ID: z.string().min(1),
     ENVIRONMENT,
@@ -81,7 +110,7 @@ export class SettingsError extends Error {
 }
 
 export function loadSettings(env: Env): Settings {
-  const parsed = settingsSchema.safeParse(env);
+  const parsed = settingsSchema.safeParse({ ...env, ...vaultOf(env) });
   if (parsed.success) return parsed.data;
   const names = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0] ?? "settings")))];
   throw new SettingsError(names);
@@ -102,9 +131,12 @@ export function keyringOf(env: Env): Keyring {
 
 /**
  * The active key id, read alone and without throwing. The User object uses it to see whether key rotation is due, and it does not
- * need the rest of the settings for that. Null when VAULT_KEY_ID is unset.
+ * need the rest of the settings for that. Null when no vault key is configured.
  */
 export function activeKeyId(env: Env): string | null {
-  const parsed = z.string().min(1).safeParse(env.VAULT_KEY_ID);
-  return parsed.success ? parsed.data : null;
+  try {
+    return vaultOf(env).VAULT_KEY_ID ?? null;
+  } catch {
+    return null;
+  }
 }

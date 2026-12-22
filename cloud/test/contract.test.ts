@@ -4,6 +4,7 @@
 import { SELF, fetchMock } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkNotServed, runScenario, uncovered, type ScenarioHost } from "../../test/contract/scenario.ts";
+import { signInUser } from "./owner";
 
 // The fake E2B. Only the key GOOD_KEY is accepted; every other key is refused, as the scenario expects.
 const GOOD_KEY = "e2b_SCENARIO_GOOD_0123456789abcdef";
@@ -54,7 +55,6 @@ vi.mock("../src/e2b", async (importOriginal) => ({
 }));
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
 const GITHUB = "https://github.com";
 const VERIFIER = "v".repeat(43);
 const CLAUDE_LOGIN = JSON.stringify({
@@ -72,16 +72,7 @@ afterEach(() => {
 });
 
 async function signIn(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
-  const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
-  });
-  return ((await res.json()) as { session: string }).session;
+  return (await signInUser(user)).session;
 }
 
 /** The host the scenario talks to: the Worker itself, with a session of its own and the fixtures its fakes accept. */

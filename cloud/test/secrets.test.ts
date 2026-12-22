@@ -7,9 +7,9 @@ import { loadSettings, vaultKeyring } from "../src/settings";
 import { log } from "../src/log";
 import { sealColumn } from "../src/vault";
 import { userObject } from "../src/access";
+import { signInUser } from "./owner";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
 const VERIFIER = "v".repeat(43);
 const PROVIDER_KEY = "sk-ant-api03-PLAINTEXTSECRETVALUE000000000000";
 
@@ -23,17 +23,7 @@ afterEach(() => {
 });
 
 async function signInAdmin(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
-  const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
-  });
-  const body = (await res.json()) as { session: string };
-  return body.session;
+  return (await signInUser(user)).session;
 }
 
 describe("secrets never leave the Worker", () => {

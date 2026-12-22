@@ -1,24 +1,27 @@
 {
-  // Worker name and bindings only. Routes, custom domains and account settings come from the Cloudflare dashboard,
-  // and settings (see src/settings.ts) come from `wrangler secret put` or the dashboard, never from this file.
+  // Worker name, bindings and the one plain variable, ENVIRONMENT. Secrets (the owner's password and the encryption key, see
+  // src/settings.ts) come from `wrangler secret put` or the dashboard, never from this file. Routes and custom domains come from the
+  // dashboard too. The top level is what a Deploy to Cloudflare button creates, so it is the production shape.
   // The rate limits are here because Cloudflare's Rate Limiting binding takes its limit from this config. Each environment has its
   // own namespace_id, so staging and production count separately. Both limits are per 60 seconds (src/limits.ts).
   "name": "agentbase-cloud",
   "main": "src/index.ts",
   "compatibility_date": "2025-09-01",
   "compatibility_flags": ["nodejs_compat"],
+  "vars": { "ENVIRONMENT": "production" },
   "durable_objects": {
     "bindings": [{ "name": "USER", "class_name": "User" }],
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User"] }],
   // Daily backups (P6.3). The bucket is created in the account; its name is per environment.
-  "r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "agentbase-cloud-backups-development" }],
+  "r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "agentbase-cloud-backups" }],
   "ratelimits": [
     { "name": "AUTH_RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } },
     { "name": "API_RATE_LIMITER", "namespace_id": "1002", "simple": { "limit": 120, "period": 60 } },
   ],
   "env": {
     "staging": {
+      "vars": { "ENVIRONMENT": "staging" },
       "durable_objects": { "bindings": [{ "name": "USER", "class_name": "User" }] },
       "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User"] }],
       "r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "agentbase-cloud-backups-staging" }],
@@ -28,6 +31,7 @@
       ],
     },
     "production": {
+      "vars": { "ENVIRONMENT": "production" },
       "durable_objects": { "bindings": [{ "name": "USER", "class_name": "User" }] },
       "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User"] }],
       "r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "agentbase-cloud-backups-production" }],

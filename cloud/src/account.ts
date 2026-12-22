@@ -12,7 +12,8 @@ import { PROVIDER_NAMES } from "./providers";
 import type { Env } from "./env";
 import type { SandboxRow } from "./user";
 
-const deleteBody = z.object({ confirm: z.email().max(320) });
+/** The owner types the login name back to confirm deletion (owner.ts). */
+const deleteBody = z.object({ confirm: z.string().min(1).max(64) });
 
 /**
  * Destroys a sandbox at its provider, with the key its connection holds. A sandbox whose provider has no driver, or whose key is
@@ -45,7 +46,7 @@ export async function deleteAccount(ctx: RouteContext): Promise<Response> {
 
   // Step 1: a wrong confirmation changes nothing; a right one refuses every request from now on.
   if (!(await user.beginDeletion(body.confirm))) {
-    throw new HttpError(400, "invalid request: confirm must be the account's email");
+    throw new HttpError(400, "invalid request: confirm must be the account's login name");
   }
 
   // Step 2: destroy each sandbox. The ones that fail are listed, and deletion goes on.

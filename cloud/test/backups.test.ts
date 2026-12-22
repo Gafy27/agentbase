@@ -5,9 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { backupKey, backupPrefix, openBackup } from "../src/backups";
 import { loadSettings, settingsSchema, vaultKeyring } from "../src/settings";
 import { openWith, seal, sealColumn } from "../src/vault";
+import { signInUser } from "./owner";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
 const VERIFIER = "v".repeat(43);
 const OPERATOR = "operator-test-key-0123456789abcdef";
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -33,18 +33,8 @@ afterEach(() => {
 });
 
 /** A CLI sign-in: creates the account and its first token family, as the real route does. */
-async function signIn(user = uid()): Promise<SignedIn> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: emailFor(user) }, access_token: "not-used" });
-  const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
-  });
-  expect(res.status).toBe(200);
-  return (await res.json()) as SignedIn;
+async function signIn(user: string): Promise<SignedIn> {
+  return signInUser(user);
 }
 
 function call(method: string, path: string, token?: string, body?: unknown): Promise<Response> {

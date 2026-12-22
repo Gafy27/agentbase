@@ -1,10 +1,11 @@
-// One Durable Object per user, named by the WorkOS user id. Runs the control plane's real schema and the tokens table on its own
-// SQLite storage. The Durable Object is the tenancy boundary: a record in another user's object is simply not found here.
+// One Durable Object per user. This deployment has one user, the owner, named OWNER_ID (owner.ts). Runs the control plane's real schema
+// and the tokens table on its own SQLite storage. The Durable Object is the tenancy boundary: a record in another user's object is
+// simply not found here.
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
 import schema from "./schema.generated";
 import { SqlDb } from "./db";
-import type { Account } from "./workos";
+import type { Account } from "./owner";
 import { activeKeyId, keyringOf, loadSettings, vaultKeyring } from "./settings";
 import { log } from "./log";
 import {
@@ -86,7 +87,7 @@ const RUNNING_MACHINES_EXCEPT = `SELECT COUNT(*) AS n FROM machines WHERE user_i
 const RUNNING_TURNS = `SELECT COUNT(*) AS n FROM turns WHERE user_id = ? AND state = 'running'`;
 const LIVE_API_TOKENS = `SELECT COUNT(*) AS n FROM tokens WHERE user_id = ? AND kind = 'api' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`;
 
-/** The account's email, for the deletion check. deleting_at is set once deletion has begun, and every later request is refused. */
+/** The account's login name, for the deletion check. deleting_at is set once deletion has begun, and every later request is refused. */
 const ACCOUNT_SCHEMA = `
 CREATE TABLE IF NOT EXISTS account (
   user_id     TEXT PRIMARY KEY REFERENCES users,
@@ -114,6 +115,26 @@ CREATE TABLE IF NOT EXISTS sign_ins (
   created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 `;
+
+/**
+ * Sign-in protection (owner.ts) and single-use sign-in codes (auth.ts). login_lock holds the failed sign-ins in a row and when the lock
+ * ends; it has one row. used_codes holds each code spent, until the code expires.
+ */
+const AUTH_SCHEMA = `
+CREATE TABLE IF NOT EXISTS login_lock (
+  id           INTEGER PRIMARY KEY CHECK (id = 1),
+  failures     INTEGER NOT NULL,
+  locked_until INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS used_codes (
+  code_id    TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL
+);
+`;
+
+/** Failed sign-ins in a row before the lock, and how long it lasts. */
+const LOCK_AFTER = 10;
+const LOCK_MS = 15 * 60 * 1000;
 
 /** A machine whose sandbox must be destroyed before the account is deleted. */
 export const sandboxRow = z.object({
@@ -201,29 +222,31 @@ export class User extends DurableObject<Env> {
     this.db.exec(SIGN_INS_SCHEMA);
     this.db.exec(JOBS_SCHEMA);
     this.db.exec(APPROVALS_SCHEMA);
+    this.db.exec(AUTH_SCHEMA);
     // CREATE TABLE IF NOT EXISTS does not add a column to a table an earlier start made: a user object made before paired_ades existed
     // gets it here (the local store does the same, src/storage/store.ts ADDED_COLUMNS).
     const machineColumns = this.db.query("PRAGMA table_info(machines)").map((c) => String(c.name));
     if (!machineColumns.includes("paired_ades")) this.db.exec("ALTER TABLE machines ADD COLUMN paired_ades TEXT");
   }
 
-  /** Creates the user's row on first sign-in, and keeps the email WorkOS confirmed. Repeat sign-ins change nothing else. */
+  /** Creates the user's row on first sign-in, and keeps its login name. Repeat sign-ins change nothing else. */
   async signIn(account: Account): Promise<void> {
     this.upsertAccount(account);
     await this.rearm();
   }
 
+  /** The account row. Its email column holds the owner's login name (owner.ts); the column keeps its name so stored objects need no migration. */
   private upsertAccount(account: Account): void {
     this.db.transaction(() => {
       this.db.run("INSERT OR IGNORE INTO users (id) VALUES (?)", [account.id]);
       this.db.run(
         "INSERT INTO account (user_id, email) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET email = excluded.email",
-        [account.id, account.email],
+        [account.id, account.login],
       );
     });
   }
 
-  /** A CLI or desktop sign-in: the user row and a new family of tokens, written together. Called only after WorkOS confirms. */
+  /** A CLI or desktop sign-in: the user row and a new family of tokens, written together. Called only after the password check. */
   async signInWithTokens(account: Account): Promise<TokenPair> {
     const { pair, rows } = await this.issuePair(account.id, null, new Date());
     this.db.transaction(() => {
@@ -239,18 +262,64 @@ export class User extends DurableObject<Env> {
     this.revokeFamily(sessionId, new Date().toISOString());
   }
 
+  /**
+   * The sign-in lock (owner.ts). Returns the seconds left when sign-in is locked, or null when an attempt may be checked. A locked
+   * attempt is refused before the password is looked at, and it is not counted.
+   */
+  signInLockedFor(now: number): number | null {
+    const [row] = this.db.query("SELECT locked_until FROM login_lock WHERE id = 1");
+    const until = Number(row?.locked_until ?? 0);
+    return until > now ? Math.ceil((until - now) / 1000) : null;
+  }
+
+  /** Records one checked sign-in. A success clears the count. The LOCK_AFTER-th failure in a row starts the lock. */
+  recordSignIn(ok: boolean, now: number): void {
+    this.db.transaction(() => {
+      if (ok) {
+        this.db.run("DELETE FROM login_lock");
+        return;
+      }
+      const [row] = this.db.query("SELECT failures FROM login_lock WHERE id = 1");
+      const failures = Number(row?.failures ?? 0) + 1;
+      if (failures >= LOCK_AFTER) {
+        this.db.run(
+          "INSERT INTO login_lock (id, failures, locked_until) VALUES (1, 0, ?) ON CONFLICT (id) DO UPDATE SET failures = 0, locked_until = excluded.locked_until",
+          [now + LOCK_MS],
+        );
+      } else {
+        this.db.run(
+          "INSERT INTO login_lock (id, failures, locked_until) VALUES (1, ?, 0) ON CONFLICT (id) DO UPDATE SET failures = excluded.failures",
+          [failures],
+        );
+      }
+    });
+  }
+
+  /**
+   * Spends a sign-in code once (auth.ts). Returns false when the code was spent already. A spent code is kept until it expires, and an
+   * expired one is refused by its own expiry before this runs.
+   */
+  spendCode(codeId: string, expiresAt: number, now: number): boolean {
+    return this.db.transaction(() => {
+      this.db.run("DELETE FROM used_codes WHERE expires_at <= ?", [now]);
+      if (this.db.query("SELECT 1 FROM used_codes WHERE code_id = ?", [codeId]).length > 0) return false;
+      this.db.run("INSERT INTO used_codes (code_id, expires_at) VALUES (?, ?)", [codeId, expiresAt]);
+      return true;
+    });
+  }
+
   /** True once deletion has begun. Nothing in a deleting account authenticates. */
   private deleting(): boolean {
     return this.db.query("SELECT 1 FROM account WHERE deleting_at IS NOT NULL").length > 0;
   }
 
   /**
-   * Step 1 of deletion: refuses every later request. Returns false when the confirmation is not this account's email,
-   * and then nothing changes.
+   * Step 1 of deletion: refuses every later request. Returns false when the confirmation is not this account's login, and then nothing
+   * changes.
    */
   beginDeletion(confirm: string): boolean {
     const [row] = this.db.query("SELECT email FROM account");
-    if (!row || String(row.email) !== confirm.toLowerCase()) return false;
+    if (!row || String(row.email) !== confirm) return false;
     this.db.run("UPDATE account SET deleting_at = ?", [new Date().toISOString()]);
     return true;
   }

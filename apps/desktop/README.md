@@ -133,8 +133,8 @@ The header has no cloud sign-in button. The app runs in local mode, and cloud mo
   } }
 ```
 
-Sign-in is the cloud server's own WorkOS flow, the same one `agentbase login` uses: the browser opens `/auth/cli` on `serverUrl` and returns through `<scheme>://auth/callback`. No other sign-in provider is involved. When a signed-in session exists, the header shows "cloud" and the app talks to the cloud server. **Sign out** returns to local mode. Local mode sends nothing to the cloud.
-The `scheme` must match the deep-link scheme in `src-tauri/tauri.conf.json`. The `serverUrl` must be https. The redirect `<scheme>://auth/callback` must be allowed by the WorkOS app the server uses.
+Sign-in is the cloud server's own owner sign-in, the same one `agentbase login` uses: the browser opens `/auth/cli` on `serverUrl`, the owner signs in with the login and password set on the server, and the browser returns through `<scheme>://auth/callback`. No other sign-in provider is involved. When a signed-in session exists, the header shows "cloud" and the app talks to the cloud server. **Sign out** returns to local mode. Local mode sends nothing to the cloud.
+The `scheme` must match the deep-link scheme in `src-tauri/tauri.conf.json`. The `serverUrl` must be https. The server accepts the redirect `<scheme>://auth/callback` from the desktop app with no other setup.
 
 ## The tray and the window
 

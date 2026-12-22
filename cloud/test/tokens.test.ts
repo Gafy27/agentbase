@@ -1,9 +1,9 @@
 // Phase 1.2: session, refresh and API tokens, scopes, reuse detection. Each test is one line of the phase's "Done when".
 import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { signInUser } from "./owner";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
 const VERIFIER = "v".repeat(43);
 const PAST = "2000-01-01T00:00:00.000Z";
 
@@ -25,19 +25,9 @@ afterEach(() => {
   fetchMock.deactivate();
 });
 
-/** Signs a user in on the CLI path. WorkOS is mocked to confirm the given user id. */
+/** Signs a user in: the given user id gets a pair, written into that user's object (test/owner.ts). */
 async function signIn(user = uid()): Promise<SignedIn> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: emailFor(user) }, access_token: "not-used" });
-  const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
-  });
-  expect(res.status).toBe(200);
-  return (await res.json()) as SignedIn;
+  return signInUser(user);
 }
 
 function call(method: string, path: string, token?: string, body?: unknown): Promise<Response> {

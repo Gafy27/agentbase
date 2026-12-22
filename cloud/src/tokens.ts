@@ -3,7 +3,13 @@
 // bytes in base64url, and the User object keeps only the SHA-256 of the whole token.
 import { z } from "zod";
 import { randomToken } from "./sealed";
-import { workosUserId } from "./workos";
+
+/** A user id: letters, digits and underscores only, so the dot that splits a token is never inside one. */
+export const USER_ID = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9_]+$/, "user ids hold letters, digits and underscores only");
 
 export const SCOPES = z.enum([
   "machines:read",
@@ -26,7 +32,7 @@ export const SESSION_SECONDS = 60 * 60;
 export const REFRESH_SECONDS = 30 * 24 * 60 * 60;
 export const API_MAX_DAYS = 365;
 
-/** A token's text: a known prefix, the WorkOS user id, a dot, then 43 base64url characters (32 bytes). */
+/** A token's text: a known prefix, the user id, a dot, then 43 base64url characters (32 bytes). */
 const TOKEN = z.string().max(256).regex(/^(?:abs|abr|abk)_[A-Za-z0-9_]+\.[A-Za-z0-9_-]{43}$/, "a token");
 
 export interface ParsedToken {
@@ -38,7 +44,7 @@ export interface ParsedToken {
 export function parseToken(raw: string): ParsedToken | null {
   if (!TOKEN.safeParse(raw).success) return null;
   const head = raw.slice(0, raw.indexOf("."));
-  const userId = workosUserId.safeParse(head.slice(4));
+  const userId = USER_ID.safeParse(head.slice(4));
   return userId.success ? { kind: KIND_OF_PREFIX[head.slice(0, 3)], userId: userId.data } : null;
 }
 

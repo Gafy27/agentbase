@@ -6,9 +6,10 @@ import type { User } from "./user";
  */
 export interface Env {
   USER: DurableObjectNamespace<User>;
-  WORKOS_CLIENT_ID?: string;
-  WORKOS_API_KEY?: string;
-  PUBLIC_URL?: string;
+  OWNER_USERNAME?: string;
+  OWNER_PASSWORD?: string;
+  /** The one vault secret an installer types (settings.ts). VAULT_KEYS and VAULT_KEY_ID take its place when set, for rotation. */
+  ENCRYPTION_KEY?: string;
   VAULT_KEYS?: string;
   VAULT_KEY_ID?: string;
   ENVIRONMENT?: string;

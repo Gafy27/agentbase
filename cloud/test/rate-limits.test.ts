@@ -2,13 +2,13 @@
 // (120 a minute per token, 30 a minute per IP on /auth/*). Each test uses its own token or IP, so no test sees another's count.
 import { SELF, fetchMock } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { signInUser } from "./owner";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
 const VERIFIER = "v".repeat(43);
 const API_LIMIT = 120;
 const AUTH_LIMIT = 30;
-/** The API case sends API_LIMIT + 1 requests one after another, so it needs more than the runner's default 5 seconds when the suite runs in parallel. */
+/** The API case sends API_LIMIT + 1 requests at once. The budget covers a loaded run, where each request still has to wake the User object. */
 const SEQUENTIAL_REQUESTS_MS = 30_000;
 
 beforeEach(() => {
@@ -21,16 +21,7 @@ afterEach(() => {
 
 /** Signs `user` in on the CLI path. Each call is one more session of the same user, with its own token. */
 async function signIn(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "not-used" });
-  const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
-  });
-  return ((await res.json()) as { session: string }).session;
+  return (await signInUser(user)).session;
 }
 
 const listMachines = (token: string) => SELF.fetch(`${ORIGIN}/machines`, { headers: { authorization: `Bearer ${token}` } });
@@ -41,12 +32,12 @@ describe("rate limits (P6.2)", () => {
     const limited = await signIn(user);
     const other = await signIn(user);
 
-    let refused: Response | null = null;
-    for (let i = 0; i < API_LIMIT + 1 && refused === null; i++) {
-      const res = await listMachines(limited);
-      if (res.status === 429) refused = res;
-      else expect(res.status).toBe(200);
-    }
+    // The burst goes out at once. One request after another takes longer under a loaded suite, and the limit's window drains while
+    // they run, so the test would never reach the limit.
+    const burst = await Promise.all(Array.from({ length: API_LIMIT + 1 }, () => listMachines(limited)));
+    const statuses = burst.map((res) => res.status);
+    expect(statuses.filter((status) => status !== 200 && status !== 429)).toEqual([]);
+    const refused = burst.find((res) => res.status === 429) ?? null;
     expect(refused).not.toBeNull();
     expect(refused!.headers.get("retry-after")).toBe("60");
     const body = (await refused!.json()) as { error: string; request_id: string };

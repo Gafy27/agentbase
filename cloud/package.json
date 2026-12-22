@@ -2,7 +2,7 @@
   "name": "agentbase-cloud",
   "private": true,
   "type": "module",
-  "description": "agentbase control plane on Cloudflare Workers: Worker, settings and WorkOS sign-in (phase 1).",
+  "description": "agentbase control plane on Cloudflare Workers: Worker, settings and the owner sign-in (phase 1).",
   "scripts": {
     "dev": "node scripts/sync-schema.mjs && node scripts/sync-image.mjs && wrangler dev --local",
     "typecheck": "node scripts/sync-schema.mjs && node scripts/sync-image.mjs && node ../scripts/sync-ade-scripts.mjs && tsc -p .",

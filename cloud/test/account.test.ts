@@ -1,9 +1,9 @@
 // Phase 1.3: logout and account deletion. Each test is one line of the phase's "Done when" or one of its rules.
 import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { signInUser } from "./owner";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
 const VERIFIER = "v".repeat(43);
 
 const uid = () => `user_01T${crypto.randomUUID().replace(/-/g, "")}`;
@@ -25,17 +25,7 @@ afterEach(() => {
 
 /** A CLI or desktop sign-in. Each call is a new sign-in family, as a second device would make. */
 async function signIn(user = uid()): Promise<SignedIn> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: emailFor(user) }, access_token: "not-used" });
-  const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
-  });
-  expect(res.status).toBe(200);
-  return (await res.json()) as SignedIn;
+  return signInUser(user);
 }
 
 function call(method: string, path: string, token?: string, body?: unknown): Promise<Response> {
@@ -107,10 +97,12 @@ describe("account deletion", () => {
     expect((await rowCounts(user)).users).toBe(1);
   });
 
-  it("matches the email without regard to case", async () => {
+  it("matches the login name exactly, as sign-in does: another case is refused and changes nothing", async () => {
     const user = uid();
     const signed = await signIn(user);
-    const res = await call("DELETE", "/account", signed.session, { confirm: emailFor(user).toUpperCase() });
+    const wrongCase = await call("DELETE", "/account", signed.session, { confirm: emailFor(user).toUpperCase() });
+    expect(wrongCase.status).toBe(400);
+    const res = await call("DELETE", "/account", signed.session, { confirm: emailFor(user) });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ deleted: true, sandboxes_left: [], backups_left: [] });
   });

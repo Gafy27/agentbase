@@ -3,7 +3,7 @@ import { configDefaults } from "vitest/config";
 import { defineWorkersConfig } from "@cloudflare/vitest-pool-workers/config";
 
 // Test-only settings. The vault key is the fixture key, which test/fixture.json sealed with the Node vault. None of these
-// values is real: the WorkOS calls are mocked (see test/auth.test.ts).
+// values is real: the owner's login is a test value, and test/owner.ts signs in with the same one.
 const fixture = JSON.parse(readFileSync("./test/fixture.json", "utf8")) as { key64: string };
 
 export default defineWorkersConfig({
@@ -21,9 +21,8 @@ export default defineWorkersConfig({
             API_RATE_LIMITER: { simple: { limit: 120, period: 60 } },
           },
           bindings: {
-            WORKOS_CLIENT_ID: "client_test",
-            WORKOS_API_KEY: "sk_test_not_a_key",
-            PUBLIC_URL: "http://localhost:8787",
+            OWNER_USERNAME: "owner-test",
+            OWNER_PASSWORD: "correct horse battery staple",
             VAULT_KEYS: JSON.stringify({ "test-1": fixture.key64, "test-0": fixture.key64 }),
             VAULT_KEY_ID: "test-1",
             ENVIRONMENT: "development",

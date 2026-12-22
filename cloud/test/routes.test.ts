@@ -45,7 +45,7 @@ describe("route table", () => {
 
   it("only health and the sign-in routes are public", () => {
     const publicPaths = workerRoutes.filter((route) => route.auth.kind === "public").map((route) => route.path);
-    expect(publicPaths.sort()).toEqual(["/auth/callback", "/auth/cli", "/auth/login", "/auth/token", "/health"]);
+    expect(publicPaths.sort()).toEqual(["/auth/cli", "/auth/cli", "/auth/token", "/health"]); // GET shows the form, POST signs in
   });
 
   it("a path with the wrong method is 405, and an unknown path is 404", () => {

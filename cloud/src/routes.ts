@@ -5,7 +5,7 @@
 import { routeKey, type Handlers, type Input, type Key, type Reply } from "../../src/contract/routes.ts";
 import { NOT_ON_WORKER } from "../../src/contract/worker.ts";
 import { NOT_AVAILABLE } from "../../src/contract/errors.ts";
-import { callback, cliLogin, login, refresh, token } from "./auth";
+import { cliLogin, cliSubmit, refresh, token } from "./auth";
 import { deleteAccount, logout } from "./account";
 import { createToken, listTokens, revokeToken } from "./api";
 import { listAgents } from "./agents";
@@ -42,9 +42,8 @@ const scope = (name: Scope): AuthRule => ({ kind: "scope", scope: name });
 /** The Worker's own routes. The contract's routes are below. */
 export const workerRoutes: Route[] = [
   { method: "GET", path: "/health", auth: PUBLIC, handler: async () => Response.json({ ok: true }) },
-  { method: "GET", path: "/auth/login", auth: PUBLIC, handler: login },
   { method: "GET", path: "/auth/cli", auth: PUBLIC, handler: cliLogin },
-  { method: "GET", path: "/auth/callback", auth: PUBLIC, handler: callback },
+  { method: "POST", path: "/auth/cli", auth: PUBLIC, handler: cliSubmit },
   { method: "POST", path: "/auth/token", auth: PUBLIC, handler: token },
   { method: "POST", path: "/auth/refresh", auth: REFRESH, handler: refresh },
   { method: "POST", path: "/auth/logout", auth: SESSION, handler: logout },

@@ -5,9 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadSettings, vaultKeyring } from "../src/settings";
 import { openColumn } from "../src/vault";
 import { userObject } from "../src/access";
+import { signInUser } from "./owner";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
 const GITHUB = "https://github.com";
 const GITHUB_API = "https://api.github.com";
 const VERIFIER = "v".repeat(43);
@@ -25,16 +25,7 @@ afterEach(() => {
 });
 
 async function signIn(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
-  const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
-  });
-  return ((await res.json()) as { session: string }).session;
+  return (await signInUser(user)).session;
 }
 
 async function newUser(): Promise<{ user: string; session: string }> {

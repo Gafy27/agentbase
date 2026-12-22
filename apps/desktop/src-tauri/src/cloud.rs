@@ -1,4 +1,4 @@
-// Cloud mode: browser sign-in with PKCE through the cloud server's own /auth routes (WorkOS sign-in, the same flow the CLI uses), and the
+// Cloud mode: browser sign-in with PKCE through the cloud server's own /auth routes (the owner's sign-in form, the same flow the CLI uses), and the
 // session it leaves. The refresh token is kept in the OS keychain; the session is kept in memory here and renewed before it expires.
 // Nothing returned to the webview holds a token: it gets CloudState (the mode, why the last sign-in failed). Local mode sends no request
 // to the cloud: nothing here runs until the person signs in.

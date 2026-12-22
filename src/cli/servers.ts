@@ -153,7 +153,7 @@ export async function revokeSignIn(name: string, entry: ServerEntry, file: Serve
 }
 
 // --- Browser sign-in (PKCE, RFC 7636 and RFC 8252). The CLI listens on 127.0.0.1 on a free port; the server sends the browser to
-// WorkOS with that address, and WorkOS sends the browser back to it with a code. The verifier never leaves this process except
+// the server's sign-in form with that address, and the server sends the browser back to it with a code. The verifier never leaves this process except
 // to the token exchange. ---
 
 const Callback = z.object({

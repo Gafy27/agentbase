@@ -10,6 +10,7 @@ import { gitScript, type GitBinding } from "../src/git";
 import { planTick } from "../src/turns";
 import { mailboxOf } from "../../src/agent/approvals.ts";
 import { createNormalizer } from "../../src/agents/claude-code/stream.ts";
+import { signInUser } from "./owner";
 
 // The fake sandbox. Each turn's log is a file the fake keeps; `tail` reads it from an offset, as the pump does.
 const fake = vi.hoisted(() => {
@@ -57,7 +58,6 @@ vi.mock("../src/e2b", async (importOriginal) => ({
 }));
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
 const VERIFIER = "v".repeat(43);
 const E2B_KEY = "e2b_NOTAREALKEY_0123456789abcdef0123456789";
 const GITHUB_TOKEN = "ghp_NOTAREALTOKEN0123456789abcdefghijklmnop";
@@ -85,16 +85,8 @@ afterEach(() => {
 });
 
 async function signIn(user: string): Promise<{ token: string; userId: string }> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
-  const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
-  });
-  return { token: ((await res.json()) as { session: string }).session, userId: user };
+  const pair = await signInUser(user);
+  return { token: pair.session, userId: user };
 }
 
 function call(token: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {

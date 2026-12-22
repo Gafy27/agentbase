@@ -1,282 +1,253 @@
-import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+// The owner's sign-in (owner.ts, auth.ts): the form, the one-time code, the token exchange, the lock and the settings it needs.
+// Each test is one rule. The CLI and desktop app run the same flow, so these tests cover their sign-in too.
+import { SELF, env, runInDurableObject } from "cloudflare:test";
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
 import worker from "../src/index";
-import { readCookie } from "../src/http";
-import { openValue, unexpired } from "../src/sealed";
-import { vaultKeyring, loadSettings } from "../src/settings";
-import { z } from "zod";
-import fixture from "./fixture.json";
+import { expiresIn, randomToken, sealValue } from "../src/sealed";
+import { loadSettings, vaultKeyring } from "../src/settings";
 import type { Env } from "../src/env";
+import { ORIGIN, OWNER_ID, OWNER_LOGIN, OWNER_PASSWORD, REDIRECT, VERIFIER, fresh, signInOwner } from "./owner";
 
-const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
-const VERIFIER = "v".repeat(43);
+const STATE = "state-1";
+const challengeOf = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
 
-const uid = () => `user_01T${crypto.randomUUID().replace(/-/g, "")}`;
-/** The email WorkOS confirms for a test user. Deletion must be confirmed with it. */
-const emailFor = (userId: string) => `${userId.toLowerCase()}@example.test`;
-
-/** Rows in one user's Durable Object. Reads the object directly, so the test sees what was written, not what a route says. */
-async function userRows(userId: string): Promise<number> {
-  const stub = env.USER.get(env.USER.idFromName(userId));
-  return runInDurableObject(stub, async (_instance, state) => {
-    const [row] = state.storage.sql.exec("SELECT COUNT(*) AS n FROM users").toArray();
-    return Number(row?.n ?? 0);
+/** The form a client's browser posts. Each field can be overridden. */
+function loginForm(over: Record<string, string> = {}): URLSearchParams {
+  return new URLSearchParams({
+    username: OWNER_LOGIN,
+    password: OWNER_PASSWORD,
+    redirect_uri: REDIRECT,
+    code_challenge: challengeOf(VERIFIER),
+    code_challenge_method: "S256",
+    state: STATE,
+    ...over,
   });
 }
 
-/** Mocks WorkOS's authenticate call. The body matcher checks what the Worker sends. */
-function workosAccepts(userId: string, match: (body: Record<string, unknown>) => boolean = () => true) {
-  fetchMock
-    .get(WORKOS)
-    .intercept({
-      path: "/user_management/authenticate",
-      method: "POST",
-      body: (raw) => match(JSON.parse(raw) as Record<string, unknown>),
-    })
-    .reply(200, { user: { id: userId, email: emailFor(userId) }, access_token: "not-used" });
-}
+const submit = (body: URLSearchParams) =>
+  SELF.fetch(`${ORIGIN}/auth/cli`, { method: "POST", body, redirect: "manual", headers: fresh() });
 
-function workosRefuses(match: (body: Record<string, unknown>) => boolean = () => true) {
-  fetchMock
-    .get(WORKOS)
-    .intercept({
-      path: "/user_management/authenticate",
-      method: "POST",
-      body: (raw) => match(JSON.parse(raw) as Record<string, unknown>),
-    })
-    .reply(400, { error: "invalid_grant" });
-}
-
-/** Every Set-Cookie header on a response. */
-function setCookies(res: Response): string[] {
-  return (res.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-}
-
-/** Starts a web sign-in and returns the state the browser would send back, with its cookie. */
-async function startWebSignIn() {
-  const res = await SELF.fetch(`${ORIGIN}/auth/login`, { redirect: "manual" });
-  const location = new URL(res.headers.get("location") ?? "");
-  const cookie = setCookies(res).find((c) => c.startsWith("ab_oauth_state="))?.split(";")[0] ?? "";
-  return { res, location, state: location.searchParams.get("state") ?? "", cookie };
-}
-
-const tokenPost = (body: unknown) =>
+const exchange = (body: Record<string, unknown>) =>
   SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...fresh() },
     body: JSON.stringify(body),
   });
 
-const cli = (overrides: Record<string, unknown> = {}) => ({
-  code: "cli-code",
+/** The one-time code a successful form sends the browser back with. */
+async function codeFor(over: Record<string, string> = {}): Promise<string> {
+  const res = await submit(loginForm(over));
+  expect(res.status).toBe(302);
+  return new URL(res.headers.get("location") ?? "").searchParams.get("code") ?? "";
+}
+
+const cliBody = (code: string, over: Record<string, string> = {}) => ({
+  code,
   code_verifier: VERIFIER,
-  redirect_uri: "http://127.0.0.1:53123/callback",
-  ...overrides,
+  redirect_uri: REDIRECT,
+  ...over,
 });
 
-beforeEach(() => {
-  fetchMock.activate();
-  fetchMock.disableNetConnect();
-});
-afterEach(() => {
-  fetchMock.deactivate();
-});
+/** The owner's stored login row, read from the object so the test sees what was written. */
+function ownerRow() {
+  return runInDurableObject(env.USER.get(env.USER.idFromName(OWNER_ID)), (_instance, state) => {
+    const rows = state.storage.sql.exec("SELECT user_id, email FROM account").toArray();
+    return rows[0] ?? null;
+  });
+}
 
-describe("health and errors", () => {
-  it("answers /health without any settings, with a request id", async () => {
-    // Only the bindings are passed: no setting, so the route must not need one. The rate limiters are bindings, not settings.
-    const bindings = { USER: env.USER, AUTH_RATE_LIMITER: env.AUTH_RATE_LIMITER, API_RATE_LIMITER: env.API_RATE_LIMITER } as Env;
-    const res = await worker.fetch(new Request(`${ORIGIN}/health`), bindings);
+describe("the sign-in form (GET /auth/cli)", () => {
+  it("shows the form with the client's request in hidden fields, and never the password", async () => {
+    const res = await SELF.fetch(`${ORIGIN}/auth/cli?${loginForm({ password: "" })}`, { headers: fresh() });
+    const html = await res.text();
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
-    expect(res.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/);
+    expect(res.headers.get("content-type")).toContain("text/html");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(html).toContain(`name="redirect_uri" value="${REDIRECT}"`);
+    expect(html).toContain('type="password"');
+    expect(html).not.toContain(OWNER_PASSWORD);
   });
 
-  it("returns { error, request_id } with the same id as the header", async () => {
-    const res = await SELF.fetch(`${ORIGIN}/nope`);
-    const body = (await res.json()) as { error: string; request_id: string };
-    expect(res.status).toBe(404);
-    expect(body).toEqual({ error: "not found", request_id: res.headers.get("x-request-id") });
+  it("refuses a redirect to a non-loopback host, so no form is shown for it", async () => {
+    const res = await SELF.fetch(`${ORIGIN}/auth/cli?${loginForm({ redirect_uri: "http://192.0.2.1/callback" })}`, { headers: fresh() });
+    expect(res.status).toBe(400);
   });
 
-  it("has no debug routes: the spike's E2B and bench routes are gone", async () => {
-    for (const path of ["/e2b/smoke", "/bench", "/users/user_01X/machines"]) {
-      const res = await SELF.fetch(`${ORIGIN}${path}`, { method: "POST" });
-      expect(res.status).toBe(404);
+  it("escapes a state that tries to break out of the form", async () => {
+    const res = await SELF.fetch(`${ORIGIN}/auth/cli?${loginForm({ state: `"><script>alert(1)</script>` })}`, { headers: fresh() });
+    const html = await res.text();
+    expect(res.status).toBe(200);
+    expect(html).not.toContain("<script>alert(1)");
+    expect(html).toContain("&#34;&#62;&#60;script");
+  });
+
+  it("accepts the loopback forms and the desktop app's link, and refuses any other scheme", async () => {
+    for (const redirect of ["http://127.0.0.1:1/cb", "http://[::1]:1/cb", "agentbase://auth/callback"]) {
+      const res = await SELF.fetch(`${ORIGIN}/auth/cli?${loginForm({ redirect_uri: redirect })}`, { headers: fresh() });
+      expect(res.status, redirect).toBe(200);
     }
+    const https = await SELF.fetch(`${ORIGIN}/auth/cli?${loginForm({ redirect_uri: "https://evil.example/cb" })}`, { headers: fresh() });
+    expect(https.status).toBe(400);
   });
 
-  it("returns 405 for the wrong method on a sign-in route", async () => {
-    const res = await SELF.fetch(`${ORIGIN}/auth/token`);
-    expect(res.status).toBe(405);
-  });
-
-  it("returns 500 and names the setting when one is missing", async () => {
-    const { WORKOS_API_KEY: _omit, ...rest } = env;
-    const res = await worker.fetch(new Request(`${ORIGIN}/auth/login`), rest as Env);
-    const body = (await res.json()) as { error: string; request_id: string };
-    expect(res.status).toBe(500);
-    expect(body.error).toContain("WORKOS_API_KEY");
-    expect(body.request_id).toBe(res.headers.get("x-request-id"));
-  });
-
-  it("names a VAULT_KEY_ID that is not in the keyring, and never prints key material", async () => {
-    const res = await worker.fetch(
-      new Request(`${ORIGIN}/auth/login`),
-      { ...env, VAULT_KEY_ID: "missing" } as Env,
-    );
-    const text = await res.text();
-    expect(res.status).toBe(500);
-    expect(text).toContain("VAULT_KEY_ID");
-    expect(text).not.toContain(fixture.key64);
+  it("the old web sign-in routes are gone", async () => {
+    expect((await SELF.fetch(`${ORIGIN}/auth/login`, { headers: fresh() })).status).toBe(404);
+    expect((await SELF.fetch(`${ORIGIN}/auth/callback?code=x&state=y`, { headers: fresh() })).status).toBe(404);
   });
 });
 
-describe("web sign-in", () => {
-  it("redirects to WorkOS AuthKit with the client, the callback and a fresh state", async () => {
-    const { res, location, state, cookie } = await startWebSignIn();
+describe("signing in as the owner (POST /auth/cli)", () => {
+  it("the right login and password send the browser back to the client with a code and its state", async () => {
+    const res = await submit(loginForm());
     expect(res.status).toBe(302);
-    expect(location.origin + location.pathname).toBe(`${WORKOS}/user_management/authorize`);
-    expect(location.searchParams.get("client_id")).toBe("client_test");
-    expect(location.searchParams.get("redirect_uri")).toBe(`${ORIGIN}/auth/callback`);
-    expect(location.searchParams.get("provider")).toBe("authkit");
-    expect(state.length).toBeGreaterThanOrEqual(32);
-    expect(cookie).toMatch(/^ab_oauth_state=/);
-    expect(cookie).not.toContain(state);
+    const location = new URL(res.headers.get("location") ?? "");
+    expect(location.origin + location.pathname).toBe(REDIRECT);
+    expect(location.searchParams.get("state")).toBe(STATE);
+    expect(location.searchParams.get("code")?.length).toBeGreaterThan(20);
   });
 
-  it("a GitHub sign-in on the web creates the user and sets a sealed session cookie", async () => {
-    const user = uid();
-    const { state, cookie } = await startWebSignIn();
-    workosAccepts(user, (body) => body.client_secret === "sk_test_not_a_key" && body.code === "web-code");
-
-    const res = await SELF.fetch(`${ORIGIN}/auth/callback?code=web-code&state=${state}`, {
-      redirect: "manual",
-      headers: { cookie },
-    });
+  it("a desktop sign-in returns through the app's link with its code", async () => {
+    const res = await submit(loginForm({ redirect_uri: "agentbase://auth/callback" }));
     expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toBe(`${ORIGIN}/`);
-    expect(await userRows(user)).toBe(1);
-
-    const session = setCookies(res).find((c) => c.startsWith("ab_session="));
-    expect(session).toMatch(/HttpOnly/);
-    expect(session).toMatch(/SameSite=Lax/);
-    const value = readCookie(new Request(ORIGIN, { headers: { cookie: session!.split(";")[0] } }), "ab_session") ?? "";
-    expect(value).not.toContain(user);
-
-    const keyring = await vaultKeyring(loadSettings(env));
-    const opened = await openValue(keyring, value, z.object({ user_id: z.string(), exp: z.number().refine(unexpired) }));
-    expect(opened?.user_id).toBe(user);
+    expect(res.headers.get("location")).toMatch(/^agentbase:\/\/auth\/callback\?code=/);
   });
 
-  it("a tampered state writes nothing and never reaches WorkOS", async () => {
-    const user = uid();
-    const { cookie } = await startWebSignIn();
-    // No WorkOS mock: the Worker must refuse before it calls WorkOS. An unmatched call would fail the test with a 502.
-    const res = await SELF.fetch(`${ORIGIN}/auth/callback?code=web-code&state=forged`, {
-      redirect: "manual",
-      headers: { cookie },
-    });
+  it("a wrong password shows the form again with 401, and sends no code", async () => {
+    const res = await submit(loginForm({ password: "not the password at all" }));
+    const html = await res.text();
+    expect(res.status).toBe(401);
+    expect(res.headers.get("location")).toBeNull();
+    expect(html).toContain("not right");
+    expect(html).not.toContain("not the password at all");
+  });
+
+  it("a wrong login is refused the same way as a wrong password", async () => {
+    const res = await submit(loginForm({ username: "someone-else" }));
+    expect(res.status).toBe(401);
+    expect(res.headers.get("location")).toBeNull();
+  });
+
+  it("a form without a password is a 400, and names no value", async () => {
+    const body = loginForm();
+    body.delete("password");
+    const res = await submit(body);
     expect(res.status).toBe(400);
-    expect(await userRows(user)).toBe(0);
+    expect(await res.text()).not.toContain(OWNER_LOGIN);
   });
 
-  it("a callback with no state cookie is refused", async () => {
-    const res = await SELF.fetch(`${ORIGIN}/auth/callback?code=web-code&state=anything`, { redirect: "manual" });
-    expect(res.status).toBe(400);
-  });
-
-  it("a callback without a code (the user cancelled) is refused", async () => {
-    const res = await SELF.fetch(`${ORIGIN}/auth/callback?error=access_denied`, { redirect: "manual" });
+  it("a form whose PKCE challenge is not S256 is refused before the password is checked", async () => {
+    const res = await submit(loginForm({ code_challenge_method: "plain" }));
     expect(res.status).toBe(400);
   });
 });
 
-describe("CLI and desktop sign-in", () => {
-  it("the same GitHub account on the CLI reaches the same user as on the web", async () => {
-    const user = uid();
-    const { state, cookie } = await startWebSignIn();
-    workosAccepts(user);
-    await SELF.fetch(`${ORIGIN}/auth/callback?code=web-code&state=${state}`, { redirect: "manual", headers: { cookie } });
-
-    workosAccepts(user, (body) => body.code_verifier === VERIFIER && body.client_secret === undefined);
-    const res = await tokenPost(cli());
+describe("the token exchange (POST /auth/token)", () => {
+  it("the code and the verifier give the owner's session and refresh token, and store the login", async () => {
+    const res = await exchange(cliBody(await codeFor()));
     expect(res.status).toBe(200);
     const body = (await res.json()) as { user_id: string; session: string; refresh: string };
-    expect(body).toMatchObject({ user_id: user });
-    expect(body.session).toMatch(/^abs_/);
-    expect(body.refresh).toMatch(/^abr_/);
-    expect(await userRows(user)).toBe(1);
+    expect(body.user_id).toBe(OWNER_ID);
+    expect(body.session.startsWith(`abs_${OWNER_ID}.`)).toBe(true);
+    expect(body.refresh.startsWith(`abr_${OWNER_ID}.`)).toBe(true);
+    expect(await ownerRow()).toEqual({ user_id: OWNER_ID, email: OWNER_LOGIN });
   });
 
-  it("accepts a loopback redirect on any port, including IPv6 loopback", async () => {
-    const user = uid();
-    workosAccepts(user);
-    const res = await tokenPost(cli({ redirect_uri: "http://[::1]:9/callback" }));
-    expect(res.status).toBe(200);
+  it("a code is spent once: the second exchange is refused", async () => {
+    const code = await codeFor();
+    expect((await exchange(cliBody(code))).status).toBe(200);
+    const again = await exchange(cliBody(code));
+    expect(again.status).toBe(400);
+    expect(((await again.json()) as { error: string }).error).toContain("used already");
   });
 
-  it("a wrong code_verifier is refused with 400 and writes no row", async () => {
-    const user = uid();
-    workosRefuses((body) => body.code_verifier === "wrong".padEnd(43, "x"));
-    const res = await tokenPost(cli({ code_verifier: "wrong".padEnd(43, "x") }));
+  it("a wrong verifier is refused, and the code still works with the right one", async () => {
+    const code = await codeFor();
+    const wrong = await exchange(cliBody(code, { code_verifier: "w".repeat(43) }));
+    expect(wrong.status).toBe(400);
+    expect((await exchange(cliBody(code))).status).toBe(200);
+  });
+
+  it("a code exchanged for a different redirect is refused", async () => {
+    const code = await codeFor();
+    const res = await exchange(cliBody(code, { redirect_uri: "http://127.0.0.1:9999/other" }));
     expect(res.status).toBe(400);
-    expect(await userRows(user)).toBe(0);
   });
 
-  it("a redirect to a non-loopback host is refused before WorkOS is called", async () => {
-    const res = await tokenPost(cli({ redirect_uri: "http://192.0.2.1/callback" }));
+  it("a changed code is refused", async () => {
+    const code = await codeFor();
+    const res = await exchange(cliBody(`${code.slice(0, -2)}AA`));
     expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string; request_id: string };
-    expect(body.error).toBe("invalid request: redirect_uri");
-    expect(body.request_id).toBe(res.headers.get("x-request-id"));
   });
 
-  it("a short PKCE verifier is refused", async () => {
-    const res = await tokenPost(cli({ code_verifier: "short" }));
+  it("an expired code is refused", async () => {
+    const keyring = vaultKeyring(loadSettings(env));
+    const expired = sealValue(keyring, {
+      id: randomToken(16),
+      challenge: challengeOf(VERIFIER),
+      redirect_uri: REDIRECT,
+      exp: expiresIn(-5),
+    });
+    const res = await exchange(cliBody(expired));
     expect(res.status).toBe(400);
   });
 
   it("a body that is not JSON is refused", async () => {
-    const res = await SELF.fetch(`${ORIGIN}/auth/token`, { method: "POST", body: "{nope" });
+    const res = await SELF.fetch(`${ORIGIN}/auth/token`, { method: "POST", body: "{nope", headers: fresh() });
     expect(res.status).toBe(400);
-  });
-
-  it("a user id with a dot is refused and writes nothing", async () => {
-    const user = "user_01.dotted";
-    workosAccepts(user);
-    const res = await tokenPost(cli());
-    expect(res.status).toBe(502);
-    expect(await userRows(user)).toBe(0);
-  });
-
-  it("an unreachable or failing WorkOS is a 502, and nothing is written", async () => {
-    fetchMock.get(WORKOS).intercept({ path: "/user_management/authenticate", method: "POST" }).reply(503, "down");
-    const res = await tokenPost(cli());
-    expect(res.status).toBe(502);
   });
 });
 
-describe("CLI sign-in start (P3.1)", () => {
-  const challenge = "c".repeat(43);
-  const start = (params: Record<string, string>) =>
-    SELF.fetch(`${ORIGIN}/auth/cli?${new URLSearchParams(params)}`, { redirect: "manual" });
+describe("the sign-in lock", () => {
+  it("ten wrong passwords in a row lock sign-in, even for the right password, until the lock ends", async () => {
+    for (let i = 0; i < 10; i++) {
+      expect((await submit(loginForm({ password: `wrong-${i}-password` }))).status).toBe(401);
+    }
+    const locked = await submit(loginForm());
+    expect(locked.status).toBe(429);
+    expect(Number(locked.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(await locked.text()).toContain("Too many failed sign-ins");
 
-  it("sends the browser to WorkOS with the loopback redirect and the PKCE challenge, and writes nothing", async () => {
-    const res = await start({ redirect_uri: "http://127.0.0.1:49152/callback", code_challenge: challenge, code_challenge_method: "S256", state: "s1" });
-    expect(res.status).toBe(302);
-    const location = new URL(res.headers.get("location") ?? "");
-    expect(location.origin + location.pathname).toBe(`${WORKOS}/user_management/authorize`);
-    expect(location.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:49152/callback");
-    expect(location.searchParams.get("code_challenge")).toBe(challenge);
-    expect(location.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(location.searchParams.get("state")).toBe("s1");
+    // The lock ends with time. The test moves its end into the past rather than waiting fifteen minutes.
+    await runInDurableObject(env.USER.get(env.USER.idFromName(OWNER_ID)), (_instance, state) => {
+      state.storage.sql.exec("UPDATE login_lock SET locked_until = 0");
+    });
+    expect((await submit(loginForm())).status).toBe(302);
   });
 
-  it("refuses a redirect that is not a loopback address, and a challenge with another method", async () => {
-    const base = { code_challenge: challenge, code_challenge_method: "S256", state: "s1" };
-    expect((await start({ ...base, redirect_uri: "https://evil.example/callback" })).status).toBe(400);
-    expect((await start({ ...base, redirect_uri: "http://127.0.0.1:1/callback", code_challenge_method: "plain" })).status).toBe(400);
+  it("a right password clears the count, so nine wrong ones after it do not lock", async () => {
+    for (let i = 0; i < 9; i++) expect((await submit(loginForm({ password: `wrong-${i}-password` }))).status).toBe(401);
+    expect((await submit(loginForm())).status).toBe(302);
+    for (let i = 0; i < 9; i++) expect((await submit(loginForm({ password: `again-${i}-password` }))).status).toBe(401);
+  });
+
+  it("a locked attempt is refused before the password is checked, and is not counted", async () => {
+    await runInDurableObject(env.USER.get(env.USER.idFromName(OWNER_ID)), (_instance, state) => {
+      state.storage.sql.exec("INSERT OR REPLACE INTO login_lock (id, failures, locked_until) VALUES (1, 0, ?)", Date.now() + 60_000);
+    });
+    const res = await submit(loginForm({ password: "wrong-while-locked" }));
+    expect(res.status).toBe(429);
+    const failures = await runInDurableObject(env.USER.get(env.USER.idFromName(OWNER_ID)), (_instance, state) =>
+      Number(state.storage.sql.exec("SELECT failures FROM login_lock").toArray()[0]?.failures ?? 0),
+    );
+    expect(failures).toBe(0);
+  });
+});
+
+describe("the owner's settings", () => {
+  it("a missing owner password is a 500 that names it, and never prints the login or password", async () => {
+    const { OWNER_PASSWORD: _omit, ...rest } = env;
+    const res = await worker.fetch(new Request(`${ORIGIN}/auth/cli?${loginForm()}`), rest as Env);
+    const text = await res.text();
+    expect(res.status).toBe(500);
+    expect(text).toContain("OWNER_PASSWORD");
+    expect(text).not.toContain(OWNER_LOGIN);
+  });
+
+  it("a signed-in owner can be signed in again: a second family of tokens, the same user", async () => {
+    const first = await signInOwner();
+    const second = await signInOwner();
+    expect(second.user_id).toBe(first.user_id);
+    expect(second.session).not.toBe(first.session);
   });
 });
