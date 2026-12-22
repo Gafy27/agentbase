@@ -34,7 +34,7 @@ export type CloudState = z.infer<typeof CloudState>;
 export const ServerName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "a server name: lowercase letters, digits and dashes");
 
 /** One server the app can use. `local` is this computer's server, which needs no sign-in, so `signedIn` is true for it. */
-export const ServerInfo = z.object({ name: ServerName, url: z.url(), local: z.boolean(), signedIn: z.boolean() });
+export const ServerInfo = z.object({ name: ServerName, label: z.string(), url: z.url(), local: z.boolean(), signedIn: z.boolean() });
 export type ServerInfo = z.infer<typeof ServerInfo>;
 
 /**

@@ -29,8 +29,8 @@ test("the server list names a server, an https address and whether it is signed 
   const state = ConnectionState.parse({
     current: "staging",
     servers: [
-      { name: "local", url: "http://127.0.0.1:3000", local: true, signedIn: true },
-      { name: "staging", url: "https://staging.example.com", local: false, signedIn: false },
+      { name: "local", label: "thinkpad", url: "http://127.0.0.1:3000", local: true, signedIn: true },
+      { name: "staging", label: "staging", url: "https://staging.example.com", local: false, signedIn: false },
     ],
     pending: false,
     error: null,
@@ -40,8 +40,8 @@ test("the server list names a server, an https address and whether it is signed 
 });
 
 test("a server name is lowercase letters, digits and dashes, and the list is never empty", () => {
-  const server = { url: "https://staging.example.com", local: false, signedIn: true };
+  const server = { label: "staging", url: "https://staging.example.com", local: false, signedIn: true };
   assert.throws(() => ConnectionState.parse({ current: "Staging", servers: [{ name: "Staging", ...server }], pending: false, error: null }));
   assert.throws(() => ConnectionState.parse({ current: "local", servers: [], pending: false, error: null }));
-  assert.throws(() => ConnectionState.parse({ current: "x", servers: [{ name: "x", url: "not a url", local: false, signedIn: true }], pending: false, error: null }));
+  assert.throws(() => ConnectionState.parse({ current: "x", servers: [{ name: "x", label: "x", url: "not a url", local: false, signedIn: true }], pending: false, error: null }));
 });

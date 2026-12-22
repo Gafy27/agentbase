@@ -52,14 +52,14 @@ export function MachinesView({ machines, selected, onSelect, onChanged }: Props)
         <span className="muted">Machines {machines.data?.length ?? 0}</span>
         <Button variant="solid" onClick={() => setCreating(true)}>New machine</Button>
       </div>
-      {notes.map((note) => <Notice key={note}>{note}</Notice>)}
-      {notes.length > 0 && <div className="actions"><Button onClick={() => setNotes([])}>Dismiss</Button></div>}
-      {machines.error && <Notice tone="error">{machines.error}</Notice>}
       {creating && (
         <Dialog title="New machine" onClose={() => setCreating(false)}>
           <CreateMachine onCreated={() => { setCreating(false); onChanged(); }} />
         </Dialog>
       )}
+      {notes.map((note) => <Notice key={note}>{note}</Notice>)}
+      {notes.length > 0 && <div className="actions"><Button onClick={() => setNotes([])}>Dismiss</Button></div>}
+      {machines.error && <Notice tone="error">{machines.error}</Notice>}
       <ul className="list">
         {machines.data?.map((m) => (
           <li key={m.name}>

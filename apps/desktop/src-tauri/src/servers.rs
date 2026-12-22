@@ -169,6 +169,8 @@ fn redirect() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct ServerInfo {
     name: String,
+    /// What the menu shows for it: this computer's name for the local server, the server's name otherwise.
+    label: String,
     url: String,
     /// This computer's server. It needs no sign-in, so `signed_in` is true for it.
     local: bool,
@@ -205,10 +207,26 @@ pub struct Connections {
     refreshing: Mutex<()>,
 }
 
+/// This computer's name, as the OS reports it (`hostname`). Read once; the local server shows it instead of a fixed word.
+fn computer_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        std::process::Command::new("hostname")
+            .output()
+            .ok()
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| LOCAL.into())
+    })
+    .clone()
+}
+
 fn servers_of(file: &File) -> Vec<ServerInfo> {
-    let mut out = vec![ServerInfo { name: LOCAL.into(), url: config::local_address(), local: true, signed_in: true }];
+    let mut out = vec![ServerInfo { name: LOCAL.into(), label: computer_name(), url: config::local_address(), local: true, signed_in: true }];
     out.extend(file.servers.iter().map(|(name, entry)| ServerInfo {
         name: name.clone(),
+        label: name.clone(),
         url: entry.url.clone(),
         local: false,
         signed_in: entry.sign_in.is_some(),

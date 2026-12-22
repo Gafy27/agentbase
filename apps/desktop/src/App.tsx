@@ -113,9 +113,8 @@ export default function App() {
   return (
     <div className="app">
       <header className="chrome">
-        <span className="chrome-squares" aria-hidden="true"><i /><i /><i /></span>
-        <span className="brand">agentbase</span>
         <ServerPicker connection={connection} onError={setNotice} />
+        <span className="chrome-squares" aria-hidden="true"><i /><i /><i /></span>
         <span className={`api api-${apiState}`}><i aria-hidden="true" />{API_TEXT[apiState]}</span>
       </header>
       {(cloud?.error ?? connection?.error ?? notice) && <Notice tone="error">{cloud?.error ?? connection?.error ?? notice}</Notice>}
