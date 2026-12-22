@@ -4,7 +4,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { settings } from "../../src/cli/config.ts";
+import { configOrDefault } from "../../src/cli/servers.ts";
 import { Config } from "../../src/config.ts";
 import { open } from "../../src/credentials/vault.ts";
 import { DEFAULT_CONNECTION } from "../../src/sandbox/record.ts";
@@ -33,7 +33,8 @@ const Row = z.object({
 
 /** The server's database, opened read-only for one call. */
 function withDb<T>(use: (db: DatabaseSync, sealKey: Buffer) => T): T {
-  const { config } = settings();
+  // The local database and its seal key are read from config.json, whichever server the CLI is signed in to.
+  const config = configOrDefault();
   if (!config.dbFile || !config.sealKey) throw new Error("the server's config has no database or seal key: run agentbase init");
   const db = new DatabaseSync(config.dbFile, { readOnly: true });
   try {

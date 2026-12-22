@@ -2,7 +2,8 @@
 // (`ades.t3.relay`). A person's `ades.t3` block in config overrides them. Config names no ADE; this file does.
 
 import { z } from "zod";
-import { MAX_PORT, type Config } from "../../config.ts";
+import { MAX_PORT } from "../../sandbox/port.ts";
+import type { Config } from "../../config.ts";
 
 const Positive = z.number().int().positive();
 

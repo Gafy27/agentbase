@@ -3,6 +3,7 @@
 // Optional base_url for GitHub Enterprise Server.
 
 import { defineConnector } from "../definition.ts";
+import { GITHUB_FIELDS } from "../fields.ts";
 import { githubHooks, GitHubOptions } from "./hooks.ts";
 
 export default defineConnector({
@@ -10,9 +11,7 @@ export default defineConnector({
   env: {},
   connect: "secret",
   signIn: "github-app",
-  fields: [
-    { name: "base_url", label: "GitHub Enterprise Server URL (default https://github.com)", secret: false },
-  ],
+  fields: GITHUB_FIELDS,
   options: GitHubOptions,
   defaults: {},
   unit: "key",

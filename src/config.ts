@@ -13,8 +13,8 @@ const Positive = z.number().int().positive();
 /** Bytes of the random local token and of the sealing key that `init` writes. */
 export const RANDOM_BYTES = 32;
 
-/** The highest TCP port. */
-export const MAX_PORT = 65535;
+/** The highest TCP port (src/sandbox/port.ts, where the ADE schemas read it without loading this file). */
+export { MAX_PORT } from "./sandbox/port.ts";
 
 /**
  * Fixed values of the ACP adapter: JSON-RPC error codes, the HTTP status it checks, the server route it calls, and the scheme a
@@ -86,8 +86,10 @@ const ComposioSettings = z.object({
  * not a secret: the device flow takes no client secret, and the App's private key is never used.
  */
 const GitHubSettings = z.object({
-  /** The Client ID of the GitHub App people sign in with (its settings page names it). Unset: the sign-in form asks for one. */
-  appClientId: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/).optional(),
+  /** The Client ID of the GitHub App people sign in with (its settings page names it). Not a secret. Defaults to the agentbase App. */
+  appClientId: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/).default("Iv23liv6sHimEfVTA4Db"),
+  /** The App's URL name (github.com/apps/<slug>). The install page is built from it. */
+  appSlug: z.string().regex(/^[a-z0-9-]{1,100}$/).default("agentbase-cloud"),
   /** A sign-in whose token ends sooner than this is renewed: before a launch, a repository list, an ADE sync, and by the server's sweep. */
   renewMarginMinutes: Positive.default(60),
   /** How often the server renews the sign-ins near their end and gives the new token to the running sandboxes. Keep it well under the margin. */
@@ -236,8 +238,12 @@ export const Config = z
         machineSyncSeconds: Positive.default(10),
         /** How often the server looks at each running sandbox to pause the idle ones (src/session/idle.ts). */
         idleCheckSeconds: Positive.default(60),
-        /** How long the CLI waits before it reattaches to a session whose connection dropped. */
-        reattachSeconds: Positive.default(3),
+        /** The CLI's reattach after a dropped connection (src/cli/agent-shell.ts): the first wait, the longest wait, and how long it keeps trying. */
+        reattachMinSeconds: Positive.default(1),
+        reattachMaxSeconds: Positive.default(10),
+        reattachWindowSeconds: Positive.default(300),
+        /** How long `agentbase login` waits for the browser to come back to the CLI (src/cli/servers.ts). */
+        signInSeconds: Positive.default(300),
         /** The turn pump (src/agent/turns.ts): its first wait after a poll that read nothing, the longest wait, and the factor each wait grows by. */
         turnPollMs: Positive.default(250),
         turnPollMaxMs: Positive.default(5000),

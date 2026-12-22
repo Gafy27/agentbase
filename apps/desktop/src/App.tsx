@@ -4,16 +4,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api/index.ts";
 import { POLL_MS } from "./constants.ts";
-import { cloudState, listenCloudState, listenSelectMachine, setTrayStatus } from "./tauri.ts";
-import { CloudState, Machines, type Machine } from "./schemas.ts";
+import { cloudState, connectionSignIn, connectionState, listenCloudState, listenConnections, listenSelectMachine, setTrayStatus } from "./tauri.ts";
+import { CloudState, ConnectionState } from "./schemas.ts";
+import type { Machine } from "../../../src/contract/machines.ts";
 import { MachinesView } from "./views/Machines.tsx";
 import { AgentsView } from "./views/Agents.tsx";
 import { RepositoriesView } from "./views/Repositories.tsx";
 import { ProvidersView } from "./views/Providers.tsx";
 import { ToolsView } from "./views/Tools.tsx";
 import { E2bField } from "./components/E2bField.tsx";
-import { CloudControl } from "./components/Cloud.tsx";
-import { Notice } from "./components/ui.tsx";
+import { ServerPicker } from "./components/Servers.tsx";
+import { Button, Notice } from "./components/ui.tsx";
 
 // Each tab's grain sits in a different corner, as the landing page places its grain per card.
 const TABS = [
@@ -35,12 +36,17 @@ export default function App() {
   const [apiState, setApiState] = useState<ApiState>("checking");
   const [machines, setMachines] = useState<{ data: Machine[] | undefined; error: string | undefined }>({ data: undefined, error: undefined });
   const [cloud, setCloud] = useState<CloudState | undefined>(undefined);
+  const [connection, setConnection] = useState<ConnectionState | undefined>(undefined);
   const [notice, setNotice] = useState<string | undefined>(undefined);
   const mode = cloud?.mode;
+  const server = connection?.current;
+  // A cloud server with no session is not an error: the app asks the person to sign in, and calls nothing until they do.
+  const signedOut = connection?.servers.find((s) => s.name === server);
+  const needsSignIn = signedOut !== undefined && !signedOut.local && !signedOut.signedIn;
 
   const refresh = useCallback(async () => {
     try {
-      const data = await api.call("GET", "/machines", Machines);
+      const data = await api.call("GET /machines");
       setMachines({ data, error: undefined });
       setApiState("connected");
     } catch (err) {
@@ -49,13 +55,29 @@ export default function App() {
     }
   }, []);
 
-  // The machines come from the server of the current mode, so a switch between local and cloud drops the old list and reloads.
+  // The machines come from the server in use, so switching the server drops the old list and reloads; the open machine is dropped too.
   useEffect(() => {
     setMachines({ data: undefined, error: undefined });
+    setSelected(null);
+    if (!server || needsSignIn) {
+      if (needsSignIn) setApiState("unreachable");
+      return;
+    }
     void refresh();
     const timer = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(timer);
-  }, [refresh, mode]);
+  }, [refresh, mode, server, needsSignIn]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let live = true;
+    connectionState().then((state) => live && setConnection(state), (err: unknown) => live && setNotice(err instanceof Error ? err.message : String(err)));
+    void listenConnections((state) => live && setConnection(state)).then((f) => (live ? (unlisten = f) : f()));
+    return () => {
+      live = false;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -91,12 +113,19 @@ export default function App() {
   return (
     <div className="app">
       <header className="chrome">
+        <ServerPicker connection={connection} onError={setNotice} />
         <span className="chrome-squares" aria-hidden="true"><i /><i /><i /></span>
-        <span className="brand">agentbase</span>
         <span className={`api api-${apiState}`}><i aria-hidden="true" />{API_TEXT[apiState]}</span>
-        <CloudControl cloud={cloud} onError={setNotice} />
       </header>
-      {(cloud?.error ?? notice) && <Notice tone="error">{cloud?.error ?? notice}</Notice>}
+      {(cloud?.error ?? connection?.error ?? notice) && <Notice tone="error">{cloud?.error ?? connection?.error ?? notice}</Notice>}
+      {needsSignIn && (
+        <Notice>
+          <span>Not signed in to {server}. </span>
+          <Button variant="solid" onClick={() => server && connectionSignIn(server).catch((err: unknown) => setNotice(err instanceof Error ? err.message : String(err)))}>
+            Sign in
+          </Button>
+        </Notice>
+      )}
       <nav className="tabs" aria-label="Sections">
         {TABS.map((t, i) => (
           <button key={t.id} type="button" className="tab" aria-current={tab === t.id} onClick={() => setTab(t.id)}>

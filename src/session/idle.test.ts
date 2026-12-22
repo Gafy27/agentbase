@@ -231,3 +231,27 @@ test("a session or turn on a machine the idle check paused starts the same sandb
   assert.ok(fake.calls.includes("resume:sbx-1"));
   assert.ok(!fake.calls.includes("create"));
 });
+
+test("start schedules the repeating pass on the jobs port, runs it when due, and stop drops it", async (t) => {
+  const { check, lines } = setup(t);
+  const handlers = new Map<string, () => Promise<void> | void>();
+  const scheduled = new Map<string, number>();
+  const jobs = {
+    on: (name: string, handler: () => Promise<void> | void) => void handlers.set(name, handler),
+    schedule: (name: string, at: number) => void scheduled.set(name, at),
+    cancel: (name: string) => void scheduled.delete(name),
+    stop: () => undefined,
+  };
+  const every = Config.parse({}).timeouts.idleCheckSeconds * 1000;
+  const before = Date.now();
+  check.start(jobs);
+  const at = scheduled.get("idle-check");
+  assert.ok(at !== undefined && at >= before + every && at <= Date.now() + every, "the first pass is one idle-check interval away");
+  await handlers.get("idle-check")!();
+  assert.ok(scheduled.has("idle-check"), "a pass that ends schedules the next one");
+  assert.deepEqual(lines, [], "nothing is paused: the machine was only just seen");
+  check.stop();
+  assert.ok(!scheduled.has("idle-check"), "stop cancels the pass");
+  await handlers.get("idle-check")!();
+  assert.ok(!scheduled.has("idle-check"), "a pass that runs after stop schedules nothing");
+});

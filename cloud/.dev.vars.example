@@ -1,0 +1,18 @@
+# Copy to .dev.vars for `npm run dev`. Every value is a placeholder: choose your own password and key.
+# Deployed, these are secrets set in the dashboard or with `wrangler secret put`. A Deploy to Cloudflare button asks for the first two.
+
+# The dashboard password for the owner, at least 12 characters. Change it later to change the password.
+OWNER_PASSWORD=replace-with-at-least-12-characters
+
+# Encrypts the saved keys and sign-ins. Run `openssl rand -base64 32`, or use a passphrase of at least 32 characters.
+# Keep a copy: without it the saved data can't be read.
+ENCRYPTION_KEY=replace-with-openssl-rand-base64-32-output
+
+# Optional. Defaults: the login name is "owner"; ENVIRONMENT is production in wrangler.jsonc and development is the local value here.
+# OWNER_USERNAME=owner
+# ENVIRONMENT=development
+# GITHUB_APP_CLIENT_ID=Iv1.replace_me
+# BACKUP_RETENTION_DAYS=30
+# OPERATOR_KEY=replace-with-at-least-32-random-characters
+# Rotation: VAULT_KEYS (a JSON object of key id to base64 key) and VAULT_KEY_ID take the place of ENCRYPTION_KEY. See cloud/README.md.
+# Turn tunables, the defaults: PUMP_SECONDS=3, PUMP_MAX_FAILURES=5, STREAM_POLL_SECONDS=1, STREAM_KEEPALIVE_SECONDS=15, MAX_PROMPT_BYTES=65536

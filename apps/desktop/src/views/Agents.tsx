@@ -5,13 +5,13 @@ import { useState } from "react";
 import { api } from "../api/index.ts";
 import { CLI_COMMAND } from "../constants.ts";
 import { useLoad } from "../hooks.ts";
-import { Agents, Subscriptions, type AgentEntry } from "../schemas.ts";
+import type { AgentEntry } from "../../../../src/contract/agents.ts";
 import { Button, Logo, Notice, Status } from "../components/ui.tsx";
 import { Terminal } from "../components/Terminal.tsx";
 
 export function AgentsView() {
-  const agents = useLoad(() => api.call("GET", "/agents", Agents), []);
-  const subs = useLoad(() => api.call("GET", "/subscriptions", Subscriptions), []);
+  const agents = useLoad(() => api.call("GET /agents"), []);
+  const subs = useLoad(() => api.call("GET /subscriptions"), []);
   const [signing, setSigning] = useState<AgentEntry | null>(null);
   const [finished, setFinished] = useState(false);
 

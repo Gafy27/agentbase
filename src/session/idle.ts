@@ -17,6 +17,7 @@ import { activityLines, ACTIVITY_MARK, readActivityVerdict, serviceSettings } fr
 import { pairAdeNamed } from "../ades/registry.ts";
 import { sandboxNamed } from "../sandbox/index.ts";
 import { DEFAULT_CONNECTION, ProviderName } from "../sandbox/record.ts";
+import type { Jobs } from "../ports.ts";
 import { pairedAdesOf, type MachineRow } from "../storage/entities.ts";
 import { listAgentSessions, listMachines, runningTurnOf, setMachinePaused, type Db } from "../storage/store.ts";
 import type { Config } from "../config.ts";
@@ -26,6 +27,8 @@ import { isHeld, lastHeld, pauseUnlessHeld } from "./hold.ts";
 export { holdMachine } from "./hold.ts";
 
 const MS_PER_MINUTE = 60_000;
+/** The job name of the repeating pass (src/ports.ts Jobs). */
+const IDLE_JOB = "idle-check";
 
 /** The tmux sessions the activity script prints after this mark: how many clients each has attached, and its last output (epoch seconds). */
 const TMUX_MARK = "agentbase-tmux";
@@ -109,9 +112,10 @@ export interface IdleCheck {
  * The idle check over one user's machines. `start` repeats it every `timeouts.idleCheckSeconds`; a pass that is still going when the next
  * one is due is not overlapped. `log` gets one line per pause, and one per problem (a provider that does not list, a machine it cannot check) until that problem clears.
  */
-export function idleCheck(db: Db, deps: SessionDeps, user: string, cfg: Config, log: (line: string) => void = console.log): IdleCheck & { start(): IdleCheck } {
+export function idleCheck(db: Db, deps: SessionDeps, user: string, cfg: Config, log: (line: string) => void = console.log): IdleCheck & { start(jobs: Jobs): IdleCheck } {
   const seen = new Map<string, Seen>();
-  let timer: NodeJS.Timeout | undefined;
+  /** The jobs port the pass is scheduled on while the check runs (src/ports.ts). Unset while stopped. */
+  let jobs: Jobs | undefined;
   let running: Promise<void> | null = null;
   // Set by stop: a pass under way then reads and writes nothing more, since the database may be closing. A pause it already asked the
   // provider for is found by the next machine-state sync (src/session/interactive.ts syncMachineStates).
@@ -146,7 +150,10 @@ export function idleCheck(db: Db, deps: SessionDeps, user: string, cfg: Config, 
     // Checked again as the pause starts: a session or a turn may have started while the check ran (src/session/hold.ts).
     const paused = await pauseUnlessHeld(machine.id, () => stopped || turnRunning(db, user, machine), async () => {
       await adapter.suspend(sandboxId);
-      if (!stopped) setMachinePaused(db, user, machine.name);
+      if (!stopped) {
+        setMachinePaused(db, user, machine.name);
+        deps.sleepRelays?.(sandboxId);
+      }
     });
     seen.delete(machine.id);
     if (!paused || stopped) return;
@@ -178,6 +185,7 @@ export function idleCheck(db: Db, deps: SessionDeps, user: string, cfg: Config, 
         const found = listing.find((s) => s.id === m.provider_sandbox_id);
         if (found?.state === "paused") {
           setMachinePaused(db, user, m.name);
+          deps.sleepRelays?.(found.id);
           seen.delete(m.id);
           continue;
         }
@@ -201,14 +209,19 @@ export function idleCheck(db: Db, deps: SessionDeps, user: string, cfg: Config, 
     },
     stop() {
       stopped = true;
-      if (timer) clearInterval(timer);
-      timer = undefined;
+      jobs?.cancel(IDLE_JOB);
+      jobs = undefined;
     },
-    start() {
-      if (timer) clearInterval(timer);
+    start(port: Jobs) {
       stopped = false;
-      timer = setInterval(() => void self.run(), cfg.timeouts.idleCheckSeconds * 1000);
-      timer.unref();
+      jobs = port;
+      const every = cfg.timeouts.idleCheckSeconds * 1000;
+      // The next pass is scheduled when this one ends, so passes never overlap, and a stop during a pass schedules nothing.
+      port.on(IDLE_JOB, async () => {
+        await self.run();
+        if (!stopped && jobs === port) port.schedule(IDLE_JOB, Date.now() + every);
+      });
+      port.schedule(IDLE_JOB, Date.now() + every);
       return self;
     },
   };

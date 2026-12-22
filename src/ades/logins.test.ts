@@ -10,7 +10,8 @@ import { claudeCode } from "../agents/claude-code/index.ts";
 import { codex } from "../agents/codex/index.ts";
 import { connectSubscription, subscriptionSealed } from "../storage/store.ts";
 import { tempDb } from "../test-db.ts";
-import { decide, hashOf, parseRead, readScript, syncAdeLogins, writeScript } from "./logins.ts";
+import { decide, hashOf, parseRead, readScript, writeScript } from "./login-sync.ts";
+import { syncAdeLogins } from "./logins.ts";
 
 const KEY = randomBytes(32);
 const claude = (access: string) => JSON.stringify({ claudeAiOauth: { accessToken: access, refreshToken: `r-${access}`, expiresAt: 1_900_000_000_000 } });

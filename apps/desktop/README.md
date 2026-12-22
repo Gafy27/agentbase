@@ -50,7 +50,7 @@ seconds. **New machine** takes:
   boxes, one for vCPU and one for GB, with the allowed range in each. Fixed-size providers show none. Leave the size
   on *Provider default* to take the provider's own.
 
-A machine's page shows its provider, its size, when its Composio tools last synced to it, and its ADEs. Sandbox
+A machine's page shows its provider, its size, and its ADEs. Sandbox
 machines have **Pause** and **Resume**; a paused sandbox also resumes when a session starts. **Delete machine** destroys
 the sandbox at its provider first, then removes the record. If the provider cannot destroy it, the machine stays. If a service app (T3 Code, Orca) still lists the machine, the app says where to remove it in
 that app.
@@ -123,22 +123,18 @@ Each sandbox gets one MCP entry for these tools, with a session credential that 
 
 ## Cloud (optional)
 
-**Upgrade to cloud** in the header starts in local mode and stays off until `desktop.json` has a `cloud` block:
+The header has no cloud sign-in button. The app runs in local mode, and cloud mode is off until `desktop.json` has a `cloud` block:
 
 ```json
 { "agentbaseRepo": "/absolute/path/to/agentbase",
   "cloud": {
-    "serverUrl": "https://agentbase.example.com",
-    "supabaseUrl": "https://<project>.supabase.co",
-    "publishableKey": "<the project's publishable key>",
+    "serverUrl": "https://agentbase-cloud-staging.example.workers.dev",
     "scheme": "agentbase"
   } }
 ```
 
-Upgrade opens your browser for sign-in with GitHub or Google. When the browser returns to the app, the header shows your
-account, and the app talks to the cloud server. **Sign out** returns to local mode. Local mode sends nothing to the cloud.
-The `scheme` must match the deep-link scheme in `src-tauri/tauri.conf.json`, and the redirect `<scheme>://auth/callback`
-must be on the Supabase project's allowed list. The URLs must be https.
+Sign-in is the cloud server's own owner sign-in, the same one `agentbase login` uses: the browser opens `/auth/cli` on `serverUrl`, the owner signs in with the login and password set on the server, and the browser returns through `<scheme>://auth/callback`. No other sign-in provider is involved. When a signed-in session exists, the header shows "cloud" and the app talks to the cloud server. **Sign out** returns to local mode. Local mode sends nothing to the cloud.
+The `scheme` must match the deep-link scheme in `src-tauri/tauri.conf.json`. The `serverUrl` must be https. The server accepts the redirect `<scheme>://auth/callback` from the desktop app with no other setup.
 
 ## The tray and the window
 
@@ -158,7 +154,6 @@ must be on the Supabase project's allowed list. The URLs must be https.
 | Sign in does nothing or fails | The app cannot find `agentbase`. Run `npm link` in the checkout, then restart the app. |
 | **Open** is off on a terminal ADE | Add `agentbaseRepo` to `desktop.json`. |
 | **Install** is off, *Not installed* | The service app is not on this computer. Install it, then reopen the machine. |
-| **Upgrade to cloud** is greyed out | `desktop.json` has no `cloud` block. |
 | A forge shows **Broken** | Its token stopped working. Disconnect, then connect again with a new token. |
 | A tool stays unconnected after approving | Reopen the Composio link from the notice under the list, then come back to the app. |
 

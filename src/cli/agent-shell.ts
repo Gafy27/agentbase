@@ -11,7 +11,8 @@ import { z } from "zod";
 import { SessionStart } from "../session/interactive.ts";
 import { CLOSE_GONE, CLOSE_REFUSED, SshAttach } from "../session/terminal.ts";
 import { api, ApiError } from "./api.ts";
-import { CliError, describeError, settings } from "./config.ts";
+import { CliError, describeError } from "./config.ts";
+import { settings } from "./servers.ts";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 /** The exit code ssh gives when its own connection fails (not the remote command's). */
@@ -69,12 +70,20 @@ export function sshArgs(target: SshTarget, files: SshFiles, remote: string): str
   ];
 }
 
-/** How one attach ended: the remote command's exit, a dropped connection to reattach to, or a sandbox that is gone. */
-type Attach = { kind: "ended"; code: number } | { kind: "lost" } | { kind: "gone" };
+/** How one attach ended: the remote command's exit, a dropped connection to reattach to, or a sandbox that is gone. `opened` says whether the connection got as far as open. */
+type Attach = { kind: "ended"; code: number } | { kind: "lost"; opened: boolean } | { kind: "gone" };
 
-/** The pty category: a websocket to the server, with this terminal's input and output piped through it. */
-function runPty(name: string, session: string): Promise<Attach> {
-  const { url, token } = settings();
+/** The wait before reattach number `attempt` (from 0): the minimum, doubled each time, never past the maximum. */
+export function reattachWaitSeconds(attempt: number, timeouts: { reattachMinSeconds: number; reattachMaxSeconds: number }): number {
+  return Math.min(timeouts.reattachMaxSeconds, timeouts.reattachMinSeconds * 2 ** attempt);
+}
+
+/**
+ * The pty category: a websocket to the server, with this terminal's input and output piped through it. A reconnect does not reject when
+ * the server cannot be reached: the close says it was lost, and the loop in attach() waits and tries again.
+ */
+async function runPty(name: string, session: string, reconnecting: boolean): Promise<Attach> {
+  const { url, token } = await settings();
   const query = new URLSearchParams({
     name,
     session,
@@ -99,14 +108,16 @@ function runPty(name: string, session: string): Promise<Attach> {
       if (raw) stdin.setRawMode(false);
     };
     socket.on("error", (err) => {
-      // Before the connection opens, an error is a refusal (for example a bad token). After it, the close says what happened.
-      if (!opened) reject(new CliError(`could not attach: ${describeError(err)}`));
+      // Before the first connection opens, an error is a refusal (for example a bad token). After it, the close says what happened.
+      if (!opened && !reconnecting) reject(new CliError(`could not attach: ${describeError(err)}`));
     });
     socket.on("open", () => {
       opened = true;
       if (raw) stdin.setRawMode(true);
       stdin.on("data", onInput);
       stdout.on("resize", onResize);
+      // The server redraws the screen for the new size, so a reattach sends the size it has.
+      onResize();
     });
     socket.on("message", (data: Buffer) => stdout.write(data));
     socket.on("close", (code, reason) => {
@@ -117,7 +128,7 @@ function runPty(name: string, session: string): Promise<Attach> {
         console.error(reason.toString());
         return resolve({ kind: "ended", code: 1 });
       }
-      resolve({ kind: "lost" });
+      resolve({ kind: "lost", opened });
     });
   });
 }
@@ -146,7 +157,7 @@ async function runSsh(name: string, session: string): Promise<Attach> {
       child.on("error", reject);
       child.on("exit", (exit) => resolve(exit ?? 1));
     });
-    return code === SSH_CONNECTION_FAILED ? { kind: "lost" } : { kind: "ended", code };
+    return code === SSH_CONNECTION_FAILED ? { kind: "lost", opened: false } : { kind: "ended", code };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -182,16 +193,26 @@ export async function attach(name: string, options: AttachOptions = {}): Promise
   };
   const onSignal = () => void end().then(() => process.exit(1));
   for (const signal of SIGNALS) process.on(signal, onSignal);
+  // The outage: when it began, and how many reattaches have failed since. A connection that opened starts a new one.
+  let outage: { since: number; attempt: number } | undefined;
   try {
     for (;;) {
-      const outcome = start.attach === "pty" ? await runPty(name, start.session) : await runSsh(name, start.session);
+      const outcome = start.attach === "pty" ? await runPty(name, start.session, outage !== undefined) : await runSsh(name, start.session);
       if (outcome.kind === "ended") return outcome.code;
       if (outcome.kind === "gone") {
         console.error("the sandbox was removed (it sat idle too long), so this session is gone: start a new session");
         return 1;
       }
-      console.error(`connection lost; reattaching to the session in ${settings().config.timeouts.reattachSeconds}s (Ctrl-C to stop)`);
-      await new Promise((resolve) => setTimeout(resolve, settings().config.timeouts.reattachSeconds * 1000));
+      const { timeouts } = (await settings()).config;
+      if (outage === undefined || outcome.opened) outage = { since: Date.now(), attempt: 0 };
+      const wait = reattachWaitSeconds(outage.attempt, timeouts);
+      if (Date.now() + wait * 1000 - outage.since > timeouts.reattachWindowSeconds * 1000) {
+        console.error(`could not reattach within ${timeouts.reattachWindowSeconds}s; the session keeps running. Reattach with --resume ${start.session}`);
+        return 1;
+      }
+      console.error(`connection lost; reattaching in ${wait}s (Ctrl-C to stop)`);
+      await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+      outage.attempt += 1;
     }
   } finally {
     for (const signal of SIGNALS) process.off(signal, onSignal);

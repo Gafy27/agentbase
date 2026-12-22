@@ -10,7 +10,12 @@ const DEV_PORT = Number(new URL(tauriConf.build.devUrl).port);
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
-  // Machines.tsx imports the ADE records from apps/ade (the one list the terminal CLI and the app share), so the dev server may serve apps/.
-  server: { port: DEV_PORT, strictPort: true, fs: { allow: [fileURLToPath(new URL("../", import.meta.url)), fileURLToPath(new URL(".", import.meta.url))] } },
+  // The app imports the ADE records from apps/ade (the one list the terminal CLI and the app share), and the API's shapes from the repo's
+  // src/contract (the one contract every host reads), so the dev server may serve the repo root.
+  server: {
+    port: DEV_PORT,
+    strictPort: true,
+    fs: { allow: [fileURLToPath(new URL("../../", import.meta.url)), fileURLToPath(new URL("../", import.meta.url)), fileURLToPath(new URL(".", import.meta.url))] },
+  },
   build: { target: "es2022" },
 });

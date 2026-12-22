@@ -1,0 +1,24 @@
+{
+  "name": "agentbase-cloud",
+  "private": true,
+  "type": "module",
+  "description": "agentbase control plane on Cloudflare Workers: Worker, settings and the owner sign-in (phase 1).",
+  "scripts": {
+    "dev": "node scripts/sync-schema.mjs && node scripts/sync-image.mjs && wrangler dev --local",
+    "typecheck": "node scripts/sync-schema.mjs && node scripts/sync-image.mjs && node ../scripts/sync-ade-scripts.mjs && tsc -p .",
+    "test": "node scripts/sync-schema.mjs && node scripts/sync-image.mjs && node ../scripts/sync-ade-scripts.mjs && vitest run",
+    "test:live": "node scripts/live.mjs",
+    "load:check": "node --experimental-strip-types test/load/check.ts"
+  },
+  "dependencies": {
+    "e2b": "^2.68.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.8.0",
+    "@cloudflare/workers-types": "^4.20250101.0",
+    "typescript": "^5.9.3",
+    "vitest": "~3.2.0",
+    "wrangler": "^4.0.0"
+  }
+}

@@ -7,7 +7,10 @@
 
 import { quote } from "../../sandbox/shell.ts";
 import { instructionText, type AgentProvider, type HarnessSpec, type Launch } from "../agent.ts";
-import { AUTH_FILE, kindOf, localLogin, parseAuth, tokenOf } from "./login.ts";
+import { GROK_MODELS } from "../models.ts";
+import { GROK } from "../login-shapes.ts";
+import { kindOf } from "./login-file.ts";
+import { localLogin } from "./login.ts";
 
 /** Grok's config dir name, under the session's own folder (src/agents/paths.ts sessionDir). */
 const DIR = "grok";
@@ -16,22 +19,14 @@ const DIR = "grok";
 const writeInstructions = (dir: string, spec: HarnessSpec) => `mkdir -p ${dir} && printf %s ${quote(instructionText(spec))} >${dir}/AGENTS.md`;
 
 export const grok: AgentProvider = {
-  name: "grok",
+  name: GROK.name,
   label: "Grok",
   binary: "grok",
   dir: DIR,
-  home: { env: "GROK_HOME", dir: ".grok" },
-  // The Grok models `grok models` lists (2.0.21), its default first. Other models it lists come from the account's plan, so none is offered.
-  models: [
-    { id: "grok-4.7", name: "Grok 4.7" },
-    { id: "grok-4.6", name: "Grok 4.6" },
-    { id: "grok-4.5", name: "Grok 4.5" },
-  ],
+  home: { env: "GROK_HOME", dir: GROK.home.dir },
+  models: GROK_MODELS,
   login: {
-    provider: "xai",
-    file: AUTH_FILE,
-    parse: parseAuth,
-    tokenOf,
+    ...GROK.login,
     local: localLogin,
     kindOf,
   },

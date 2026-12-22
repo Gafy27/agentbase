@@ -5,30 +5,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { z } from "zod";
+import { CREDENTIALS_FILE } from "./login-file.ts";
 
-/** The name of the credentials file in Claude Code's config dir. */
-export const CREDENTIALS_FILE = ".credentials.json";
-
-/** The shape of Claude Code's own credentials file. The refresh token is what lets the sandbox refresh the login itself. */
-export const CredentialsFile = z.object({
-  claudeAiOauth: z.object({
-    accessToken: z.string().min(1),
-    refreshToken: z.string().min(1),
-    expiresAt: z.number().int().positive(),
-  }).passthrough(),
-}).passthrough();
-export type CredentialsFile = z.infer<typeof CredentialsFile>;
-
-/** Parses a Claude Code credentials file, as the laptop has it or as the sandbox wrote it back. */
-export const parseCredentials = (text: string): CredentialsFile => CredentialsFile.parse(JSON.parse(text));
-
-/** The prefix of a Claude Code subscription token (`claude setup-token`). Any other `sk-ant-` token is an API key. */
-const SUBSCRIPTION_PREFIX = "sk-ant-oat";
-const API_KEY_PREFIX = "sk-ant-";
-
-/** The kind of a pasted Claude secret, or null when it is not one. */
-export const kindOf = (secret: string) => (secret.startsWith(SUBSCRIPTION_PREFIX) ? "subscription" : secret.startsWith(API_KEY_PREFIX) ? "api-key" : null);
+export * from "./login-file.ts";
 
 /**
  * The login on this computer, as Claude Code keeps it: the macOS Keychain item, else its credentials file. Throws, with the message the

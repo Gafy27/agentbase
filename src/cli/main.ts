@@ -12,30 +12,27 @@ import { agentNamed } from "../agents/registry.ts";
 import { Config, loadConfig, RANDOM_BYTES } from "../config.ts";
 import { ConnectionName, DEFAULT_CONNECTION, ProviderName, SandboxProviderName } from "../sandbox/record.ts";
 import type { KeyField } from "../sandbox/sandbox.ts";
-import { AgentSessionRow, ConnectionAccess, MachineKind, MachineRow, MachineStatus, ProviderConnection, ToolConnectionView } from "../storage/entities.ts";
-import { init as initStore, open } from "../storage/store.ts";
-import { api } from "./api.ts";
+import { AgentSessionRow, ConnectionAccess, ProviderConnection, ToolConnectionView } from "../storage/entities.ts";
+import { init as initStore } from "../storage/store.ts";
+import { open } from "../adapters/sqlite-node.ts";
+import { api, route } from "./api.ts";
 import { attach } from "./agent-shell.ts";
 import { pickRepo } from "./pick.ts";
 import { DEFAULT_GIT_PROVIDER } from "../connectors/git/registry.ts";
 import { AGENT_LIST } from "../agents/registry.ts";
 import { CredentialKind, type AgentProvider } from "../agents/agent.ts";
-import { CliError, configPath, settings } from "./config.ts";
+import { CliError, configPath } from "./config.ts";
+import { chooseServer, settings } from "./servers.ts";
+import { columns, flag, need } from "./args.ts";
+import { serverAdd, serverList, serverRemove, serverUse, signIn, signOut, tokensCreate, tokensList, tokensRevoke } from "./accounts.ts";
 import { serveDevice } from "./daemon.ts";
 import { acp } from "../acp/main.ts";
 
 type Command = (args: string[]) => Promise<void>;
 
-const need = (value: string | undefined, name: string): string => {
-  if (value === undefined) throw new CliError(`missing ${name}`);
-  return value;
-};
-const columns = (cells: (string | number | null)[]) => cells.map((c) => String(c ?? "-").padEnd(26)).join("").trimEnd();
 
 /** Opens a page in the browser. Best effort: when no browser opens, the address was already printed. */
 
-/** A flag's value, as in `--cpu 2`, or undefined. */
-const flag = (args: string[], name: string) => { const at = args.indexOf(name); return at >= 0 ? args[at + 1] : undefined; };
 
 /**
  * `init`: writes config.json with a new local token and sealing key, then creates the database and its one user row.
@@ -69,14 +66,8 @@ const MachineFlags = z.object({
   image: z.string().min(1).optional(),
   connection: ConnectionName.optional(),
 });
-/** What a machine shows: its name, provider, size and state. */
-/** A machine as the server shows it (src/storage/entities.ts machineView): its state is running or paused, and its kind is sandbox or device. */
-const MachineView = MachineRow.pick({ name: true, provider: true, cpu: true, memory_gib: true }).extend({ state: MachineStatus, kind: MachineKind });
 /** What `sessions` shows: the session's id, its agent, its repo, and when it started. */
 const AgentSessionView = AgentSessionRow.pick({ id: true, agent: true, repo: true, created_at: true });
-
-/** The one-time reply of `machines create --provider device`: the machine, and the token the daemon on the computer presents. */
-const DeviceMade = MachineView.extend({ token: z.string().min(1) });
 
 /**
  * `machines create <name> --provider <provider> [--cpu N] [--memory-gib N] [--timeout-minutes N] [--image I] [--connection C]`, where the
@@ -92,17 +83,19 @@ async function machinesCreate(args: string[]): Promise<void> {
     if (Object.entries(spec).some(([key, v]) => !["name", "provider"].includes(key) && v !== undefined)) {
       throw new CliError("a device has its computer's own size, image and connection: remove those flags");
     }
-    const made = await api("POST", "/machines", DeviceMade, { body: { name: spec.name, provider: "device" } });
+    // The one-time reply of a device: the machine, and the token the daemon on the computer presents (docs/devices.md).
+    const made = await route("POST /machines", { body: { name: spec.name, provider: "device" } });
+    if (made.token === undefined) throw new CliError("the server did not return the device's token");
     console.log(`device ${made.name} registered. Its token is shown once; copy it now:\n${made.token}`);
     console.log(`run this on the computer: agentbase daemon --token ${made.token}`);
     return;
   }
-  const machine = await api("POST", "/machines", MachineView, { body: Object.fromEntries(Object.entries(spec).filter(([, v]) => v !== undefined)) });
+  const machine = await route("POST /machines", { body: Object.fromEntries(Object.entries(spec).filter(([, v]) => v !== undefined)) });
   console.log(columns([machine.name, machine.provider, machine.state]));
 }
 
 async function machinesList(): Promise<void> {
-  const rows = await api("GET", "/machines", z.array(MachineView));
+  const rows = await route("GET /machines");
   if (rows.length === 0) console.log(`no machines yet: machines create <name> --provider <${providerNames()}>`);
   for (const m of rows) console.log(columns([m.name, m.provider, m.state]));
 }
@@ -127,7 +120,7 @@ async function tokenRevoke([name]: string[]): Promise<void> {
 }
 
 async function machinesDelete([name]: string[]): Promise<void> {
-  await api("DELETE", `/machines/${encodeURIComponent(need(name, "machine name"))}`, z.unknown());
+  await route("DELETE /machines/:id", { params: { id: need(name, "machine name") } });
   console.log(`deleted ${name}`);
 }
 
@@ -362,7 +355,7 @@ async function daemon(args: string[]): Promise<void> {
   // --server names the service (for example a tunnel's https address). Without it, the address the config names is used; a computer with no config
   // dials the address the config schema defaults to.
   const defaults = Config.parse({});
-  const base = flag(args, "--server") ?? (existsSync(configPath()) ? settings().url : `http://${defaults.host}:${defaults.port}`);
+  const base = flag(args, "--server") ?? (existsSync(configPath()) ? (await settings()).url : `http://${defaults.host}:${defaults.port}`);
   const stop = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => stop.abort());
   console.log(`device daemon serving ${base}`);
@@ -381,6 +374,15 @@ const providerNames = () => [...SandboxProviderName.options, "device"].join("|")
 const commands = new Map<string, CommandEntry>([
   ["init", { run: init, args: "", help: "create the data dir, config.json (token, sealing key) and the database; runs once" }],
   ["serve", { run: serve, args: "", help: "run the API in this terminal (Ctrl-C stops it)" }],
+  ["server add", { run: serverAdd, args: "<name> <url>", help: "add a server by https address (http only on a loopback address)" }],
+  ["server use", { run: serverUse, args: "<name>", help: "make a server the one commands talk to" }],
+  ["server list", { run: serverList, args: "", help: "list servers, the current one marked, and whether each is signed in" }],
+  ["server remove", { run: serverRemove, args: "<name>", help: "end the sign-in there and forget the server" }],
+  ["login", { run: signIn, args: "[--no-browser]", help: "sign in to the current server (or --server NAME) in the browser; local needs none" }],
+  ["logout", { run: signOut, args: "", help: "end the sign-in to the current server and remove its tokens" }],
+  ["tokens create", { run: tokensCreate, args: "<name> [--scopes a,b] [--expires-in-days N]", help: "create an API token, shown once; default scopes machines:read,sessions:write" }],
+  ["tokens list", { run: tokensList, args: "", help: "list API tokens on the current server" }],
+  ["tokens revoke", { run: tokensRevoke, args: "<id>", help: "revoke an API token" }],
   ["provider add", { run: providerAdd, args: "<provider> [name]", help: "save a sandbox provider key (typed hidden)" }],
   ["provider list", { run: providerList, args: "", help: "list saved sandbox provider keys" }],
   ["provider remove", { run: providerRemove, args: "<provider> [name]", help: "remove a sandbox provider key" }],
@@ -420,9 +422,20 @@ const usage = () => {
   ].join("\n");
 };
 
+/**
+ * `--server NAME` picks the server for this one command, anywhere on the line. `daemon` keeps its own `--server`, which is an address.
+ */
+function takeServer(argv: string[]): string[] {
+  if (argv[0] === "daemon") return argv;
+  const at = argv.indexOf("--server");
+  if (at < 0) return argv;
+  chooseServer(need(argv[at + 1], "a server name after --server"));
+  return [...argv.slice(0, at), ...argv.slice(at + 2)];
+}
+
 /** Two-word commands are matched first (`machines list`), then one-word ones (`run`). */
 export async function run(argv: string[]): Promise<void> {
-  const [first = "", second = "", ...rest] = argv;
+  const [first = "", second = "", ...rest] = takeServer(argv);
   if (first === "--version" || first === "-v") return void console.log(version());
   if (first === "" || first === "--help" || first === "-h") return void console.log(usage());
   const pair = commands.get(`${first} ${second}`);

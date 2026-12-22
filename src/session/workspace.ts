@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { sessionRoot, sessionWorkdir } from "../agents/paths.ts";
-import { quote } from "../sandbox/adapter.ts";
+import { quote } from "../sandbox/shell.ts";
 
 /** A git URL the sandbox may clone: https, ssh or git@host:path. The URL goes into a shell, so anything else is refused. */
 export const RepoUrl = z.string().max(300).regex(/^(https:\/\/|ssh:\/\/|git@)[A-Za-z0-9._~:/@+-]+$/, "must be an https, ssh or git@ URL");
