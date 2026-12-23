@@ -82,6 +82,9 @@ export function e2bDriver(cfg: Config, apiKey: string, base: string): Driver {
         metadata: { [TAG]: tag },
         timeoutMs,
         lifecycle: { onTimeout: "pause" },
+        // The sandbox's URLs (where a published port such as T3's server is served) need no traffic access token. Without this, E2B
+        // refuses requests to them with a 403 whenever the project's default has made sandboxes private.
+        network: { allowPublicTraffic: true },
       });
       return box.sandboxId;
     },

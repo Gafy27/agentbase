@@ -18,13 +18,15 @@ const fake = vi.hoisted(() => {
       return {};
     },
   });
+  const createOptions: unknown[] = [];
   const Sandbox = {
-    create: async (template: string) => {
+    create: async (template: string, options: unknown) => {
       created.push(template);
+      createOptions.push(options);
       return { sandboxId: `sbx_${created.length}` };
     },
   };
-  return { existing, built, created, Template, Sandbox };
+  return { existing, built, created, createOptions, Template, Sandbox };
 });
 
 vi.mock("e2b", () => ({ Template: fake.Template, Sandbox: fake.Sandbox }));
@@ -37,6 +39,7 @@ beforeEach(() => {
   fake.existing.clear();
   fake.built.length = 0;
   fake.created.length = 0;
+  fake.createOptions.length = 0;
 });
 
 describe("e2b create", () => {
@@ -58,5 +61,11 @@ describe("e2b create", () => {
     await e2b.create(KEY, { ...options, image: "my-image" });
     expect(fake.created).toEqual(["my-image"]);
     expect(fake.built).toEqual([]);
+  });
+
+  it("a sandbox is created with public traffic allowed, so its URLs need no E2B traffic access token", async () => {
+    await e2b.create(KEY, options);
+    expect(fake.createOptions).toHaveLength(1);
+    expect(fake.createOptions[0]).toMatchObject({ network: { allowPublicTraffic: true } });
   });
 });

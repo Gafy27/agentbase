@@ -117,7 +117,15 @@ export const e2b: SandboxDriver = {
   },
   async create(apiKey, { image, timeoutMinutes, metadata }) {
     const { Sandbox } = await sdk();
-    const options = { apiKey, metadata, timeoutMs: timeoutMinutes * 60_000, lifecycle: { onTimeout: "pause" as const } };
+    // The sandbox's URLs (where a published port is served) need no traffic access token. Without this, E2B refuses requests to them
+    // with a 403 whenever the project's default has made sandboxes private.
+    const options = {
+      apiKey,
+      metadata,
+      timeoutMs: timeoutMinutes * 60_000,
+      lifecycle: { onTimeout: "pause" as const },
+      network: { allowPublicTraffic: true },
+    };
     // An explicit image is used as given. Without one, the sandbox starts from the agentbase template (the Dockerfile with Claude Code).
     const sandbox = await Sandbox.create(image ?? (await agentbaseImage(apiKey)), options);
     return sandbox.sandboxId;
