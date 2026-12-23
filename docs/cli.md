@@ -40,7 +40,7 @@ flags, arguments or pipes, so they do not land in shell history.
 | `agentbase provider list` | Lists saved keys by provider and name. |
 | `agentbase provider remove <provider> [name]` | Removes a key. |
 
-Providers: `e2b`, `daytona`, `instabox`, `freestyle`, `agent37`, `boxd`, `boat`, `vercel`
+Providers: `e2b`, `daytona`, `instabox`, `sandboxplease`, `freestyle`, `agent37`, `boxd`, `boat`, `vercel`
 ([sandbox-providers.md](sandbox-providers.md)).
 
 ## Machines

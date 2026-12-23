@@ -22,9 +22,10 @@ import { registry } from "../connectors/registry.ts";
 import type { ToolRouter } from "../composio/port.ts";
 import { ToolSlug } from "../composio/slug.ts";
 import {
-  ConflictError, connectSubscription, createDeviceMachine, createMachine, deviceByToken, enabledToolIds, ensureToolIdentity, getMachine, init,
-  listAgentSessions, listConnections, listMachines, listSubscriptions, listToolConnections, markPaired, NotFoundError, putConnection, removeConnection,
-  removeToolConnection, requestToolSync, saveToolConnection, sessionById, setToolEnabled, toolSyncOf, turnById, type Db,
+  apiTokenUser, ConflictError, connectSubscription, createApiToken, createDeviceMachine, createMachine, deviceByToken, enabledToolIds, ensureApiToken,
+  ensureToolIdentity, getMachine, init, listAgentSessions, listApiTokens, listConnections, listMachines, listSubscriptions, listToolConnections, markPaired,
+  NotFoundError, putConnection, removeConnection, removeToolConnection, requestToolSync, revokeApiToken, saveToolConnection, sessionById, setToolEnabled,
+  toolSyncOf, turnById, type Db,
 } from "../storage/store.ts";
 import { machineView, pairedAdesOf } from "../storage/entities.ts";
 import { deleteMachine, endAgentSession, pauseMachine, resumeMachine, startAgentSession, syncMachineStates, type SessionDeps } from "../session/interactive.ts";
@@ -36,6 +37,7 @@ import { sshAttach } from "../session/terminal.ts";
 import { RepoUrl } from "../session/workspace.ts";
 import { dockerfileText, memoryBuildLock } from "../sandbox/provision.ts";
 import { DeviceHub, hashToken, newDeviceToken } from "./device.ts";
+import { newApiToken } from "./tokens.ts";
 import { ADES, PairAdeName, pairAdeNamed, relayHubsOf, type AdeDef } from "../ades/registry.ts";
 import { installService, pairService, relayFlowOf, serviceSettings, settingsOf, type AdeRelay } from "../ades/core.ts";
 import { syncAdeGit } from "../ades/git.ts";
@@ -44,7 +46,7 @@ import { DEFAULT_GIT_PROVIDER, isGitProvider } from "../connectors/git/registry.
 import { listGitRepos } from "../connectors/git/repos.ts";
 import { forgeDetails } from "../connectors/git/provider.ts";
 import { DeviceSignIns, SignInRefusedError } from "../connectors/github/sign-in.ts";
-import { githubAppFromEnv, installedAccounts } from "../connectors/github/app.ts";
+import { githubAppFromEnv, installedAccounts, installPageUrl } from "../connectors/github/app.ts";
 import { adapterOf, runningSandbox } from "../session/interactive.ts";
 
 /** A day in milliseconds, for the stored login's lifetime (config `limits.loginDays`). */
@@ -271,7 +273,7 @@ const routes: Handlers<Ctx> = {
     const installedOn = app ? await installedAccounts(app).catch(() => undefined) : undefined;
     return registry.flatMap((d) => d.connect === "none" ? [] : [{
       name: d.name, connect: d.connect, fields: d.fields, git: isGitProvider(d.name),
-      ...(d.signIn ? { sign_in: { kind: d.signIn, app_client_id: c.config.github.appClientId ?? null, install_url: `https://github.com/apps/${c.config.github.appSlug}/installations/new`, ...(installedOn ? { installed_on: installedOn } : {}) } } : {}),
+      ...(d.signIn ? { sign_in: { kind: d.signIn, app_client_id: c.config.github.appClientId ?? null, install_url: installPageUrl(c.config.github.appSlug), ...(installedOn ? { installed_on: installedOn } : {}) } } : {}),
     }]);
   },
   // A sign-in with no key pasted (src/connectors/github/sign-in.ts): the start gives the code the person types at GitHub; each poll asks
@@ -477,16 +479,27 @@ function statusOf(err: unknown): number {
   return 500;
 }
 
-/** The config's token must be presented as the bearer. Without one in the config (before `init`), nothing is let in. Compared byte by byte, never early out. */
-const tokenMatches = (given: string, token: string | undefined): boolean => {
-  if (!token) return false;
-  const a = new TextEncoder().encode(given);
-  const b = new TextEncoder().encode(token);
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i]! ^ b[i]!;
-  return diff === 0;
-};
+const ApiTokenAdd = z.strictObject({ name: z.string().trim().min(1).max(60) });
+
+/**
+ * The API's tokens, on the local host: `GET /tokens`, `POST /tokens` and `DELETE /tokens/:name`. They are not in the contract (the Worker has its
+ * own, cloud/src/tokens.ts). Names, and when each was made, used and revoked; a value is shown once, when it is made, and never again.
+ */
+async function tokensRoute(db: Db, user: string, request: Request, url: URL): Promise<Response> {
+  const parts = url.pathname.split("/");
+  if (parts.length === 2 && request.method === "GET") return Response.json(listApiTokens(db, user));
+  if (parts.length === 2 && request.method === "POST") {
+    const { name } = ApiTokenAdd.parse(await request.json().catch(() => undefined));
+    const token = newApiToken();
+    createApiToken(db, user, name, hashToken(token));
+    return Response.json({ name, token }, { status: 201 });
+  }
+  if (parts.length === 3 && request.method === "DELETE") {
+    revokeApiToken(db, user, decodeURIComponent(parts[2]!));
+    return new Response(null, { status: 204 });
+  }
+  return Response.json({ error: "not found" }, { status: 404 });
+}
 
 /** An error as its response. A cause the server names keeps its status and cause, so each client shows the one text for it. */
 function failure(err: unknown): Response {
@@ -512,7 +525,7 @@ export interface ApiDeps {
 export interface Api {
   /** One request, end to end: the token check, the route, its handler. Never throws: an error is answered with its status. */
   handle(request: Request): Promise<Response>;
-  /** Whether a bearer token is the config's token. The terminal's upgrade (src/api/server.ts) checks the same. */
+  /** Whether a bearer token is one of the API's working tokens, the config's included. The terminal's upgrade (src/api/server.ts) checks the same. */
   allows(bearer: string): boolean;
   /** The local user, the session dependencies, and the start command of each session this process started. */
   user: string;
@@ -522,11 +535,13 @@ export interface Api {
   agent: Agent;
 }
 
-/** The API over one database: the local user's, with the config's token. The server (src/api/server.ts) adapts it to a host. */
+/** The API over one database: the local user's, with its tokens. The server (src/api/server.ts) adapts it to a host. */
 export function createApi(db: Db, { config, secret, probe = checkKey, router = null, sandbox = sandboxAdapters(config), hub = new DeviceHub(), relays = relayHubsOf(config, secret), signIns = new DeviceSignIns() }: ApiDeps): Api {
   checkNames(config);
   setRuntimeConfig(config);
   const user = init(db);
+  // The config's token is one of the API's tokens, kept as its hash. A token revoked since stays revoked; a new one in config.json replaces it.
+  if (config.token) ensureApiToken(db, user, hashToken(config.token));
   const session: SessionDeps = {
     secret, tools: { env: config.connectors, router, composio: config.composio }, sandbox, defaultAgent: config.defaultAgent ?? DEFAULT_AGENT, buildLock: memoryBuildLock(),
     sleepRelays: (sandboxId) => {
@@ -549,15 +564,16 @@ export function createApi(db: Db, { config, secret, probe = checkKey, router = n
 
   return {
     user, session, commands, agent,
-    allows: (bearer) => tokenMatches(bearer, config.token),
+    allows: (bearer) => apiTokenUser(db, hashToken(bearer)) === user,
     async handle(request) {
       try {
         const url = new URL(request.url);
         const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
-        // A device call carries the device's own token; every other call carries the config's token.
+        // A device call carries the device's own token; every other call carries one of the API's tokens.
         const device = url.pathname.startsWith("/device/") ? deviceByToken(db, hashToken(bearer)) : null;
-        const allowed = url.pathname.startsWith("/device/") ? device !== null : tokenMatches(bearer, config.token);
+        const allowed = url.pathname.startsWith("/device/") ? device !== null : apiTokenUser(db, hashToken(bearer)) === user;
         if (!allowed) return new Response(null, { status: 401 });
+        if (url.pathname === "/tokens" || url.pathname.startsWith("/tokens/")) return await tokensRoute(db, user, request, url);
 
         const matched = routeKey(request.method, url.pathname);
         if (matched === null) return Response.json({ error: "not found" }, { status: 404 });

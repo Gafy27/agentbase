@@ -18,6 +18,8 @@
     "homeFileMode": "600"
   },
   "github": {
+    "appClientId": "Iv23liv6sHimEfVTA4Db",
+    "appSlug": "agentbase-cloud",
     "renewMarginMinutes": 60,
     "renewSweepSeconds": 300,
     "callSeconds": 30,
