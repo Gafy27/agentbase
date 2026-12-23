@@ -413,6 +413,15 @@ pub async fn bearer(app: &AppHandle) -> Result<Option<(String, String)>, String>
         .await
         .map_err(|_| format!("cannot reach {} to renew the sign-in: check the address with agentbase server list", entry.url))?;
     if res.status() == reqwest::StatusCode::UNAUTHORIZED {
+        // The session is over: forget it, so the app shows its "Sign in" notice for this server. A kept session would read as
+        // signed in and fail on every call.
+        update(|file| {
+            if let Some(entry) = file.servers.get_mut(&name) {
+                entry.sign_in = None;
+            }
+            Ok(())
+        })?;
+        publish(app).await;
         return Err(format!("the sign-in to {name} has ended: sign in again"));
     }
     if !res.status().is_success() {
