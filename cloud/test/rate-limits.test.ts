@@ -8,8 +8,13 @@ const WORKOS = "https://api.workos.com";
 const VERIFIER = "v".repeat(43);
 const API_LIMIT = 120;
 const AUTH_LIMIT = 30;
-/** The API case sends API_LIMIT + 1 requests one after another, so it needs more than the runner's default 5 seconds when the suite runs in parallel. */
-const SEQUENTIAL_REQUESTS_MS = 30_000;
+/**
+ * The API case sends requests one after another until one is refused. The limit's windows are fixed to the clock (miniflare counts per
+ * floor(now / period)), so a run that crosses a minute boundary restarts the count there: the refusal then comes within two windows' worth.
+ * That is why the run may take up to 2 * API_LIMIT + 1 requests, and why it needs more than the runner's default 5 seconds when the suite runs in parallel.
+ */
+const MAX_SEQUENTIAL_REQUESTS = 2 * API_LIMIT + 1;
+const SEQUENTIAL_REQUESTS_MS = 60_000;
 
 beforeEach(() => {
   fetchMock.activate();
@@ -42,7 +47,7 @@ describe("rate limits (P6.2)", () => {
     const other = await signIn(user);
 
     let refused: Response | null = null;
-    for (let i = 0; i < API_LIMIT + 1 && refused === null; i++) {
+    for (let i = 0; i < MAX_SEQUENTIAL_REQUESTS && refused === null; i++) {
       const res = await listMachines(limited);
       if (res.status === 429) refused = res;
       else expect(res.status).toBe(200);
@@ -55,7 +60,7 @@ describe("rate limits (P6.2)", () => {
     expect((await listMachines(other)).status).toBe(200);
   }, SEQUENTIAL_REQUESTS_MS);
 
-  it("/auth/* is limited per IP: the 31st request from one IP is a 429, and another IP is not affected", async () => {
+  it("/auth/* is limited per IP: a request past the limit from one IP is a 429, and another IP is not affected", async () => {
     const post = (ip: string) =>
       SELF.fetch(`${ORIGIN}/auth/token`, {
         method: "POST",
@@ -63,11 +68,16 @@ describe("rate limits (P6.2)", () => {
         body: "{}",
       });
     const ip = "198.51.100.23";
-    for (let i = 0; i < AUTH_LIMIT; i++) expect((await post(ip)).status).toBe(400);
-
-    const refused = await post(ip);
-    expect(refused.status).toBe(429);
-    expect(refused.headers.get("retry-after")).toBe("60");
+    // Each request before the refusal is a 400 (the body is empty). The windows are fixed to the clock, so the refusal may come up to two
+    // windows' worth of requests in (see MAX_SEQUENTIAL_REQUESTS).
+    let refused: Response | null = null;
+    for (let i = 0; i < 2 * AUTH_LIMIT + 1 && refused === null; i++) {
+      const res = await post(ip);
+      if (res.status === 429) refused = res;
+      else expect(res.status).toBe(400);
+    }
+    expect(refused).not.toBeNull();
+    expect(refused!.headers.get("retry-after")).toBe("60");
     expect((await post("198.51.100.24")).status).toBe(400);
   });
 });
