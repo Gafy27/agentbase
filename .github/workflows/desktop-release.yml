@@ -48,7 +48,6 @@ jobs:
 
       # The Linux bundles carry the agentbase server, which is staged from the repository root (scripts/stage-desktop-linux.sh).
       - name: Install the repository's dependencies
-        if: matrix.platform == 'linux'
         run: npm ci
 
       - name: Install the desktop app's dependencies
