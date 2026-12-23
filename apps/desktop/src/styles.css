@@ -43,13 +43,9 @@ body { background: var(--bg); color: var(--text); overflow: hidden; -webkit-font
 .app { display: flex; flex-direction: column; height: 100vh; background: var(--bg); }
 .muted { color: var(--muted); }
 
-/* Window chrome: the title bar with three square dots, and the tabs as a hairline grid. */
+/* Window chrome: the title bar, and the tabs as a hairline grid. */
 .chrome { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; background: var(--surface); border-bottom: 1px solid var(--border); flex: none; }
-.chrome-squares { display: flex; gap: 4px; flex: none; }
-.chrome-squares i { display: block; width: 10px; height: 10px; background: var(--dot); }
-.chrome-squares i:last-child { background: var(--outline); }
-.brand { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13px; letter-spacing: 0.02em; color: var(--muted); }
-.api { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 13px; color: var(--muted); white-space: nowrap; }
+.api { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 13px; color: var(--muted); white-space: nowrap; }
 .api i { display: inline-block; width: 7px; height: 7px; background: var(--dot); }
 .api-connected { color: var(--sub); }
 .api-connected i { background: var(--ok); }
@@ -184,11 +180,9 @@ select.input option { background: var(--surface); color: var(--text); }
   .status-running .dot { animation: none; }
 }
 
-/* Cloud mode in the header: the account (or the sign-in in progress) and its one button; the sign-in choice sits in a dialog. */
+/* Cloud mode in the header: the account (or the sign-in in progress) and Sign out. */
 .cloud { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-family: var(--mono); font-size: 13px; color: var(--muted); }
 .cloud-account { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
-.cloud-choices { display: flex; flex-direction: column; gap: 8px; padding: 16px; }
-.cloud-note { margin: 0 0 4px; font-family: var(--mono); font-size: 13px; color: var(--muted); }
 
 /* The window after a render error (components/Crash.tsx). */
 .crash { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
@@ -199,3 +193,16 @@ select.input option { background: var(--surface); color: var(--text); }
 .sign-in p { margin: 0; }
 .actions.wrap { flex-wrap: wrap; }
 .sign-in-code { display: block; align-self: center; padding: 10px 16px; font-size: 24px; letter-spacing: 0.15em; border: 1px solid var(--border); user-select: all; }
+
+/* The server picker in the header (components/Servers.tsx). */
+.server select { max-width: 170px; font-family: var(--mono); font-size: 13px; color: var(--muted); background: transparent; border: 1px solid currentColor; padding: 2px 6px; }
+
+/* The server picker: one button in the header, and a menu under it. */
+.server { position: relative; }
+.server-button { padding: 4px 10px; background: var(--bg); border: 1px solid var(--border); color: var(--text); font-family: var(--mono); font-size: 14px; cursor: pointer; }
+.server-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 10; min-width: 240px; background: var(--surface); border: 1px solid var(--border); }
+.server-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 12px; background: transparent; border: 0; color: var(--sub); font-family: var(--mono); font-size: 14px; text-align: left; cursor: pointer; }
+.server-item:hover { background: var(--surface-2); }
+.server-check { width: 12px; color: var(--ok); }
+.server-note { color: var(--muted); }
+.server-form { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--border); }

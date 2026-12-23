@@ -31,7 +31,7 @@ entry meant editing several places and the copies drifted.
 | Main | What was hardcoded | Fix |
 |---|---|---|
 | `apps/desktop/src/constants.ts:5` | `SANDBOX_PROVIDERS`, the eight provider names | Removed. The desktop app reads `GET /sandbox-providers`. |
-| `apps/desktop/src/constants.ts:11-14` | `AGENTS`: name, label, binary and login provider of each agent | Removed. New `GET /agents` (`src/api/server.ts`), with `label` added to `AgentProvider` (`src/agents/agent.ts`). |
+| `apps/desktop/src/constants.ts:11-14` | `AGENTS`: name, label, binary and login provider of each agent | Removed. New `GET /agents` (`src/api/routes.ts`), with `label` added to `AgentProvider` (`src/agents/agent.ts`). |
 | `apps/desktop/src/constants.ts:19`, `views/Repositories.tsx:17` | `REPO_CONNECTORS` = github, gitlab, bitbucket | Removed. `GET /connectors` now returns `git: true` for forges from the git registry. |
 | `apps/desktop/src/schemas.ts:5` | Zod enums built from those lists | Relaxed to strings checked by the server. |
 | `src/cli/main.ts:80` and the usage text | Provider list `e2b|daytona|…|vercel` written out | The help is generated from the command table; providers come from `SandboxProviderName` plus `device`. |
@@ -124,7 +124,7 @@ These were already, or are now, in the config schema (`src/config.ts`) with docu
 | Dockerfile CLI versions editable only in the file | ARG defaults stay in `image/Dockerfile` (one place); `image.args` overrides them for every provider (`renderDockerfile`); an unknown ARG is refused at start. |
 | Forge hosts `github.com`, `bitbucket.org` | GitHub and Bitbucket take a `base_url` like GitLab (GitHub Enterprise Server, Bitbucket Data Center, plus a Bitbucket `username`); `gh` gets `GH_HOST`/`GH_ENTERPRISE_TOKEN`; Data Center's REST API is `<base>/rest/api/latest`. Old connections keep the public defaults. |
 | Connector env `roles` / `needed` | Removed with `envShape`, `envRules`, `processEnv`. |
-| Scattered tunables (idle 10 min, login 365 days, device retry, machine sync, reattach, Boat command cap) | `sandbox.idleMinutes`, `limits.loginDays`, `timeouts.deviceRetrySeconds`, `timeouts.machineSyncSeconds`, `timeouts.reattachSeconds`, `boat.maxCommandSeconds`. |
+| Scattered tunables (idle 10 min, login 365 days, device retry, machine sync, reattach, Boat command cap) | `sandbox.idleMinutes`, `limits.loginDays`, `timeouts.deviceRetrySeconds`, `timeouts.machineSyncSeconds`, `timeouts.reattachMinSeconds` / `reattachMaxSeconds` / `reattachWindowSeconds`, `boat.maxCommandSeconds`. |
 | Desktop logo map | Built from `apps/desktop/src/assets/logos/*` by file name. |
 | Hardcoding guard test marked `todo` | `src/config.test.ts` fails on a URL, a service hostname, a registry name outside its folder or registry, or a tunable constant outside `config.ts`. Its allowlist is four lines, each with a reason (a migration fact, AES-GCM lengths, a unit conversion). |
 

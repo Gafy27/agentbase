@@ -33,6 +33,9 @@ export type GitHubInstallation = z.output<typeof GitHubInstallation>;
 
 export class GitHubAppError extends Error {}
 
+/** The page a person installs the App on, from its URL name (config github.appSlug). It is GitHub's address, so it is built here. */
+export const installPageUrl = (appSlug: string): string => `https://github.com/apps/${appSlug}/installations/new`;
+
 const base64url = (text: string) => Buffer.from(text).toString("base64url");
 
 /** The App's JWT, signed RS256 with its private key. Only the App's own calls use it; a sandbox never sees one. */
@@ -117,4 +120,21 @@ export async function installationIdFor(app: GitHubApp, login: string, now: Date
     .find((installation) => installation.account.login.toLowerCase() === login.toLowerCase());
   if (!found) throw new GitHubAppError(`the GitHub App is not installed on ${login}: install it on that account, or sign in as an account it is installed on`);
   return found.id;
+}
+
+/** The accounts the App is installed on (their logins), read with the App's own key. Memoised for ten seconds, so a screen polling for the install does not call GitHub each time. */
+const installAccountsMemo = new Map<string, { at: number; logins: string[] }>();
+export async function installedAccounts(app: GitHubApp, now: Date = new Date()): Promise<string[]> {
+  const have = installAccountsMemo.get(app.appId);
+  if (have && now.getTime() - have.at < 10_000) return have.logins;
+  const jwt = appJwt(app.appId, app.privateKey, Math.floor(now.getTime() / 1000));
+  const res = await (app.fetch ?? fetch)(`${app.apiBase}/app/installations?per_page=100`, {
+    method: "GET",
+    headers: headers(app, jwt),
+    signal: AbortSignal.timeout(app.timeoutMs),
+  });
+  if (!res.ok) throw await refusal(res, "the App's installations");
+  const logins = z.array(z.object({ account: z.object({ login: z.string().min(1) }) })).parse(await res.json()).map((i) => i.account.login);
+  installAccountsMemo.set(app.appId, { at: now.getTime(), logins });
+  return logins;
 }

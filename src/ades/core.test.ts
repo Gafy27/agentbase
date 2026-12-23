@@ -28,7 +28,6 @@ const def: ServiceAdeDef = {
   pairing: () => "demo pair",
   parseCode: (out) => out.split("\n").find((l) => l.startsWith("Token:"))?.slice(6).trim() ?? null,
   link: (url, code) => `demo://pair?url=${encodeURIComponent(url)}&code=${code}`,
-  desktopVersion: async () => V("0.1.12"),
 };
 
 /** What a stage step decided, for the script tests. */

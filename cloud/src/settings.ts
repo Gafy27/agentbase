@@ -1,0 +1,114 @@
+import { z } from "zod";
+import { VaultKey, type Keyring } from "./vault";
+import type { Env } from "./env";
+
+/** VAULT_KEYS is a JSON object of key id to key, so keys can rotate with a new id. */
+const vaultKeys = z
+  .string()
+  .transform((value, ctx) => {
+    try {
+      return JSON.parse(value) as unknown;
+    } catch {
+      ctx.addIssue({ code: "custom", message: "must be a JSON object" });
+      return z.NEVER;
+    }
+  })
+  .pipe(z.record(z.string().min(1), VaultKey));
+
+/** The deployment's name. Each environment has its own Worker, User namespace and WorkOS environment, so nothing crosses between them. */
+export const ENVIRONMENT = z.enum(["development", "staging", "production"]);
+export type Environment = z.infer<typeof ENVIRONMENT>;
+
+/** The per-user quotas, by the name a 429 carries. Each has a setting QUOTA_<NAME>, so an environment sets its own limit. */
+export const QUOTA = z.enum(["machines", "live_sandboxes", "concurrent_turns", "open_terminals", "api_tokens"]);
+export type Quota = z.infer<typeof QUOTA>;
+
+/** A whole number of at least 1, read from the environment as text, with a default for when the setting is unset. */
+const positiveInt = (fallback: number) => z.coerce.number().int().min(1).default(fallback);
+
+export const settingsSchema = z
+  .object({
+    WORKOS_CLIENT_ID: z.string().min(1),
+    WORKOS_API_KEY: z.string().min(1),
+    PUBLIC_URL: z.url().transform((url) => url.replace(/\/+$/, "")),
+    VAULT_KEYS: vaultKeys,
+    VAULT_KEY_ID: z.string().min(1),
+    ENVIRONMENT,
+    /** The GitHub App's Client ID for device sign-in. Not a secret. Defaults to the agentbase App. */
+    GITHUB_APP_CLIENT_ID: z.string().min(1).default("Iv23liv6sHimEfVTA4Db"),
+    /** The GitHub App's URL name (github.com/apps/<slug>), which the install page is built from. */
+    GITHUB_APP_SLUG: z.string().regex(/^[a-z0-9-]{1,100}$/).default("agentbase-cloud"),
+    /** A GitHub App sign-in's token is renewed by the forge call that would use it, once it ends within this many minutes (renewal.ts). */
+    GITHUB_RENEW_MARGIN_MINUTES: positiveInt(60),
+    // The turn and terminal quotas are read by the routes that start those (P4, P5).
+    QUOTA_MACHINES: positiveInt(10),
+    QUOTA_LIVE_SANDBOXES: positiveInt(3),
+    QUOTA_CONCURRENT_TURNS: positiveInt(2),
+    QUOTA_OPEN_TERMINALS: positiveInt(4),
+    QUOTA_API_TOKENS: positiveInt(20),
+    /** How many daily backups a user keeps in R2 (P6.3). Older ones are deleted when the next backup is written. */
+    BACKUP_RETENTION_DAYS: positiveInt(30),
+    /** The bearer key of the operator routes (restore, backup now). Optional: without it, those routes refuse every caller. */
+    OPERATOR_KEY: z.string().min(32).optional(),
+    /** How long an ADE install may take on the sandbox, in minutes, and how often its exit status and published URL are read (src/ades.ts). */
+    ADE_INSTALL_MINUTES: positiveInt(15),
+    ADE_POLL_MS: positiveInt(1000),
+    /** How long a terminal's pty stays open after its last client leaves, so a reconnect gets the same screen. */
+    PTY_KEEP_SECONDS: z.coerce.number().int().min(0).default(60),
+    /** Turns (P4.1). Each has a default, so none is needed in the environment; each is overridable there as a plain number. */
+    PUMP_SECONDS: positiveInt(3),
+    PUMP_MAX_FAILURES: positiveInt(5),
+    STREAM_POLL_SECONDS: positiveInt(1),
+    STREAM_KEEPALIVE_SECONDS: positiveInt(15),
+    MAX_PROMPT_BYTES: positiveInt(64 * 1024),
+    /** The most bytes of a turn's log or mailbox one poll reads from a sandbox. A provider caps a command's output (Agent37 at 512 KB), and a chunk travels as base64, a third larger. */
+    POLL_CHUNK_BYTES: positiveInt(256 * 1024),
+    /** Approvals (P5.2). The hook denies a tool call this many seconds after it asks; the agent's own hook timeout is the grace past that. */
+    APPROVAL_SECONDS: positiveInt(600),
+    APPROVAL_GRACE_SECONDS: positiveInt(10),
+    /** Seconds between pump ticks while an approval request is open, so the client sees it at once. */
+    APPROVAL_PUMP_SECONDS: positiveInt(1),
+  })
+  .superRefine((settings, ctx) => {
+    if (settings.VAULT_KEYS && !Object.hasOwn(settings.VAULT_KEYS, settings.VAULT_KEY_ID)) {
+      ctx.addIssue({ code: "custom", path: ["VAULT_KEY_ID"], message: "must name a key in VAULT_KEYS" });
+    }
+  });
+
+export type Settings = z.infer<typeof settingsSchema>;
+
+/** Thrown when settings are missing or malformed. The message names the settings and never their values. */
+export class SettingsError extends Error {
+  constructor(readonly names: string[]) {
+    super(`missing or invalid settings: ${names.join(", ")}`);
+  }
+}
+
+export function loadSettings(env: Env): Settings {
+  const parsed = settingsSchema.safeParse(env);
+  if (parsed.success) return parsed.data;
+  const names = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0] ?? "settings")))];
+  throw new SettingsError(names);
+}
+
+/** The keyring from the settings. The active key is the one VAULT_KEY_ID names; every key stays to open old values. */
+export function vaultKeyring(settings: Settings): Keyring {
+  const all = Object.entries(settings.VAULT_KEYS).map(([id, key]) => ({ id, key }));
+  const active = all.find((entry) => entry.id === settings.VAULT_KEY_ID);
+  if (!active) throw new SettingsError(["VAULT_KEY_ID"]);
+  return { active, all };
+}
+
+/** The keyring the Worker seals and opens with. Every route that touches a secret uses this, so it is loaded in one place. */
+export function keyringOf(env: Env): Keyring {
+  return vaultKeyring(loadSettings(env));
+}
+
+/**
+ * The active key id, read alone and without throwing. The User object uses it to see whether key rotation is due, and it does not
+ * need the rest of the settings for that. Null when VAULT_KEY_ID is unset.
+ */
+export function activeKeyId(env: Env): string | null {
+  const parsed = z.string().min(1).safeParse(env.VAULT_KEY_ID);
+  return parsed.success ? parsed.data : null;
+}

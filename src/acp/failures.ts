@@ -16,6 +16,8 @@ const TEXT: Record<Cause, (detail: string, agent: string) => string> = {
   sandbox_gone: (machine) => `The sandbox for "${machine}" was removed. Start a new thread.`,
   agent_missing: (machine, agent) => `${agent} is not installed on "${machine}".`,
   login_missing: (machine, agent) => `No ${agent} login is stored for "${machine}". Run: agentbase login ${agent}`,
+  ade_missing: (detail) => `${detail} is not installed on this machine. Install it from the machine's ADE list.`,
+  ade_unpublished: (detail) => `${detail} cannot be paired on this machine: its sandbox provider cannot publish a port.`,
 };
 
 /** The text of one cause. A cause that names its agent (AGENT_CAUSES) without one is a server bug, refused rather than shown half-filled. */

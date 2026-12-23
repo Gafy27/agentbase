@@ -90,16 +90,19 @@ test("no hardcoded value outside the config schema and the code that owns it (do
     ...SANDBOX_LIST.map((p) => p.name), ...AGENT_LIST.map((a) => a.name), ...gitProviders.map((p) => p.id), ...registry.map((d) => d.name),
     ...ADES.map((d) => d.name), ...profiles.map((p) => p.id).filter((id) => id !== DEFAULT_PROFILE),
   ]);
-  const registries = new Set(["sandbox/index.ts", "agents/registry.ts", "connectors/git/registry.ts", "connectors/registry.ts", "ades/registry.ts", "acp/profiles/index.ts"]);
+  // The shared catalogs both hosts read (src/agents/catalog.ts, src/agents/login-shapes.ts, src/connectors/fields.ts) are registries too: the Worker cannot import a host
+  // folder, so the names and fields the API lists live here, and only here.
+  const registries = new Set(["sandbox/index.ts", "agents/registry.ts", "agents/catalog.ts", "agents/login-shapes.ts", "connectors/git/registry.ts", "connectors/registry.ts", "connectors/fields.ts", "ades/registry.ts", "acp/profiles/index.ts"]);
   const owns = (file: string, name: string) => file.split("/").some((part) => part === name || part === `${name}.ts`);
   // A service's own folder holds its addresses and limits; config.ts holds every default a person may change.
-  const ownerFile = (file: string) => file === "config.ts" || [...names].some((n) => owns(file, n));
+  const ownerFile = (file: string) => file === "config.ts" || registries.has(file) || [...names].some((n) => owns(file, n));
   /** What may stay, each with its reason. A line here is a fact, not a setting. */
   const allowed: Record<string, string> = {
     "storage/store.ts: const LEGACY_AGENT = \"claude-code\";": "migration: rows stored before sessions named their agent were Claude Code's",
     "credentials/vault.ts: const IV_BYTES = 12;": "AES-256-GCM's nonce length",
     "credentials/vault.ts: const TAG_BYTES = 16;": "AES-256-GCM's tag length",
-    "api/server.ts: const DAY_MS = 24 * 60 * 60 * 1000;": "a unit conversion",
+    "api/routes.ts: const DAY_MS = 24 * 60 * 60 * 1000;": "a unit conversion",
+    "sandbox/port.ts: export const MAX_PORT = 65535;": "the highest TCP port, a fact of the protocol rather than a setting",
     "ades/t3/index.ts: const T3_SCHEME = \"t3code\";": "T3 Code's pairing link scheme, which the desktop app opens; the ACP client profile t3code is a different thing with the same name",
   };
   const LOCAL = /^https?:\/\/(?:127\.0\.0\.1|localhost|gateway|\$\{)/; // loopback, a URL-parse base, or an address built from config
@@ -113,6 +116,8 @@ test("no hardcoded value outside the config schema and the code that owns it (do
   const used = new Set<string>();
   for (const path of files(SRC)) {
     const file = relative(SRC.pathname, path);
+    // A generated module holds text copied from a file that owns its values (scripts/sync-ade-scripts.mjs), so it is not scanned.
+    if (file.endsWith(".generated.ts")) continue;
     readFileSync(path, "utf8").split("\n").forEach((line, i) => {
       const t = line.trim();
       if (/^(\/\/|\*|\/\*|import\b|export \{|export \*)/.test(t)) return;

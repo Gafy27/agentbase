@@ -6,13 +6,16 @@
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { MAX_PORT, type Config } from "../config.ts";
-import type { PortAddress } from "../sandbox/port.ts";
+import { compareVersions, parseVersion, Version } from "./version.ts";
+import type { Config } from "../config.ts";
+import { MAX_PORT, type PortAddress } from "../sandbox/port.ts";
 import type { Supervisor } from "../sandbox/sandbox.ts";
 import { quote } from "../sandbox/shell.ts";
 import { waitFor } from "../sandbox/wait.ts";
-import { AGENT_LIST } from "../agents/registry.ts";
+import { AGENT_CATALOG } from "../agents/catalog.ts";
+import { CauseError, Cause } from "../agent/failures.ts";
 import type { RelayOps } from "./t3/relay/index.ts";
+import type { AdeOps } from "./ops.ts";
 
 const Positive = z.number().int().positive();
 
@@ -50,25 +53,14 @@ export type Arch = z.infer<typeof Arch>;
 const UNAME: Record<Arch, string> = { x64: "x86_64|amd64", arm64: "aarch64|arm64" };
 
 /** A version an install script may name: semver's shape, with only characters that are safe in a shell word. */
-export const Version = z.string().regex(/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/, "must be a version such as 0.1.12 or 0.1.11-nightly.20261118.4903");
-export type Version = z.infer<typeof Version>;
+export { Version, compareVersions, parseVersion } from "./version.ts";
 
 /** What a service script prints, on its own line, when the ADE is busy and the change waits. The exit status stays 0, so every provider reports it alike. */
 export const BUSY_MARK = "agentbase: busy, change deferred";
 /** What a service script prints, on its own line, when the idle probe could not tell (it failed, or printed no verdict), then the probe's own words. Nothing changes. */
 export const PROBE_FAILED_MARK = "agentbase: idle probe failed";
 
-/** The sandbox calls the flows use. A driver with a port and an exec satisfies it. */
-export interface AdeOps {
-  resume(id: string): Promise<void>;
-  run(id: string, command: string): Promise<string>;
-  /** Runs a command as root (src/ports.ts runAsRoot): the steps that write under the prefix, the probe directory, PATH and systemd. */
-  runAsRoot(id: string, command: string): Promise<string>;
-  /** Absent for a provider that cannot publish a port: the flows say so by name and stop (src/sandbox/port.ts). */
-  publishPort?(id: string, port: number): Promise<PortAddress>;
-  /** Waits until the published URL answers over HTTP, so a link is never returned before the desktop app can reach it. Absent: no wait. */
-  awaitReachable?(url: string): Promise<void>;
-}
+export type { AdeOps } from "./ops.ts";
 
 /**
  * The file in the data directory that holds the address the port is published at, written by the pairing flow before it makes a link.
@@ -144,6 +136,13 @@ export interface ServiceAdeDef {
   readonly pasteInto?: string;
   /** True when pairing uses DPoP, which needs the sandbox's current setup (its preload). Absent: pairing never needs the setup. */
   readonly dpop?: (desktop: Version, server: Version | null) => boolean;
+}
+
+/**
+ * What a paired app needs on this computer and the definition does not carry: the desktop app's version (read by node-only code, so it lives in
+ * the ADE's host.ts) and the relay it pairs through. The Worker has neither: its pairing is published.
+ */
+export interface ServiceAdeHost {
   /**
    * The relay this ADE pairs through on this computer (src/ades/t3/relay for T3 Code). The server creates one per ADE that has one, and the
    * pairing flow uses it for the desktop versions it takes (relayFlowOf). Absent: no relay.
@@ -157,12 +156,17 @@ export interface ServiceAdeDef {
   desktopVersion(settings: ServiceAdeSettings): Promise<Version | null>;
 }
 
+/** A paired app as the local server runs it: its definition, with its host. */
+export type ServiceAdeWithHost = ServiceAdeDef & ServiceAdeHost;
+
 /** A relay a paired app pairs through (src/ades/t3/relay/hub.ts is one): it takes a desktop version, starts a sandbox's relay and stops it. */
 export interface AdeRelay {
   takes(desktop: string): boolean;
   start(sandbox: string, upstream: string, ops: RelayOps): Promise<{ url: string; code: string }>;
   restore(sandbox: string, ops: RelayOps): Promise<unknown>;
   stop(sandbox: string): Promise<void>;
+  /** Releases a paused sandbox's relay: nothing reaches the sandbox until T3 Code acts (relay.ts Relay.sleep). */
+  sleep(sandbox: string): void;
   close(): Promise<void>;
 }
 
@@ -174,8 +178,15 @@ export const AGENTBASE_PROBE_DIR = "/usr/local/lib/agentbase/activity.d";
  * the provider's own activity directory, else AGENTBASE_PROBE_DIR) chosen.
  */
 export function serviceSettings(def: ServiceAdeDef, cfg: Config, provider: { activityProbeDir?(cfg: Config): string }): ServiceAde {
-  const own = settingsOf(def, cfg);
-  return { ...own, unit: own.unit ?? `agentbase-${def.name}`, probeDir: own.probeDir ?? provider.activityProbeDir?.(cfg) ?? AGENTBASE_PROBE_DIR };
+  return namedSettings(def, settingsOf(def, cfg), provider.activityProbeDir?.(cfg));
+}
+
+/**
+ * One ADE's settings from the ones it starts with, with the unit and the probe directory chosen. The Worker has no config file, so it calls
+ * this with the definition's own defaults; the local server calls it through serviceSettings.
+ */
+export function namedSettings(def: ServiceAdeDef, own: ServiceAdeSettings, activityProbeDir?: string): ServiceAde {
+  return { ...own, unit: own.unit ?? `agentbase-${def.name}`, probeDir: own.probeDir ?? activityProbeDir ?? AGENTBASE_PROBE_DIR };
 }
 
 /** The units and probe directories an older build used that differ from the current ones. */
@@ -184,47 +195,8 @@ const legacyOf = (def: ServiceAdeDef, svc: ServiceAde) => ({
   probeDirs: (def.legacy?.probeDirs ?? []).filter((d) => d !== svc.probeDir),
 });
 
-/** The semver comparison: negative, zero or positive as `a` is older, equal or newer than `b`. A release is newer than its pre-releases. */
-export function compareVersions(a: Version, b: Version): number {
-  const split = (v: string): [string, string] => {
-    const i = v.search(/[-+]/);
-    return i < 0 ? [v, ""] : [v.slice(0, i), v.slice(i + 1)];
-  };
-  const [coreA, preA] = split(a);
-  const [coreB, preB] = split(b);
-  const na = coreA.split(".").map(Number);
-  const nb = coreB.split(".").map(Number);
-  for (let i = 0; i < Math.max(na.length, nb.length); i++) {
-    const x = na[i] ?? 0;
-    const y = nb[i] ?? 0;
-    if (x !== y) return Math.sign(x - y);
-  }
-  if (preA === preB) return 0;
-  if (preA === "") return 1;
-  if (preB === "") return -1;
-  const ia = preA.split(".");
-  const ib = preB.split(".");
-  for (let i = 0; i < Math.min(ia.length, ib.length); i++) {
-    const x = ia[i]!;
-    const y = ib[i]!;
-    if (x === y) continue;
-    const dx = /^\d+$/.test(x);
-    const dy = /^\d+$/.test(y);
-    if (dx && dy) return Math.sign(Number(x) - Number(y));
-    if (dx !== dy) return dx ? -1 : 1; // a number sorts before text
-    return x < y ? -1 : 1;
-  }
-  return Math.sign(ia.length - ib.length);
-}
 
 /** The version a `--version` output names, or null. Takes `t3 v0.1.10` and `0.1.11-nightly.20261119.4918` alike. */
-export function parseVersion(out: string): Version | null {
-  for (const token of out.split(/\s+/)) {
-    const parsed = Version.safeParse(token.startsWith("v") ? token.slice(1) : token);
-    if (parsed.success) return parsed.data;
-  }
-  return null;
-}
 
 /** The directory a service keeps its launcher, preload and setup in, in the sandbox. One place builds it, so every script agrees. */
 export const serviceDataDir = (def: Pick<ServiceAdeDef, "name">) => `$HOME/.local/share/${def.name}-agentbase`;
@@ -277,7 +249,7 @@ function parts(def: ServiceAdeDef, svc: ServiceAde) {
     // The agents the service starts use their own default homes, where agentbase keeps their logins in step with the stored ones
     // (src/ades/logins.ts), whatever the image's environment names. A home or a key set in the ADE's own settings still wins: the ADE sets
     // those on the agent it starts, over this environment.
-    `unset ${AGENT_LIST.map((a) => a.home.env).join(" ")}`,
+    `unset ${AGENT_CATALOG.map((a) => a.homeEnv).join(" ")}`,
     ...identityLines(def),
     // The startup script runs before the preload is exported, so it does not load it, and its failure does not stop the server.
     ...(startup ? [`${def.probeRuntime} "${dir}/${startup.file}" "$base" || echo "agentbase: ${startup.file} failed; starting ${def.label} anyway" >&2`] : []),
@@ -623,7 +595,7 @@ async function server(ops: AdeOps, id: string, def: ServiceAdeDef, svc: ServiceA
 
 /** The provider's port publish. Refuses a provider that cannot publish one, by its name, before a flow changes anything on the machine. */
 function portPublisher({ ops, provider, def }: { ops: AdeOps; provider: string; def: ServiceAdeDef }): NonNullable<AdeOps["publishPort"]> {
-  if (!ops.publishPort) throw new Error(`${provider} cannot publish a port, so ${def.label} cannot be paired there`);
+  if (!ops.publishPort) throw new CauseError(Cause.enum.ade_unpublished, `${provider} cannot publish a port, so ${def.label} cannot be paired there`);
   return ops.publishPort;
 }
 
@@ -639,7 +611,7 @@ export interface RelayFlow {
 }
 
 /** The relay flow a pairing uses, from the ADE's relay and the hub the server holds for it. Absent when the ADE has no relay. */
-export function relayFlowOf(def: ServiceAdeDef, cfg: Config, hub: AdeRelay | undefined): RelayFlow | undefined {
+export function relayFlowOf(def: ServiceAdeWithHost, cfg: Config, hub: AdeRelay | undefined): RelayFlow | undefined {
   if (!def.relay || !hub) return undefined;
   const relay = def.relay;
   return {
@@ -653,7 +625,7 @@ export function relayFlowOf(def: ServiceAdeDef, cfg: Config, hub: AdeRelay | und
  * Restores a machine's relay for one service ADE after the server restarted: on its saved port, released and from its saved cache, so
  * T3 Code's connection carries over (RelayHub.restore). Sends nothing to the sandbox. Resolves to null when nothing was saved for it.
  */
-export async function restoreRelay(input: { ops: AdeOps; id: string; def: ServiceAdeDef; cfg: Config; hub: AdeRelay; provider: { activityProbeDir?(cfg: Config): string }; label: string }): Promise<unknown> {
+export async function restoreRelay(input: { ops: AdeOps; id: string; def: ServiceAdeWithHost; cfg: Config; hub: AdeRelay; provider: { activityProbeDir?(cfg: Config): string }; label: string }): Promise<unknown> {
   const { ops, id, def, cfg, hub, provider, label } = input;
   const relay = def.relay;
   if (!relay) return null;
@@ -684,7 +656,8 @@ export async function pairService(input: FlowInput): Promise<string> {
   const publish = portPublisher(input);
   await ops.resume(id);
   const current = await server(ops, id, def, svc, supervisor);
-  if (current.version === null) throw new Error(`${def.label} is not installed on this machine: install it first`);
+  // A refusal the client can act on (install it), so the server answers 409 with this text instead of a generic internal error.
+  if (current.version === null) throw new CauseError(Cause.enum.ade_missing, `${def.label} is not installed on this machine: install it first`);
   // DPoP proofs are checked against the URL the server sees, which the setup's preload repairs (src/ades/t3/index.ts). Such a pairing needs the current setup.
   const stale = def.dpop?.(desktop, current.version) === true && current.setup !== setupId(def, svc);
   if (stale || !current.running) await runService(ops, id, def, svc, null, supervisor);

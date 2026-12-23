@@ -113,7 +113,7 @@ adapter ([`src/acp/`](../src/acp/)) turns ACP calls into API calls:
   offset in one transaction. `GET /agent-sessions/:id/events` streams them (SSE), resuming after any event number, so a server
   restart or a dropped stream loses nothing.
 - **Approvals.** A tool call the session's permission mode does not allow goes to a hook in the sandbox
-  ([`src/agent/approval-hook.sh`](../src/agent/approval-hook.sh)), which writes a request and waits. The server sees it, the
+  ([`src/agent/approval-hook.ts`](../src/agent/approval-hook.ts)), which writes a request and waits. The server sees it, the
   adapter asks the editor, and the answer is written back. No answer by `timeouts.approvalSeconds` is a deny.
 
 Headless turns are implemented for Claude Code. Codex and Grok run as interactive sessions.

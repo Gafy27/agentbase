@@ -43,6 +43,8 @@ export interface SessionDeps {
   buildLock: BuildLock;
   /** How long a machine list keeps the states it read from the providers (config `timeouts.machineSyncSeconds`). Unset: the default. */
   machineSyncMs?: number;
+  /** Releases the T3 relays of a sandbox that was paused, so they stop reaching it (src/ades/t3/relay). Unset: nothing to release. */
+  sleepRelays?: (sandboxId: string) => void;
 }
 
 /** What a session is started with: its agent and model, the repo a new session works in, or the id of the session to resume. */
@@ -150,7 +152,10 @@ export async function syncMachineStates(db: Db, deps: SessionDeps, user: string,
         if (found?.state === "running" || found?.state === "paused") reviveMachine(db, user, m.id, found.state);
         continue;
       }
-      if (found?.state === "paused" && m.state === "running") setMachinePaused(db, user, m.name);
+      if (found?.state === "paused" && m.state === "running") {
+        setMachinePaused(db, user, m.name);
+        deps.sleepRelays?.(found.id);
+      }
       else if (found?.state === "running" && m.state === "paused") setMachineRunning(db, user, m.name, found.id);
     }
   }
@@ -169,6 +174,7 @@ export async function pauseMachine(db: Db, deps: SessionDeps, user: string, name
   }
   await adapterOf(db, deps, user, machine).suspend(machine.provider_sandbox_id);
   setMachinePaused(db, user, name);
+  deps.sleepRelays?.(machine.provider_sandbox_id);
 }
 
 /**

@@ -4,31 +4,15 @@
 import { z } from "zod";
 import { quote } from "../../sandbox/shell.ts";
 import { type AgentProvider, type HarnessSpec, type HeadlessRun, type Launch } from "../agent.ts";
-import { PermissionMode } from "../../agent/approvals.ts";
-import { CREDENTIALS_FILE, kindOf, localLogin, parseCredentials } from "./login.ts";
+import { CLAUDE_CODE } from "../login-shapes.ts";
+import { kindOf } from "./login-file.ts";
+import { localLogin } from "./login.ts";
+import { allowedWithoutAsking, CLAUDE_MODE, ClaudeMode } from "./policy.ts";
 import { createNormalizer, toolKindOf } from "./stream.ts";
-
-/** The `--permission-mode` values Claude Code takes. */
-export const ClaudeMode = z.enum(["default", "acceptEdits", "bypassPermissions"]);
-export type ClaudeMode = z.infer<typeof ClaudeMode>;
-const { ask, edits, all } = PermissionMode.enum;
-export const CLAUDE_MODE: Record<PermissionMode, ClaudeMode> = {
-  [ask]: ClaudeMode.enum.default,
-  [edits]: ClaudeMode.enum.acceptEdits,
-  [all]: ClaudeMode.enum.bypassPermissions,
-};
-
-/** Claude Code's tool names that a policy runs without a round trip. `all` runs everything, so it has none (null: no hook). */
-const READ_TOOLS = ["Read", "Grep", "Glob", "LS"] as const;
-const EDIT_TOOLS = ["Edit", "MultiEdit", "Write", "NotebookEdit"] as const;
-const ALLOWED_WITHOUT_ASKING: Record<PermissionMode, readonly string[] | null> = {
-  [ask]: READ_TOOLS,
-  [edits]: [...READ_TOOLS, ...EDIT_TOOLS],
-  [all]: null,
-};
+import { CLAUDE_MODELS } from "../models.ts";
 
 const HEADLESS: HeadlessRun = {
-  allowedWithoutAsking: (policy) => ALLOWED_WITHOUT_ASKING[policy],
+  allowedWithoutAsking,
   toolKind: toolKindOf,
   normalizer: createNormalizer,
 };
@@ -39,7 +23,7 @@ const BASELINE_MODE = ClaudeMode.enum.acceptEdits;
 const OutputFormat = z.enum(["stream-json"]);
 /** The tools that may read or write the login file. They are denied in every launch, whatever the policy. */
 const LoginTool = z.enum(["Read", "Edit", "Write"]);
-const LOGIN_DENY = LoginTool.options.map((tool) => `${tool}(**/${CREDENTIALS_FILE})`);
+const LOGIN_DENY = LoginTool.options.map((tool) => `${tool}(**/${CLAUDE_CODE.login.file})`);
 
 /** The file Claude Code reads its MCP servers from, in its config dir (`--mcp-config`). */
 export const MCP_FILE = "mcp.json";
@@ -51,16 +35,12 @@ const toolName = (tool: string) => (tool.startsWith("mcp__") ? tool : tool[0]!.t
 const rules = (list: HarnessSpec["permissions"]["allow"]) => list.map((r) => `${toolName(r.tool)}${r.match ? `(${r.match})` : ""}`);
 
 export const claudeCode: AgentProvider = {
-  name: "claude-code",
+  name: CLAUDE_CODE.name,
   label: "Claude Code",
   binary: "claude",
   dir: "claude",
-  home: { env: "CLAUDE_CONFIG_DIR", dir: ".claude" },
-  models: [
-    { id: "claude-opus-5-5", name: "Claude Opus 5.5" },
-    { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
-    { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
-  ],
+  home: { env: "CLAUDE_CONFIG_DIR", dir: CLAUDE_CODE.home.dir },
+  models: CLAUDE_MODELS,
   headless: HEADLESS,
   templates: new URL("./templates/", import.meta.url),
   mcpFile: (servers) => ({
@@ -75,10 +55,7 @@ export const claudeCode: AgentProvider = {
     entry: ({ url, headers }) => ({ type: "http", url, headers }),
   },
   login: {
-    provider: "anthropic",
-    file: CREDENTIALS_FILE,
-    parse: parseCredentials,
-    tokenOf: (text) => parseCredentials(text).claudeAiOauth.accessToken,
+    ...CLAUDE_CODE.login,
     local: localLogin,
     kindOf,
     terms:

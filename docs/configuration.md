@@ -72,7 +72,8 @@ git credential helper.
 
 | Key | Default | What it does |
 |---|---|---|
-| `github.appClientId` | unset | The Client ID of the GitHub App people sign in with ([connectors.md](connectors.md#sign-in-with-a-github-app)). Not a secret. Unset: the sign-in form asks for one. |
+| `github.appClientId` | `Iv23liv6sHimEfVTA4Db` (the agentbase App) | The Client ID of the GitHub App people sign in with ([connectors.md](connectors.md#sign-in-with-a-github-app)). Not a secret. Set it to sign in with your own App. |
+| `github.appSlug` | `agentbase-cloud` | The App's URL name (`github.com/apps/<slug>`). The install page is built from it. |
 | `github.renewMarginMinutes` | `60` | A sign-in whose token ends sooner than this is renewed. |
 | `github.renewSweepSeconds` | `300` | How often the server renews the sign-ins near their end and gives the new token to the running sandboxes. Keep it well under the margin. |
 | `github.callSeconds` | `30` | How long one call to GitHub may take. |
@@ -166,7 +167,8 @@ The relay also sets each T3 project's thread default to `worktree`, once per pro
 | `eventStreamMs` | `250` | How often an open event stream checks for new events. |
 | `approvalSeconds` | `600` | How long a tool call waits for the client's approval before it is denied. |
 | `approvalGraceSeconds` | `10` | How much longer the agent's own hook timeout is, so agentbase's deny always comes first. |
-| `deviceRetrySeconds` / `machineSyncSeconds` / `reattachSeconds` | `5` / `10` / `3` | A device daemon's retry wait, the interactive session's machine sync, and the CLI's wait before reattaching. |
+| `deviceRetrySeconds` / `machineSyncSeconds` | `5` / `10` | A device daemon's retry wait, and the interactive session's machine sync. |
+| `reattachMinSeconds` / `reattachMaxSeconds` / `reattachWindowSeconds` | `1` / `10` / `300` | The CLI's reattach after a dropped connection: the first wait (doubling), the longest wait, and how long it keeps trying before it gives up. |
 | `idleCheckSeconds` | `60` | How often the server reads each running sandbox to pause the idle ones. |
 | `streamReconnect*` | `250` ms, `5000` ms, ×`2`, `30` attempts | The ACP adapter's reconnect backoff when the server restarts. |
 

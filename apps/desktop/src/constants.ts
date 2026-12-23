@@ -15,4 +15,4 @@ export const POLL_MS = 5000;
 /** Terminal size before the view measures itself. */
 export const TERMINAL_SIZE = { cols: 100, rows: 24 } as const;
 /** The Tauri event names the shell emits (src-tauri/src). */
-export const EVENTS = { tray: "select-machine", ptyData: "pty-data", ptyExit: "pty-exit", cloud: "cloud-state" } as const;
+export const EVENTS = { tray: "select-machine", ptyData: "pty-data", ptyExit: "pty-exit", cloud: "cloud-state", connections: "connections" } as const;

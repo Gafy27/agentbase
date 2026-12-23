@@ -5,20 +5,27 @@
 
 import { z } from "zod";
 import type { Config } from "../config.ts";
-import type { AdeRelay, ServiceAdeDef } from "./core.ts";
+import type { AdeRelay, ServiceAdeHost, ServiceAdeWithHost } from "./core.ts";
 import type { TerminalAdeDef } from "./terminal.ts";
-import { t3 } from "./t3/index.ts";
-import { orca } from "./orca/index.ts";
-import { herdr } from "./herdr/index.ts";
-import { amp } from "./amp/index.ts";
+import { ADE_CATALOG, type CatalogAdeDef } from "./catalog.ts";
+import { t3Host } from "./t3/host.ts";
+import { orcaHost } from "./orca/host.ts";
 
 export const AdeKind = z.enum(["pair", "terminal"]);
 export type AdeKind = z.infer<typeof AdeKind>;
 
-export type AdeDef = ServiceAdeDef | TerminalAdeDef;
+export type AdeDef = ServiceAdeWithHost | TerminalAdeDef;
 
-/** Every ADE, in the order the desktop app lists them. */
-export const ADES: readonly AdeDef[] = [t3, orca, herdr, amp];
+/** The host of each paired app that has one on this computer (its desktop version, its relay), by ADE name. */
+const HOSTS: Record<string, ServiceAdeHost> = { t3: t3Host, orca: orcaHost };
+
+/** Every ADE, in the order the desktop app lists them. A paired app gets its host here; a terminal ADE is the same def. */
+export const ADES: readonly AdeDef[] = ADE_CATALOG.map((def: CatalogAdeDef): AdeDef => {
+  if (def.kind === "terminal") return def;
+  const host = HOSTS[def.name];
+  if (host === undefined) throw new Error(`paired ADE ${def.name} has no host: add it to HOSTS in src/ades/registry.ts`);
+  return { ...def, ...host };
+});
 
 const names = ADES.map((a) => a.name);
 const duplicate = names.find((name, i) => names.indexOf(name) !== i);
@@ -28,7 +35,7 @@ if (duplicate !== undefined) throw new Error(`two ADEs share the name ${duplicat
 export const AdeName = z.enum(names as [string, ...string[]]);
 
 /** The paired apps, which the desktop app installs and pairs. */
-export const PAIR_ADES: readonly ServiceAdeDef[] = ADES.filter((a): a is ServiceAdeDef => a.kind === "pair");
+export const PAIR_ADES: readonly ServiceAdeWithHost[] = ADES.filter((a): a is ServiceAdeWithHost => a.kind === "pair");
 /** The terminal ADEs, which `apps/ade` opens in a terminal. */
 export const TERMINAL_ADES: readonly TerminalAdeDef[] = ADES.filter((a): a is TerminalAdeDef => a.kind === "terminal");
 
@@ -36,7 +43,7 @@ export const TERMINAL_ADES: readonly TerminalAdeDef[] = ADES.filter((a): a is Te
 export const PairAdeName = z.enum(PAIR_ADES.map((a) => a.name) as [string, ...string[]]);
 
 /** The paired app with this name. Throws, and names the ones there are, when there is none. */
-export function pairAdeNamed(name: string): ServiceAdeDef {
+export function pairAdeNamed(name: string): ServiceAdeWithHost {
   const def = PAIR_ADES.find((a) => a.name === name);
   if (!def) throw new Error(`no paired ADE named ${name}: the ones there are ${PAIR_ADES.map((a) => a.name).join(", ")}`);
   return def;

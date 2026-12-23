@@ -151,7 +151,7 @@ test("GitHub signs in through a GitHub App: the routes start and poll the device
     return { status: res.status, body: await res.json().catch(() => undefined) as any };
   };
   const github = (await call("GET", "/connectors")).body.find((c: { name: string }) => c.name === "github");
-  assert.deepEqual(github.sign_in, { kind: "github-app", app_client_id: "Iv23liTest" });
+  assert.deepEqual(github.sign_in, { kind: "github-app", app_client_id: "Iv23liTest", install_url: "https://github.com/apps/agentbase-cloud/installations/new" });
   assert.equal((await call("POST", "/connections/gitlab/sign-in", {})).status, 404, "only a connector with a sign-in has one");
 
   const started = await call("POST", "/connections/github/sign-in", {});
@@ -169,13 +169,10 @@ test("GitHub signs in through a GitHub App: the routes start and poll the device
   assert.equal((await call("POST", "/connections/sign-ins/not-a-flow")).status, 404);
 });
 
-test("a GitHub sign-in with no Client ID configured or given is refused with what to set", async (t) => {
+test("a GitHub sign-in with no Client ID configured uses the agentbase App's default and its install page", async (t) => {
   const call = await setup(t);
   const github = (await call("GET", "/connectors")).body.find((c: { name: string }) => c.name === "github");
-  assert.deepEqual(github.sign_in, { kind: "github-app", app_client_id: null });
-  const refused = await call("POST", "/connections/github/sign-in", {});
-  assert.equal(refused.status, 409);
-  assert.match(refused.body.error, /github\.appClientId/);
+  assert.deepEqual(github.sign_in, { kind: "github-app", app_client_id: "Iv23liv6sHimEfVTA4Db", install_url: "https://github.com/apps/agentbase-cloud/installations/new" });
 });
 
 test("tools: a tool is its Composio slug; with no Composio key, enabling and connecting say so, and disabling still works", async (t) => {

@@ -38,13 +38,14 @@ test("the commands that talk to the service need init first, and say so", (t) =>
   assert.match(res.stderr, /run agentbase init/);
 });
 
-test("the command table is init, one command per agent, acp, sessions, machines, provider, token, connect and login per agent; the rest is gone", (t) => {
+test("the command table is init, servers, sign-in and tokens, one command per agent, acp, sessions, machines, provider, connect and login per agent; the rest is gone", (t) => {
   const home = mkdtempSync(join(tmpdir(), "agentbase-usage-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const usage = cli(home, "--help").stdout;
   const names = usage.split("\n").filter((l) => l.startsWith("  agentbase ")).map((l) => l.trim().replace(/^agentbase /, "").split(/ [<\[-]/)[0]);
   assert.deepEqual(names, [
-    "init", "serve", "provider add", "provider list", "provider remove", "machines create", "machines list", "machines delete",
+    "init", "serve", "server add", "server use", "server list", "server remove", "login", "logout", "tokens create", "tokens list", "tokens revoke",
+    "provider add", "provider list", "provider remove", "machines create", "machines list", "machines delete",
     "token new", "token list", "token revoke", "login claude", "login codex", "login grok", "claude", "codex", "grok", "sessions", "connect", "tools", "tools enable", "tools disable", "tools connect", "connect list", "disconnect", "acp", "daemon",
   ]);
   assert.match(usage, /^providers: .*\bdevice\b/m, "the provider list comes from the registry, plus device");
@@ -55,7 +56,7 @@ test("provider add takes no device: a device is a machine, and the key prompt is
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const res = cli(home, "provider", "add", "device", "fitlet");
   assert.equal(res.status, 1);
-  assert.match(res.stderr, /expected one of "e2b"\|"daytona"\|"instabox"\|"sandboxplease"\|"freestyle"\|"agent37"\|"boxd"\|"boat"/);
+  assert.match(res.stderr, /expected one of "e2b"\|"daytona"\|"instabox"\|"sandboxplease"\|"freestyle"\|"agent37"\|"boxd"\|"boat"\|"vercel"/);
   assert.doesNotMatch(res.stdout + res.stderr, /API key/);
 });
 

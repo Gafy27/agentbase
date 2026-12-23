@@ -7,14 +7,20 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { Agent37Settings } from "./sandbox/agent37/settings.ts";
+import { BoatSettings } from "./sandbox/boat/settings.ts";
+import { BoxdSettings } from "./sandbox/boxd/settings.ts";
+import { FreestyleSettings } from "./sandbox/freestyle/settings.ts";
+import { InstaboxSettings } from "./sandbox/instabox/settings.ts";
+import { VercelSettings } from "./sandbox/vercel/settings.ts";
 
 const Positive = z.number().int().positive();
 
 /** Bytes of the random local token and of the sealing key that `init` writes. */
 export const RANDOM_BYTES = 32;
 
-/** The highest TCP port. */
-export const MAX_PORT = 65535;
+/** The highest TCP port (src/sandbox/port.ts, where the ADE schemas read it without loading this file). */
+export { MAX_PORT } from "./sandbox/port.ts";
 
 /**
  * Fixed values of the ACP adapter: JSON-RPC error codes, the HTTP status it checks, the server route it calls, and the scheme a
@@ -86,8 +92,10 @@ const ComposioSettings = z.object({
  * not a secret: the device flow takes no client secret, and the App's private key is never used.
  */
 const GitHubSettings = z.object({
-  /** The Client ID of the GitHub App people sign in with (its settings page names it). Unset: the sign-in form asks for one. */
-  appClientId: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/).optional(),
+  /** The Client ID of the GitHub App people sign in with (its settings page names it). Not a secret. Defaults to the agentbase App. */
+  appClientId: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/).default("Iv23liv6sHimEfVTA4Db"),
+  /** The App's URL name (github.com/apps/<slug>). The install page is built from it. */
+  appSlug: z.string().regex(/^[a-z0-9-]{1,100}$/).default("agentbase-cloud"),
   /** A sign-in whose token ends sooner than this is renewed: before a launch, a repository list, an ADE sync, and by the server's sweep. */
   renewMarginMinutes: Positive.default(60),
   /** How often the server renews the sign-ins near their end and gives the new token to the running sandboxes. Keep it well under the margin. */
@@ -148,59 +156,24 @@ export const Config = z
         defaultSizes: z.record(z.string(), DefaultSizeOverride).default({}),
       })
       .prefault({}),
-    /** The InstaBox template a base snapshot is built on. It must provide Node 22 and apt. */
-    instabox: z
-      .object({
-        template: z.string().min(1).default("universal"),
-        /** The directory InstaBox's guest agent reads activity probes from, to decide whether a sandbox is idle. */
-        activityProbeDir: z.string().startsWith("/").default("/usr/local/lib/instabox/activity.d"),
-      })
-      .prefault({}),
+    instabox: InstaboxSettings.extend({
+      /** The directory InstaBox's guest agent reads activity probes from, to decide whether a sandbox is idle. */
+      activityProbeDir: z.string().startsWith("/").default("/usr/local/lib/instabox/activity.d"),
+    }).prefault({}),
     /** Freestyle (src/sandbox/freestyle/): the VM user that system steps run as (the base snapshot's build, an ADE's install). */
-    freestyle: z.object({ rootUser: z.string().min(1).default("root") }).prefault({}),
+    freestyle: FreestyleSettings.prefault({}),
     /** Agent37 (src/sandbox/agent37/): its control plane, its command endpoint, and what a new instance is made of. */
-    agent37: z
-      .object({
-        api: z.url().default("https://api.agent37.com/v1"),
-        exec: z.url().default("https://sandbox.agent37.app/v1"),
-        /** The template a base snapshot is built on. It must provide apt and a shell. */
-        template: z.string().min(1).default("agent37-base"),
-        /** The instance type. eu and ap-south serve only the vm and performance types. */
-        type: z.enum(["default", "performance", "vm", "burstable"]).default("default"),
-        region: z.enum(["us", "eu", "ap-south"]).default("us"),
-        /** Sends of a request after the first, while Agent37 answers that it can be sent again (no capacity, a waking instance). */
-        retries: z.number().int().min(0).default(3),
-      })
-      .prefault({}),
+    agent37: Agent37Settings.prefault({}),
     /** boxd (src/sandbox/boxd/): its API, its region (the account's own when unset) and the image a base snapshot is built on (boxd's own when unset). */
-    boxd: z
-      .object({
-        api: z.url().default("https://boxd.sh:9443"),
-        region: z.string().min(1).optional(),
-        image: z.string().min(1).optional(),
-      })
-      .prefault({}),
-    /** Boat (src/sandbox/boat/): its API. */
-    boat: z
-      .object({
-        api: z.url().default("https://boat.dev/api/v1"),
-        /** The longest command timeout Boat accepts (it answers 400 invalid_timeout above it). */
-        maxCommandSeconds: Positive.default(600),
-      })
-      .prefault({}),
+    boxd: BoxdSettings.prefault({}),
+    /** Boat (src/sandbox/boat/): its API and its longest command timeout. */
+    boat: BoatSettings.prefault({}),
     /**
      * Vercel Sandbox (src/sandbox/vercel/): the image a base snapshot is built on (an Ubuntu image with Node and apt), the CPU it runs on
      * (the recipe's downloads are amd64), the region (the project's own when unset), and how long one session may run before Vercel stops
      * it. A stopped sandbox keeps its disk and starts again on the next call. 45 minutes is the Hobby plan's most; Pro allows 1440.
      */
-    vercel: z
-      .object({
-        image: z.string().min(1).default("vercel/sandbox/universal"),
-        architecture: z.enum(["amd64", "arm64"]).default("amd64"),
-        region: z.string().min(1).optional(),
-        sessionMinutes: Positive.max(1440).default(45),
-      })
-      .prefault({}),
+    vercel: VercelSettings.prefault({}),
     /**
      * One block per ADE, keyed by its name (src/ades/registry.ts). The ADE's folder declares its defaults and validates its block with
      * its own schema (src/ades/core.ts for a paired app, src/ades/t3 for T3 Code's relay), so this file names no ADE.
@@ -236,8 +209,12 @@ export const Config = z
         machineSyncSeconds: Positive.default(10),
         /** How often the server looks at each running sandbox to pause the idle ones (src/session/idle.ts). */
         idleCheckSeconds: Positive.default(60),
-        /** How long the CLI waits before it reattaches to a session whose connection dropped. */
-        reattachSeconds: Positive.default(3),
+        /** The CLI's reattach after a dropped connection (src/cli/agent-shell.ts): the first wait, the longest wait, and how long it keeps trying. */
+        reattachMinSeconds: Positive.default(1),
+        reattachMaxSeconds: Positive.default(10),
+        reattachWindowSeconds: Positive.default(300),
+        /** How long `agentbase login` waits for the browser to come back to the CLI (src/cli/servers.ts). */
+        signInSeconds: Positive.default(300),
         /** The turn pump (src/agent/turns.ts): its first wait after a poll that read nothing, the longest wait, and the factor each wait grows by. */
         turnPollMs: Positive.default(250),
         turnPollMaxMs: Positive.default(5000),

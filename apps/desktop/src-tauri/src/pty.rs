@@ -61,6 +61,37 @@ impl Terminals {
     }
 }
 
+/// The PATH a terminal runs with: the user's `~/.local/bin` first, then `current`. None when there is no home folder or the folder is
+/// already on `current`, so the terminal keeps the PATH it has.
+fn path_with_local_bin(home: Option<&str>, current: &str) -> Option<String> {
+    let local = format!("{}/.local/bin", home?.trim_end_matches('/'));
+    if current.split(':').any(|dir| dir == local) {
+        return None;
+    }
+    Some(if current.is_empty() { local } else { format!("{local}:{current}") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_with_local_bin;
+
+    #[test]
+    fn adds_the_user_bin_in_front_when_missing() {
+        assert_eq!(path_with_local_bin(Some("/home/boxd"), "/usr/bin:/bin").as_deref(), Some("/home/boxd/.local/bin:/usr/bin:/bin"));
+    }
+
+    #[test]
+    fn keeps_the_path_when_the_user_bin_is_already_there() {
+        assert_eq!(path_with_local_bin(Some("/home/boxd"), "/usr/bin:/home/boxd/.local/bin"), None);
+    }
+
+    #[test]
+    fn uses_only_the_user_bin_when_the_path_is_empty_and_nothing_when_there_is_no_home() {
+        assert_eq!(path_with_local_bin(Some("/home/boxd/"), "").as_deref(), Some("/home/boxd/.local/bin"));
+        assert_eq!(path_with_local_bin(None, "/usr/bin"), None);
+    }
+}
+
 #[tauri::command]
 pub fn pty_open(app: AppHandle, terminals: State<Terminals>, id: u32, program: String, args: Vec<String>, cwd: Option<String>, cols: u16, rows: u16) -> Result<(), String> {
     if open(&terminals.sessions).contains_key(&id) {
@@ -69,6 +100,10 @@ pub fn pty_open(app: AppHandle, terminals: State<Terminals>, id: u32, program: S
     let pair = native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(err)?;
     let mut cmd = CommandBuilder::new(program);
     cmd.args(args);
+    // The agentbase command is installed in ~/.local/bin, which a desktop session's PATH may not include: the terminal searches it too.
+    if let Some(path) = path_with_local_bin(std::env::var("HOME").ok().as_deref(), &std::env::var("PATH").unwrap_or_default()) {
+        cmd.env("PATH", path);
+    }
     if let Some(dir) = cwd {
         cmd.cwd(dir);
     }

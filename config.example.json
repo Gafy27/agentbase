@@ -18,6 +18,8 @@
     "homeFileMode": "600"
   },
   "github": {
+    "appClientId": "Iv23liv6sHimEfVTA4Db",
+    "appSlug": "agentbase-cloud",
     "renewMarginMinutes": 60,
     "renewSweepSeconds": 300,
     "callSeconds": 30,
@@ -82,7 +84,10 @@
     "deviceRetrySeconds": 5,
     "machineSyncSeconds": 10,
     "idleCheckSeconds": 60,
-    "reattachSeconds": 3,
+    "reattachMinSeconds": 1,
+    "reattachMaxSeconds": 10,
+    "reattachWindowSeconds": 300,
+    "signInSeconds": 300,
     "turnPollMs": 250,
     "turnPollMaxMs": 5000,
     "turnPollGrowth": 2,

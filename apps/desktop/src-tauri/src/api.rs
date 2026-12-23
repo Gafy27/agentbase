@@ -1,8 +1,8 @@
 // The webview's only way to the API: a proxy that adds the token. The token stays here. The webview sends a method and a path, and gets
-// back the status and the JSON body. Each reply is checked with zod on the webview side. In local mode the request goes to the local
-// server with the owner's token; in cloud mode it goes to the cloud server with the signed-in access token (see cloud.rs).
+// back the status and the JSON body. Each reply is checked with zod on the webview side. The request goes to the server in use
+// (servers.rs), else the cloud sign-in (cloud.rs), else the local server with the owner's token (config.rs).
 
-use crate::{cloud, config};
+use crate::{cloud, config, servers};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::AppHandle;
@@ -34,14 +34,31 @@ fn request(method: &str, url: &str, token: &str) -> Result<reqwest::RequestBuild
 #[tauri::command]
 pub async fn api_call(app: AppHandle, method: String, path: String, body: Option<Value>) -> Result<ApiReply, String> {
     check_path(&path)?;
-    let (base, token) = match cloud::bearer(&app).await? {
+    // The server in use (servers.json) first; then the cloud sign-in (cloud.rs); else the local server (config.json).
+    let (base, token) = match servers::bearer(&app).await? {
         Some(target) => target,
-        None => {
-            let server = config::server()?;
-            (server.url, server.token)
-        }
+        None => match cloud::bearer(&app).await? {
+            Some(target) => target,
+            None => {
+                let server = config::server()?;
+                (server.url, server.token)
+            }
+        },
     };
-    let mut req = request(&method, &format!("{base}{path}"), &token)?;
+    send(&base, &token, &method, &path, body).await
+}
+
+/// The local server's API, whatever server is in use. The desktop app reads the versions of its own paired apps here (GET /ades) and sends
+/// one with an install to the cloud, which cannot see this computer.
+#[tauri::command]
+pub async fn local_api_call(method: String, path: String, body: Option<Value>) -> Result<ApiReply, String> {
+    check_path(&path)?;
+    let server = config::server()?;
+    send(&server.url, &server.token, &method, &path, body).await
+}
+
+async fn send(base: &str, token: &str, method: &str, path: &str, body: Option<Value>) -> Result<ApiReply, String> {
+    let mut req = request(method, &format!("{base}{path}"), token)?;
     if let Some(body) = body {
         req = req.json(&body);
     }

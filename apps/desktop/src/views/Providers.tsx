@@ -3,25 +3,23 @@
 // /sandbox-providers) gets a box for each part, the secret ones hidden, and the service joins them.
 
 import { useState, type FormEvent } from "react";
-import { z } from "zod";
 import { api } from "../api/index.ts";
-import { seg } from "../api/client.ts";
 import { useLoad } from "../hooks.ts";
-import { ProviderConnection, ProviderConnections, SandboxSizes, type KeyField } from "../schemas.ts";
+import type { KeyField, ProviderConnection } from "../../../../src/contract/providers.ts";
 import { Button, Dialog, Logo, Notice, Status } from "../components/ui.tsx";
 
 const CONNECTION_NAME = "default";
 
 export function ProvidersView() {
-  const providers = useLoad(() => api.call("GET", "/providers", ProviderConnections), []);
-  const sandboxes = useLoad(() => api.call("GET", "/sandbox-providers", SandboxSizes), []);
+  const providers = useLoad(() => api.call("GET /providers"), []);
+  const sandboxes = useLoad(() => api.call("GET /sandbox-providers"), []);
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState<string | undefined>();
 
   async function remove(c: ProviderConnection) {
     setError(undefined);
     try {
-      await api.call("DELETE", `/providers/${seg(c.provider)}?name=${seg(c.name)}`, z.null());
+      await api.call("DELETE /providers/:id", { params: { id: c.provider }, query: { name: c.name } });
       providers.reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -74,7 +72,7 @@ function KeyForm({ provider, fields, onSaved, onError }: { provider: string; fie
     form.reset();
     setBusy(true);
     try {
-      await api.call("POST", "/providers", ProviderConnection, { provider, name: CONNECTION_NAME, ...secret });
+      await api.call("POST /providers", { body: { provider, name: CONNECTION_NAME, ...secret } });
       onSaved();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));

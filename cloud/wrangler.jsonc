@@ -1,0 +1,40 @@
+{
+  // Worker name and bindings only. Routes, custom domains and account settings come from the Cloudflare dashboard,
+  // and settings (see src/settings.ts) come from `wrangler secret put` or the dashboard, never from this file.
+  // The rate limits are here because Cloudflare's Rate Limiting binding takes its limit from this config. Each environment has its
+  // own namespace_id, so staging and production count separately. Both limits are per 60 seconds (src/limits.ts).
+  "name": "agentbase-cloud",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "name": "USER", "class_name": "User" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User"] }],
+  // Daily backups (P6.3). The bucket is created in the account; its name is per environment.
+  "r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "agentbase-cloud-backups-development" }],
+  "ratelimits": [
+    { "name": "AUTH_RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } },
+    { "name": "API_RATE_LIMITER", "namespace_id": "1002", "simple": { "limit": 120, "period": 60 } },
+  ],
+  "env": {
+    "staging": {
+      "durable_objects": { "bindings": [{ "name": "USER", "class_name": "User" }] },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User"] }],
+      "r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "agentbase-cloud-backups-staging" }],
+      "ratelimits": [
+        { "name": "AUTH_RATE_LIMITER", "namespace_id": "2001", "simple": { "limit": 30, "period": 60 } },
+        { "name": "API_RATE_LIMITER", "namespace_id": "2002", "simple": { "limit": 120, "period": 60 } },
+      ],
+    },
+    "production": {
+      "durable_objects": { "bindings": [{ "name": "USER", "class_name": "User" }] },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User"] }],
+      "r2_buckets": [{ "binding": "BACKUPS", "bucket_name": "agentbase-cloud-backups-production" }],
+      "ratelimits": [
+        { "name": "AUTH_RATE_LIMITER", "namespace_id": "3001", "simple": { "limit": 30, "period": 60 } },
+        { "name": "API_RATE_LIMITER", "namespace_id": "3002", "simple": { "limit": 120, "period": 60 } },
+      ],
+    },
+  },
+}

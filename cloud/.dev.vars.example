@@ -1,0 +1,21 @@
+# Copy to .dev.vars for `npm run dev`. Every value is a placeholder: use your own WorkOS and a fresh vault key.
+# Deployed, these are `wrangler secret put` or dashboard settings (ENVIRONMENT too), never wrangler.jsonc.
+WORKOS_CLIENT_ID=client_replace_me
+WORKOS_API_KEY=sk_replace_me
+PUBLIC_URL=http://localhost:8787
+# JSON object of key id to base64 32-byte key. Generate a key with: openssl rand -base64 32
+VAULT_KEYS={"local-1":"replace-with-base64-32-bytes="}
+VAULT_KEY_ID=local-1
+ENVIRONMENT=development
+# Optional: the GitHub App Client ID for device sign-in (POST /connections/github/sign-in).
+GITHUB_APP_CLIENT_ID=Iv1.replace_me
+# Optional: days of daily backups to keep in R2. Default 30.
+BACKUP_RETENTION_DAYS=30
+# Optional: the operator's key for /operator/restore and /operator/backup (at least 32 characters). Unset, those routes refuse every caller.
+OPERATOR_KEY=replace-with-at-least-32-random-characters
+# Optional turn tunables. These are the defaults; uncomment to change them.
+# PUMP_SECONDS=3
+# PUMP_MAX_FAILURES=5
+# STREAM_POLL_SECONDS=1
+# STREAM_KEEPALIVE_SECONDS=15
+# MAX_PROMPT_BYTES=65536

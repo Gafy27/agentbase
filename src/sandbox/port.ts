@@ -4,6 +4,9 @@
 
 import { z } from "zod";
 
+/** The highest TCP port. */
+export const MAX_PORT = 65535;
+
 export const PortAddress = z.object({
   /** The address a computer reaches the port at, as `https://...`. */
   url: z.url(),
