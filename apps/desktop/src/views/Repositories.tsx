@@ -82,6 +82,8 @@ function SignInForm({ connector, onSaved }: { connector: Connector; onSaved: () 
   const [started, setStarted] = useState<SignInStarted | null>(null);
   const [copied, setCopied] = useState(false);
   const [waiting, setWaiting] = useState(false);
+  // The install page was opened and the server cannot tell whether the App is installed: the next press authorizes.
+  const [installOpened, setInstallOpened] = useState(false);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
   const needsClientId = connector.sign_in?.app_client_id === null;
@@ -108,7 +110,8 @@ function SignInForm({ connector, onSaved }: { connector: Connector; onSaved: () 
     return false;
   }
 
-  // One button: if the App is not installed, open its install page and wait for it, then start the device sign-in.
+  // One button, install first then authorize. If the server can read the installs, an App with none waits for the install to appear.
+  // If it cannot (a local install holds no App key), the first press opens the install page and the second starts the device sign-in.
   async function connect(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(undefined);
@@ -117,13 +120,16 @@ function SignInForm({ connector, onSaved }: { connector: Connector; onSaved: () 
     try {
       if (installUrl) {
         const accounts = await installedOn();
-        // A server that cannot read the installs (accounts undefined) skips the check and goes straight to sign-in.
         if (accounts !== undefined && accounts.length === 0) {
           setWaiting(true);
           await openExternal(installUrl);
           const installed = await waitForInstall();
           setWaiting(false);
           if (!installed) throw new Error("The GitHub App was not installed. Press Connect again after installing it on GitHub.");
+        } else if (accounts === undefined && !installOpened) {
+          await openExternal(installUrl);
+          setInstallOpened(true);
+          return;
         }
       }
       await beginSignIn(clientId);
@@ -187,8 +193,11 @@ function SignInForm({ connector, onSaved }: { connector: Connector; onSaved: () 
       <p className="muted">Sessions get a token that lasts eight hours and renews itself, and only for the repositories the GitHub App is installed on.</p>
       {needsClientId && <input name="client_id" required placeholder="GitHub App Client ID" className="input" autoComplete="off" />}
       <div className="actions wrap">
-        <Button type="submit" variant="solid" disabled={waiting}>{waiting ? "Waiting for the install…" : "Connect GitHub"}</Button>
+        <Button type="submit" variant="solid" disabled={waiting}>
+          {waiting ? "Waiting for the install…" : installOpened ? "Continue to sign in" : "Connect GitHub"}
+        </Button>
         {waiting && <span className="muted">Approve the App on GitHub, picking your account and repositories. This window continues by itself.</span>}
+        {installOpened && !waiting && <span className="muted">Install the App on GitHub (choose your account and repositories), then press Continue to sign in.</span>}
       </div>
       {error && <Notice tone="error">{error}</Notice>}
     </form>
