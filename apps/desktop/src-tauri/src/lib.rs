@@ -6,7 +6,7 @@ mod config;
 mod log;
 mod pty;
 mod servers;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod server;
 mod tray;
 
@@ -70,7 +70,7 @@ pub fn run() {
         .setup(|app| {
             tray::install(app.handle())?;
             // Installs or upgrades the server in the background (server.rs), so the window does not wait for it.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             server::ensure_installed(app.handle());
             #[cfg(target_os = "linux")]
             watch_page_process(app.handle())?;

@@ -1,4 +1,4 @@
-# Staged by scripts/stage-desktop-linux.sh; only this README is tracked.
+# Staged by scripts/stage-desktop-linux.sh or scripts/stage-desktop-macos.sh; only this README is tracked.
 *
 !README.md
 !.gitignore

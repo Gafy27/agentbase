@@ -1,8 +1,9 @@
 // Keeps the agentbase server installed for this user. The app carries the server package as a resource. When the installed
 // server is missing or is a different version from the one this app carries, the app runs that package's install.sh: it puts
-// the CLI in ~/.local/share/agentbase and starts the server as a systemd user service, which starts at each login.
-// Linux only for now; the macOS and Windows installers come next.
-#![cfg(target_os = "linux")]
+// the CLI in ~/.local/share/agentbase and starts the server at each login: a systemd user service on Linux, a launchd agent on
+// macOS (packaging/macos/install.sh). Without it a fresh Mac had no server and no config, so the app showed "unreachable".
+// The Windows installer comes next.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -84,7 +85,8 @@ fn installed_version() -> Result<Option<String>, String> {
 /// Stops a desktop app left running from an older install. The app is found by its program name, and an older one is one whose
 /// program is not this one: a different path, or a file the install has since replaced ("(deleted)"). Another copy at this same path
 /// is left alone, so the single-instance check still hands a second launch over to it. Runs before the app starts, so the new app
-/// is not handed over to the old one.
+/// is not handed over to the old one. Linux only: it reads /proc.
+#[cfg(target_os = "linux")]
 pub fn stop_old_desktops() {
     let Ok(me) = std::env::current_exe() else { return };
     let Some(name) = me.file_name().map(|n| n.to_owned()) else { return };
