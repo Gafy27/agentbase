@@ -10,14 +10,16 @@ import { DEFAULT_CONNECTION_NAME, PROVIDER_NAMES } from "./providers";
 import { keyringOf, loadSettings } from "./settings";
 import { openColumn } from "./vault";
 import type { Env } from "./env";
+import { MACHINE_TAG } from "./sdk-common";
 import { PermissionMode } from "../../src/agent/approvals.ts";
+import { REVIVE_LOOPS_SCRIPT } from "../../src/ades/core.ts";
 import { DEFAULT_AGENT, agentNamed } from "./agents";
 import type { Machine as MachineView } from "../../src/contract/machines.ts";
 import { adeWorkOf } from "./ade-work";
 import type { MachineCreate } from "../../src/contract/machines.ts";
 
 /** The tag a sandbox carries so a listing can find the machine it belongs to, as the local driver does. */
-export const MACHINE_TAG = "agentbase_machine";
+export { MACHINE_TAG };
 const DEFAULT_TIMEOUT_MINUTES = 30;
 
 export const MACHINE_STATE = z.enum(["running", "paused", "destroyed"]);
@@ -67,6 +69,8 @@ export const sessionRow = z.object({
   id: z.string(),
   machine_id: z.string(),
   agent: z.string(),
+  /** The repo URL the session's workspace is a worktree of, or null for an empty directory. Set when the session starts (RepoUrl). */
+  repo: z.string().nullable(),
   model: z.string().nullable(),
   policy: PermissionMode,
   ended_at: z.string().nullable(),
@@ -110,6 +114,15 @@ export async function machineOf(ctx: RouteContext, name: string): Promise<{ user
 }
 
 /**
+ * Resumes a paused sandbox. A provider whose stop drops processes (dropsProcesses) has its service loops started again here, so a paired
+ * ADE answers after the resume, as the desktop does (src/sandbox/adapter.ts).
+ */
+export async function resumeSandbox(driver: SandboxDriver, apiKey: string, sandboxId: string, timeoutMinutes: number): Promise<void> {
+  await providerCall(driver, () => driver.resume(apiKey, sandboxId, timeoutMinutes));
+  if (driver.dropsProcesses) await providerCall(driver, () => driver.run(apiKey, sandboxId, REVIVE_LOOPS_SCRIPT, timeoutMinutes));
+}
+
+/**
  * Creates the sandbox when the machine has none, and resumes it when paused. Returns the machine as it now is.
  * A running machine is returned as it is.
  */
@@ -126,7 +139,7 @@ export async function ensureRunning(env: Env, user: UserStub, userId: string, ro
     await user.updateMachine(userId, row.id, "running", sandboxId);
     return { ...row, state: "running", provider_sandbox_id: sandboxId };
   }
-  await providerCall(driver, () => driver.resume(apiKey, row.provider_sandbox_id!, row.timeout_minutes));
+  await resumeSandbox(driver, apiKey, row.provider_sandbox_id!, row.timeout_minutes);
   await user.updateMachine(userId, row.id, "running");
   return { ...row, state: "running" };
 }
@@ -192,8 +205,9 @@ export async function createMachine({ body }: { body: MachineCreate }, ctx: Rout
     throw new HttpError(400, `${providerName.data} sets its machine's size itself: remove cpu and memory_gib`);
   }
   const timeout = body.timeout_minutes ?? DEFAULT_TIMEOUT_MINUTES;
-  if (timeout < driver.timeout.min || timeout > driver.timeout.max) {
-    throw new HttpError(400, `invalid request: timeout_minutes must be from ${driver.timeout.min} to ${driver.timeout.max} minutes`);
+  const { min, max } = driver.timeout;
+  if (timeout < min || (max !== null && timeout > max)) {
+    throw new HttpError(400, `invalid request: timeout_minutes must be at least ${min}${max === null ? "" : ` and at most ${max}`} minutes`);
   }
   const limit = loadSettings(ctx.env).QUOTA_MACHINES;
   const result = await userObject(ctx.env, userId).insertMachine(

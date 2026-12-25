@@ -5,7 +5,7 @@
 import { routeKey, type Handlers, type Input, type Key, type Reply } from "../../src/contract/routes.ts";
 import { NOT_ON_WORKER } from "../../src/contract/worker.ts";
 import { NOT_AVAILABLE } from "../../src/contract/errors.ts";
-import { callback, cliLogin, login, refresh, token } from "./auth";
+import { login, refresh, submitLogin, token } from "./auth";
 import { deleteAccount, logout } from "./account";
 import { createToken, listTokens, revokeToken } from "./api";
 import { listAgents } from "./agents";
@@ -15,9 +15,10 @@ import {
 } from "./machines";
 import { startSession, startTurn, streamEvents } from "./turns";
 import { cancelAgentSession, createAgentSession, endAgentSession, readAgentSession, setAgentSessionModel } from "./agent-sessions";
-import { endInteractive, startInteractive } from "./interactive";
+import { endInteractive, sshAttach, startInteractive } from "./interactive";
 import { answerApproval } from "./approvals";
 import { createConnection, deleteConnection, listConnections, listConnectors, readSignIn, startSignIn } from "./connections";
+import { listGitRepos } from "./repos";
 import { createProvider, createSubscription, deleteProvider, listProviders, listSubscriptions } from "./providers";
 import { backupUser, restoreBackup } from "./backups";
 import { terminal } from "./terminal";
@@ -43,8 +44,7 @@ const scope = (name: Scope): AuthRule => ({ kind: "scope", scope: name });
 export const workerRoutes: Route[] = [
   { method: "GET", path: "/health", auth: PUBLIC, handler: async () => Response.json({ ok: true }) },
   { method: "GET", path: "/auth/login", auth: PUBLIC, handler: login },
-  { method: "GET", path: "/auth/cli", auth: PUBLIC, handler: cliLogin },
-  { method: "GET", path: "/auth/callback", auth: PUBLIC, handler: callback },
+  { method: "POST", path: "/auth/login", auth: PUBLIC, handler: submitLogin },
   { method: "POST", path: "/auth/token", auth: PUBLIC, handler: token },
   { method: "POST", path: "/auth/refresh", auth: REFRESH, handler: refresh },
   { method: "POST", path: "/auth/logout", auth: SESSION, handler: logout },
@@ -160,7 +160,7 @@ export const handlers: Handlers<RouteContext> = {
   "DELETE /connections/:id": deleteConnection,
   "POST /connections/:id/sign-in": startSignIn,
   "POST /connections/sign-ins/:id": readSignIn,
-  "GET /git/repos": notOnWorker,
+  "GET /git/repos": listGitRepos,
   "GET /ades": listAdes,
   "GET /tools": notOnWorker,
   "GET /tools/catalog": notOnWorker,
@@ -169,7 +169,7 @@ export const handlers: Handlers<RouteContext> = {
   "DELETE /tools/:id": notOnWorker,
   "POST /tools/:id/connect": notOnWorker,
   "POST /agent-session": viaResponse(startInteractive),
-  "POST /agent-session/ssh": notOnWorker,
+  "POST /agent-session/ssh": viaResponse(sshAttach),
   "POST /agent-session/end": viaResponse(endInteractive),
   "POST /agent-sessions": viaResponse(createAgentSession),
   "GET /agent-sessions/:id": viaResponse(readAgentSession),

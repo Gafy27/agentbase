@@ -1,3 +1,4 @@
+import { OWNER_PASSWORD, OWNER_ID } from "./owner";
 // The agents' logins on a machine with a service ADE (POST /machines/:id/install-ade, and a new login). The sandbox is an in-memory fake that
 // records each command it is given and answers the login sync the way an empty sandbox does (src/ades/login-sync.ts). The install's exit status
 // reads 0 (a finished install), and the flow's other calls are answered with nothing, so a pairing ends at the code it does not find: the
@@ -53,8 +54,6 @@ vi.mock("../src/e2b", async (importOriginal) => ({
 }));
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
-const VERIFIER = "v".repeat(43);
 const E2B_KEY = "e2b_NOTAREALKEY_0123456789abcdef0123456789";
 const CLAUDE_LOGIN = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat-test", refreshToken: "sk-ant-ort-test", expiresAt: 4102444800000 } });
 const DESKTOP = "0.1.12";
@@ -74,14 +73,10 @@ afterEach(() => {
 });
 
 async function signIn(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   return ((await res.json()) as { session: string }).session;
 }
@@ -125,7 +120,7 @@ const placement = (login: string) => Buffer.from(login, "utf8").toString("base64
 
 describe("the agents' logins on a machine with a service ADE", () => {
   it("an install syncs the stored Claude login into the sandbox before the ADE is installed", async () => {
-    const { token } = await setUp("USER_ADE_LOGINS");
+    const { token } = await setUp(OWNER_ID);
     const res = await call(token, "POST", "/machines/dev/install-ade", { ade: "t3", desktop: DESKTOP });
     const text = await res.text();
     expect(text).not.toContain(CLAUDE_LOGIN);
@@ -141,7 +136,7 @@ describe("the agents' logins on a machine with a service ADE", () => {
   });
 
   it("a failed sync does not stop the pairing: the ADE's own commands still run after it", async () => {
-    const { token } = await setUp("USER_ADE_LOGIN_FAILS");
+    const { token } = await setUp(OWNER_ID);
     fake.state.failRead = true;
     const logged: string[] = [];
     vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {

@@ -11,7 +11,6 @@ use std::io::Write;
 use std::path::PathBuf;
 use tauri::async_runtime::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_opener::OpenerExt;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
@@ -20,8 +19,6 @@ pub const LOCAL: &str = "local";
 pub const EVENT: &str = "connections";
 const FILE: &str = "servers.json";
 const LOCK: &str = "servers.json.lock";
-/// The link scheme in tauri.conf.json. A browser sign-in returns to `<scheme>://auth/callback`.
-const SCHEME: &str = "agentbase";
 
 /// A sign-in: the session the API calls carry, and the refresh token that renews it. Written by the CLI and by this app.
 #[derive(Deserialize, Serialize, Clone)]
@@ -161,10 +158,6 @@ pub fn expired(sign_in: &SignIn) -> bool {
     }
 }
 
-fn redirect() -> String {
-    format!("{SCHEME}://auth/callback")
-}
-
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerInfo {
@@ -183,26 +176,11 @@ pub struct ServerInfo {
 pub struct ConnectionState {
     current: String,
     servers: Vec<ServerInfo>,
-    pending: bool,
     error: Option<String>,
-}
-
-#[derive(Default)]
-struct Inner {
-    /// The browser sign-in that is waiting: the server, the PKCE verifier, and the state its callback must carry.
-    pending: Option<Pending>,
-    error: Option<String>,
-}
-
-struct Pending {
-    name: String,
-    verifier: String,
-    state: String,
 }
 
 #[derive(Default)]
 pub struct Connections {
-    inner: Mutex<Inner>,
     /// Held across a session refresh, so two calls near expiry do not both spend the same refresh token.
     refreshing: Mutex<()>,
 }
@@ -239,14 +217,7 @@ async fn snapshot(app: &AppHandle) -> ConnectionState {
         Ok(file) => (file.current.clone(), servers_of(&file), None),
         Err(e) => (LOCAL.into(), servers_of(&File::empty()), Some(e)),
     };
-    let connections = app.state::<Connections>();
-    let inner = connections.inner.lock().await;
-    ConnectionState {
-        current,
-        servers,
-        pending: inner.pending.is_some(),
-        error: inner.error.clone().or(file_error),
-    }
+    ConnectionState { current, servers, error: file_error }
 }
 
 /// Emits the current state to the webview. Call it with no lock held.
@@ -296,92 +267,37 @@ pub async fn connection_use(app: AppHandle, name: String) -> Result<(), String> 
         file.current = name.clone();
         write(&file)
     })?;
-    app.state::<Connections>().inner.lock().await.error = None;
     app.state::<pty::Terminals>().close_all();
     publish(&app).await;
     Ok(())
 }
 
-/// Opens the browser at the server's sign-in. It returns through the app's link (see `on_link`).
+/// Signs in to a server with the owner's password. The server checks it and returns a session and a refresh token, which are kept
+/// with the server. A wrong password is refused and nothing is kept.
 #[tauri::command]
-pub async fn connection_sign_in(app: AppHandle, name: String) -> Result<(), String> {
+pub async fn connection_sign_in(app: AppHandle, name: String, password: String) -> Result<(), String> {
     let name = checked_name(&name)?;
-    let file = read()?;
-    let entry = file.servers.get(&name).ok_or(format!("no server named {name}: agentbase server list"))?;
-    let verifier = cloud::new_verifier()?;
-    let state = cloud::new_verifier()?;
-    let mut url = reqwest::Url::parse(&format!("{}/auth/cli", entry.url)).map_err(|e| e.to_string())?;
-    url.query_pairs_mut()
-        .append_pair("redirect_uri", &redirect())
-        .append_pair("code_challenge", &cloud::challenge(&verifier))
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("state", &state);
-    {
-        let connections = app.state::<Connections>();
-        let mut inner = connections.inner.lock().await;
-        inner.pending = Some(Pending { name, verifier, state });
-        inner.error = None;
+    let base = read()?.servers.get(&name).map(|e| e.url.clone()).ok_or(format!("no server named {name}: agentbase server list"))?;
+    let res = reqwest::Client::new()
+        .post(format!("{base}/auth/token"))
+        .json(&serde_json::json!({ "password": password }))
+        .send()
+        .await
+        .map_err(|_| format!("cannot reach {base} to finish the sign-in"))?;
+    if res.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(format!("sign-in to {base} was refused: the password is not right"));
     }
-    app.opener().open_url(url.as_str(), None::<&str>).map_err(|e| e.to_string())?;
-    publish(&app).await;
-    Ok(())
-}
-
-/// Called for each link the app is opened with. A link returns a sign-in started here when one is waiting; otherwise it is the
-/// cloud sign-in's link (cloud.rs), which has the same callback path.
-pub fn on_link(app: &AppHandle, link: &str) {
-    let app = app.clone();
-    let link = link.to_string();
-    tauri::async_runtime::spawn(async move {
-        let waiting = app.state::<Connections>().inner.lock().await.pending.is_some();
-        if !waiting {
-            return cloud::on_link(&app, &link);
-        }
-        if let Err(message) = complete(&app, &link).await {
-            app.state::<Connections>().inner.lock().await.error = Some(message);
-            publish(&app).await;
-        }
-    });
-}
-
-async fn complete(app: &AppHandle, link: &str) -> Result<(), String> {
-    let url = reqwest::Url::parse(link).map_err(|e| e.to_string())?;
-    if link.split(['?', '#']).next() != Some(redirect().as_str()) {
-        return Ok(());
+    if !res.status().is_success() {
+        return Err(format!("sign-in was refused by the server (HTTP {})", res.status().as_u16()));
     }
-    let query = |key: &str| url.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.into_owned());
-    // The waiting sign-in is spent by this link, whatever it says: a sign-in works once.
-    let pending = app.state::<Connections>().inner.lock().await.pending.take().ok_or("no sign-in is waiting: start it again from the app")?;
-    if let Some(reason) = query("error_description").or_else(|| query("error")) {
-        return Err(format!("sign-in was not completed: {reason}"));
-    }
-    if query("state").as_deref() != Some(pending.state.as_str()) {
-        return Err("this sign-in was not started by this app".into());
-    }
-    let code = query("code").ok_or("the sign-in link has no code")?;
-    let base = read()?.servers.get(&pending.name).map(|e| e.url.clone()).ok_or("the server was removed during sign-in")?;
-    let body = serde_json::json!({ "code": code, "code_verifier": pending.verifier, "redirect_uri": redirect() });
-    let sign_in = post_json::<SignIn>(&format!("{base}/auth/token"), &body, None).await?;
+    let sign_in: SignIn = res.json().await.map_err(|_| "the server sent a sign-in the app does not understand".to_string())?;
     update(|file| {
-        let entry = file.servers.get_mut(&pending.name).ok_or("the server was removed during sign-in")?;
+        let entry = file.servers.get_mut(&name).ok_or("the server was removed during sign-in")?;
         entry.sign_in = Some(sign_in);
         Ok(())
     })?;
-    publish(app).await;
+    publish(&app).await;
     Ok(())
-}
-
-async fn post_json<T: for<'de> Deserialize<'de>>(url: &str, body: &serde_json::Value, bearer: Option<&str>) -> Result<T, String> {
-    let mut req = reqwest::Client::new().post(url).json(body);
-    if let Some(token) = bearer {
-        req = req.bearer_auth(token);
-    }
-    let res = req.send().await.map_err(|_| format!("cannot reach {url} to finish the sign-in"))?;
-    let status = res.status();
-    if !status.is_success() {
-        return Err(format!("sign-in was refused by the server (HTTP {})", status.as_u16()));
-    }
-    res.json().await.map_err(|_| "the server sent a sign-in the app does not understand".to_string())
 }
 
 /// The address and session of the server in use, for an API call. None when the local server is in use (the caller uses config.json).

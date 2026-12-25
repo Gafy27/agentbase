@@ -1,3 +1,4 @@
+import { OWNER_PASSWORD, OWNER_ID } from "./owner";
 // Interactive sessions (POST /agent-session, its end) and the headless routes under the local contract (POST /agent-sessions and its
 // /:id routes). The sandbox is an in-memory fake that records each command it is given, so these tests show what the Worker asks of E2B.
 // The launch's text is checked in launch.test.ts; here the flow, the stored rows and the refusals are.
@@ -48,8 +49,6 @@ vi.mock("../src/e2b", async (importOriginal) => ({
 }));
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
-const VERIFIER = "v".repeat(43);
 const E2B_KEY = "e2b_NOTAREALKEY_0123456789abcdef0123456789";
 const CLAUDE_LOGIN = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat-test", refreshToken: "sk-ant-ort-test", expiresAt: 4102444800000 } });
 const REFRESHED_LOGIN = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat-fresh", refreshToken: "sk-ant-ort-fresh", expiresAt: 4102444800000 } });
@@ -70,14 +69,11 @@ afterEach(() => {
 });
 
 async function signIn(user: string): Promise<{ token: string; userId: string }> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
+  // Each user signs in from its own address: the auth limiter counts per IP, and the test file signs in more often than its limit a minute.
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    headers: { "content-type": "application/json", "cf-connecting-ip": crypto.randomUUID() },
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   return { token: ((await res.json()) as { session: string }).session, userId: user };
 }
@@ -143,7 +139,7 @@ async function startInteractive(token: string, body: Record<string, unknown> = {
 
 describe("POST /agent-session", () => {
   it("starts Claude Code in a tmux session in the sandbox, and answers the pty attach", async () => {
-    const { token, userId } = await setUp("USER_INTERACTIVE");
+    const { token, userId } = await setUp(OWNER_ID);
     const { res, text, body } = await startInteractive(token);
     expect(res.status).toBe(201);
     expect(body).toMatchObject({ provider: "e2b", attach: "pty", sandboxId: "sbx_1" });
@@ -163,7 +159,7 @@ describe("POST /agent-session", () => {
   });
 
   it("a resumed session keeps its id, and its conversation is resumed", async () => {
-    const { token } = await setUp("USER_RESUME");
+    const { token } = await setUp(OWNER_ID);
     const first = await startInteractive(token);
     const again = await startInteractive(token, { resume: first.body.session });
     expect(again.res.status).toBe(201);
@@ -172,14 +168,14 @@ describe("POST /agent-session", () => {
   });
 
   it("a resumed session takes no repo", async () => {
-    const { token } = await setUp("USER_RESUME_REPO");
+    const { token } = await setUp(OWNER_ID);
     const first = await startInteractive(token);
     const res = await call(token, "POST", "/agent-session", { name: "dev", resume: first.body.session, repo: "https://example.com/team/app.git" });
     expect(res.status).toBe(409);
   });
 
   it("refuses a session it cannot find, one on another machine, and an agent or model it cannot run", async () => {
-    const { token } = await setUp("USER_REFUSALS");
+    const { token } = await setUp(OWNER_ID);
     expect((await call(token, "POST", "/agent-session", { name: "missing" })).status).toBe(404);
     expect((await call(token, "POST", "/agent-session", { name: "dev", resume: "9b1e5a36-6f1d-4c1e-8a4f-2d7c1b0e5f10" })).status).toBe(404);
     const codex = await call(token, "POST", "/agent-session", { name: "dev", agent: "codex" });
@@ -191,7 +187,7 @@ describe("POST /agent-session", () => {
   });
 
   it("with no Claude Code login, names the login and starts nothing", async () => {
-    const { token, userId } = await signIn("USER_NO_LOGIN");
+    const { token, userId } = await signIn(OWNER_ID);
     await saveE2BKey(userId);
     await call(token, "POST", "/machines", { name: "dev", provider: "e2b" });
     const res = await call(token, "POST", "/agent-session", { name: "dev" });
@@ -201,7 +197,7 @@ describe("POST /agent-session", () => {
   });
 
   it("a sandbox the provider removed is replaced, and a new session starts in the new one", async () => {
-    const { token } = await setUp("USER_GONE");
+    const { token } = await setUp(OWNER_ID);
     fake.state.goneNext = 1;
     const { res, body } = await startInteractive(token);
     expect(res.status).toBe(201);
@@ -209,7 +205,7 @@ describe("POST /agent-session", () => {
   });
 
   it("a resumed session whose sandbox is gone is a 409: its conversation was on that sandbox", async () => {
-    const { token } = await setUp("USER_GONE_RESUME");
+    const { token } = await setUp(OWNER_ID);
     const first = await startInteractive(token);
     fake.state.goneNext = 1;
     const res = await call(token, "POST", "/agent-session", { name: "dev", resume: first.body.session });
@@ -220,7 +216,7 @@ describe("POST /agent-session", () => {
 
 describe("POST /agent-session/end", () => {
   it("reads a login the agent refreshed back, and stores it", async () => {
-    const { token, userId } = await setUp("USER_END_REFRESH");
+    const { token, userId } = await setUp(OWNER_ID);
     const { body } = await startInteractive(token);
     fake.state.readBack = REFRESHED_LOGIN;
     await expectStatus(call(token, "POST", "/agent-session/end", { name: "dev", session: body.session }), 204);
@@ -228,7 +224,7 @@ describe("POST /agent-session/end", () => {
   });
 
   it("a read-back that is not a login is ignored: the stored login stays", async () => {
-    const { token, userId } = await setUp("USER_END_JUNK");
+    const { token, userId } = await setUp(OWNER_ID);
     const { body } = await startInteractive(token);
     const before = (await storedLogin(userId)).raw;
     fake.state.readBack = "not a login";
@@ -237,7 +233,7 @@ describe("POST /agent-session/end", () => {
   });
 
   it("an unchanged login is not rewritten", async () => {
-    const { token, userId } = await setUp("USER_END_SAME");
+    const { token, userId } = await setUp(OWNER_ID);
     const { body } = await startInteractive(token);
     const before = (await storedLogin(userId)).raw;
     fake.state.readBack = CLAUDE_LOGIN;
@@ -246,7 +242,7 @@ describe("POST /agent-session/end", () => {
   });
 
   it("a session that is not on the machine ends with 204 and changes nothing", async () => {
-    const { token, userId } = await setUp("USER_END_NONE");
+    const { token, userId } = await setUp(OWNER_ID);
     fake.state.readBack = REFRESHED_LOGIN;
     await expectStatus(call(token, "POST", "/agent-session/end", { name: "dev", session: "9b1e5a36-6f1d-4c1e-8a4f-2d7c1b0e5f10" }), 204);
     expect(LOGIN_TOKEN((await storedLogin(userId)).plain)).toBe("sk-ant-oat-test");
@@ -255,7 +251,7 @@ describe("POST /agent-session/end", () => {
 
 describe("the headless routes under the local contract", () => {
   it("POST /agent-sessions names the machine in its body, and GET reads the session back", async () => {
-    const { token } = await setUp("USER_HEADLESS_CREATE");
+    const { token } = await setUp(OWNER_ID);
     const res = await call(token, "POST", "/agent-sessions", { machine: "dev", agent: "claude-code" });
     expect(res.status).toBe(201);
     const created = (await res.json()) as { id: string; machine: unknown; model: string; models: { id: string }[] };
@@ -264,10 +260,15 @@ describe("the headless routes under the local contract", () => {
     expect(await (await call(token, "GET", `/agent-sessions/${created.id}`)).json()).toMatchObject({ id: created.id, model: "claude-opus-5-5" });
   });
 
-  it("refuses a session that starts from a repo or a bundle, and an agent with no headless runs", async () => {
-    const { token } = await setUp("USER_HEADLESS_REFUSE");
-    const repo = await call(token, "POST", "/agent-sessions", { machine: "dev", repo: "https://example.com/team/app.git" });
-    expect(repo.status).toBe(409);
+  it("a session starts from a repo, which the session list then shows; a bundle and an agent with no headless runs are refused", async () => {
+    const { token } = await setUp(OWNER_ID);
+    const repo = "https://example.com/team/app.git";
+    const created = await call(token, "POST", "/agent-sessions", { machine: "dev", repo });
+    expect(created.status).toBe(201);
+    const { id } = (await created.json()) as { id: string };
+    const listed = (await (await call(token, "GET", "/machines/dev/sessions")).json()) as { id: string; repo: string | null }[];
+    expect(listed.find((session) => session.id === id)).toMatchObject({ repo });
+
     const bundle = await call(token, "POST", "/agent-sessions", { machine: "dev", bundle: "AAAA", base_sha: "a".repeat(40) });
     expect(bundle.status).toBe(409);
     const codex = await call(token, "POST", "/agent-sessions", { machine: "dev", agent: "codex" });
@@ -275,8 +276,34 @@ describe("the headless routes under the local contract", () => {
     expect(await codex.json()).toMatchObject({ error: expect.stringContaining("no headless runs") });
   });
 
+  it("GET /machines/:id/sessions answers the contract's shape for every session, with repo null for one with no repo", async () => {
+    const { token } = await setUp(OWNER_ID);
+    await call(token, "POST", "/agent-sessions", { machine: "dev" });
+    await call(token, "POST", "/agent-sessions", { machine: "dev", repo: "https://example.com/team/app.git" });
+    const res = await call(token, "GET", "/machines/dev/sessions");
+    expect(res.status).toBe(200);
+    const listed = (await res.json()) as { id: string; repo: string | null; agent: string; policy: string; ended_at: string | null; created_at: string }[];
+    expect(listed).toHaveLength(2);
+    expect(listed.filter((session) => session.repo === null)).toHaveLength(1);
+    expect(listed.filter((session) => session.repo === "https://example.com/team/app.git")).toHaveLength(1);
+    for (const session of listed) expect(session).toMatchObject({ agent: "claude-code", policy: "ask", ended_at: null, created_at: expect.any(String) });
+  });
+
+  it("POST /agent-session/ssh: a provider with no ssh path answers 409 for the session, and an unknown session is not found", async () => {
+    const { token } = await setUp(OWNER_ID);
+    const started = (await (await call(token, "POST", "/agent-session", { name: "dev", agent: "claude-code" })).json()) as { session: string };
+    const publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey test";
+    const attach = await call(token, "POST", "/agent-session/ssh", { name: "dev", session: started.session, publicKey });
+    expect(attach.status).toBe(409);
+    expect(await attach.json()).toMatchObject({ error: "e2b has no ssh path for this session" });
+    const unknown = await call(token, "POST", "/agent-session/ssh", { name: "dev", session: "00000000-0000-4000-8000-000000000000", publicKey });
+    expect(unknown.status).toBe(404);
+    const malformed = await call(token, "POST", "/agent-session/ssh", { name: "dev", session: started.session });
+    expect(malformed.status).toBe(400);
+  });
+
   it("POST /agent-sessions/:id/model: an id the agent does not run is a 422; a valid one is what GET shows", async () => {
-    const { token } = await setUp("USER_HEADLESS_MODEL");
+    const { token } = await setUp(OWNER_ID);
     const { id } = (await (await call(token, "POST", "/agent-sessions", { machine: "dev" })).json()) as { id: string };
     expect((await call(token, "POST", `/agent-sessions/${id}/model`, { model: "gpt-6.1-terra" })).status).toBe(422);
     await expectStatus(call(token, "POST", `/agent-sessions/${id}/model`, { model: "claude-haiku-5-5" }), 204);
@@ -284,7 +311,7 @@ describe("the headless routes under the local contract", () => {
   });
 
   it("cancel stops the running turn, which ends as cancelled and whose process is killed; the next turn may start", async () => {
-    const { token, userId } = await setUp("USER_HEADLESS_CANCEL");
+    const { token, userId } = await setUp(OWNER_ID);
     const { id } = (await (await call(token, "POST", "/agent-sessions", { machine: "dev" })).json()) as { id: string };
     const first = await call(token, "POST", `/agent-sessions/${id}/turns`, { text: "print 2+2" });
     expect(first.status).toBe(202);
@@ -296,7 +323,7 @@ describe("the headless routes under the local contract", () => {
   });
 
   it("end cancels the turn, reads the login back and marks the session ended: no turn is taken and GET is a 409", async () => {
-    const { token } = await setUp("USER_HEADLESS_END");
+    const { token } = await setUp(OWNER_ID);
     const { id } = (await (await call(token, "POST", "/agent-sessions", { machine: "dev" })).json()) as { id: string };
     const first = await call(token, "POST", `/agent-sessions/${id}/turns`, { text: "print 2+2" });
     expect(first.status).toBe(202);

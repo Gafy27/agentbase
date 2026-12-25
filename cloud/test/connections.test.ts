@@ -1,3 +1,4 @@
+import { OWNER_ID, OWNER_PASSWORD } from "./owner";
 // P2.5: git connections. A pasted key is sealed and listed without itself. A GitHub device sign-in keeps its device code sealed in the
 // User object, and finishes with a stored connection, even after the object has been asked nothing for a while.
 import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
@@ -7,10 +8,8 @@ import { openColumn } from "../src/vault";
 import { userObject } from "../src/access";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
 const GITHUB = "https://github.com";
 const GITHUB_API = "https://api.github.com";
-const VERIFIER = "v".repeat(43);
 const GITHUB_KEY = "github_pat_NOTAREALKEY_0123456789abcdefABCDEF0123456789";
 const DEVICE_CODE = "dc-PLAINTEXT-DEVICE-CODE-0123456789";
 const ACCESS = "ghu_PLAINTEXT_ACCESS_0123456789abcdef";
@@ -25,20 +24,16 @@ afterEach(() => {
 });
 
 async function signIn(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   return ((await res.json()) as { session: string }).session;
 }
 
 async function newUser(): Promise<{ user: string; session: string }> {
-  const user = `user_01T${crypto.randomUUID().replace(/-/g, "")}`;
+  const user = OWNER_ID;
   return { user, session: await signIn(user) };
 }
 
@@ -266,15 +261,6 @@ describe("GitHub device sign-in", () => {
     const res = await call(session, "POST", `/connections/sign-ins/${body.flow}`);
     expect(await res.json()).toEqual({ state: "expired" });
     expect(await rowsOf(user, "sign_ins")).toHaveLength(0);
-  });
-
-  it("a sign-in is answered only to the user who started it", async () => {
-    const started = await newUser();
-    const other = await newUser();
-    const { body } = await startGitHubSignIn(started.session);
-    const res = await call(other.session, "POST", `/connections/sign-ins/${body.flow}`);
-    expect(res.status).toBe(404);
-    expect(await rowsOf(started.user, "sign_ins")).toHaveLength(1);
   });
 
   it("an answer with no sign-in id is 404", async () => {

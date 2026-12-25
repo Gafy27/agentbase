@@ -2,6 +2,7 @@
 // Sandboxes are created with onTimeout "pause", so an idle one pauses (and keeps its memory) instead of dying.
 import { z } from "zod";
 import type { Supervisor } from "../../src/sandbox/sandbox.ts";
+import type { SshAttach } from "../../src/contract/sessions.ts";
 import { ensureImage, memoryBuildLock, parseRecipe } from "../../src/sandbox/image.ts";
 import { serviceTemplate } from "../../src/sandbox/e2b/template.ts";
 import DOCKERFILE from "./image.generated.ts";
@@ -66,8 +67,8 @@ const GONE = new Set(["NotFoundError", "SandboxNotFoundError"]);
 export interface SandboxDriver {
   /** How an ADE's service runs on this provider. E2B has no systemd, so a process loop does it (src/sandbox/e2b/index.ts). */
   supervisor: Supervisor;
-  /** The idle timeout a machine on this provider may set, in minutes. */
-  timeout: { readonly min: number; readonly max: number };
+  /** The idle timeout a machine on this provider may set, in minutes. A null max has no upper limit. */
+  timeout: { readonly min: number; readonly max: number | null };
   /** The size a machine on this provider has. E2B takes a template, not cpu and memory, so its size is fixed by the provider. */
   sizes: { readonly fixed: true };
   /** Creates a sandbox and returns its id. The metadata names the machine, so a listing can find it. */
@@ -81,18 +82,25 @@ export interface SandboxDriver {
   /** Runs a command and returns its stdout. The sandbox is resumed first if it is paused. */
   run(apiKey: string, sandboxId: string, command: string, timeoutMinutes: number): Promise<string>;
   /**
+   * The ssh path into a sandbox, for a provider that has one: where to connect, as whom, and the host key to pin. Optional: a provider with no
+   * ssh path leaves it out, and its sessions attach by pty only (interactive.ts sshAttach answers 409 for it). E2B has none.
+   */
+  sshCredentials?(apiKey: string, sandboxId: string, publicKey: string, timeoutMinutes: number): Promise<Omit<SshAttach, "command">>;
+  /**
    * The address a computer reaches a port of the sandbox at, as `https://...`. Optional: a provider that cannot publish a port leaves it out,
    * and an ADE that needs one says so by the provider's name (src/ades.ts).
    */
   publishPort?(apiKey: string, sandboxId: string, port: number, timeoutMinutes: number): Promise<string>;
-  /** Starts a shell with a tty. `onData` gets each chunk of its output, in order. Connecting resumes a paused sandbox. */
-  openPty(
-    apiKey: string,
-    sandboxId: string,
-    timeoutMinutes: number,
-    size: PtySize,
-    onData: (chunk: Uint8Array) => void,
-  ): Promise<PtyHandle>;
+  /**
+   * Starts a shell with a tty. `onData` gets each chunk of its output, in order. Connecting resumes a paused sandbox. Optional: a headless
+   * provider (Agent37) has no terminal, and user.ts fails the terminal at once.
+   */
+  openPty?(apiKey: string, sandboxId: string, timeoutMinutes: number, size: PtySize, onData: (chunk: Uint8Array) => void): Promise<PtyHandle>;
+  /**
+   * True for a provider whose stop drops the sandbox's processes (Vercel's): a resume then starts its service loops again
+   * (machines.ts resumeSandbox), so a paired ADE answers again without a new pairing. Optional: a provider that keeps them leaves it out.
+   */
+  dropsProcesses?: true;
   /** Starts a command in the background and returns its process id. It keeps running after this returns (a turn's run). */
   start(apiKey: string, sandboxId: string, command: string, timeoutMinutes: number): Promise<number>;
   /** True for the provider's error that says the sandbox no longer exists. */

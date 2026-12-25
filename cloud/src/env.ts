@@ -6,8 +6,7 @@ import type { User } from "./user";
  */
 export interface Env {
   USER: DurableObjectNamespace<User>;
-  WORKOS_CLIENT_ID?: string;
-  WORKOS_API_KEY?: string;
+  OWNER_PASSWORD_HASH?: string;
   PUBLIC_URL?: string;
   VAULT_KEYS?: string;
   VAULT_KEY_ID?: string;

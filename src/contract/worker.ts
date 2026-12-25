@@ -13,12 +13,8 @@ export const NOT_ON_WORKER: readonly Key[] = [
   "POST /tools/:id/enable",
   "DELETE /tools/:id",
   "POST /tools/:id/connect",
-  // The ssh attach of an interactive session: the Worker attaches by pty instead (interactive.ts), so it does not issue credentials.
-  "POST /agent-session/ssh",
   // Devices: a computer that runs the daemon (a device hub, not a Worker).
   "POST /device/poll",
   "POST /device/result",
-  // Repositories a forge connection can see: the Worker lists them once the forge's list is ported.
-  "GET /git/repos",
 ];
 

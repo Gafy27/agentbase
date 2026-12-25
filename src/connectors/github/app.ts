@@ -33,6 +33,9 @@ export type GitHubInstallation = z.output<typeof GitHubInstallation>;
 
 export class GitHubAppError extends Error {}
 
+/** The page a person installs the App on, from its URL name (config github.appSlug). It is GitHub's address, so it is built here. */
+export const installPageUrl = (appSlug: string): string => `https://github.com/apps/${appSlug}/installations/new`;
+
 const base64url = (text: string) => Buffer.from(text).toString("base64url");
 
 /** The App's JWT, signed RS256 with its private key. Only the App's own calls use it; a sandbox never sees one. */

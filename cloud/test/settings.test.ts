@@ -17,13 +17,13 @@ describe("settings (zod)", () => {
   });
 
   it("names every missing setting", () => {
-    const partial: Env = { ...env, WORKOS_CLIENT_ID: undefined, ENVIRONMENT: undefined };
+    const partial: Env = { ...env, OWNER_PASSWORD_HASH: undefined, ENVIRONMENT: undefined };
     try {
       loadSettings(partial);
       expect.unreachable();
     } catch (error) {
       expect(error).toBeInstanceOf(SettingsError);
-      expect((error as SettingsError).names).toEqual(["WORKOS_CLIENT_ID", "ENVIRONMENT"]);
+      expect((error as SettingsError).names).toEqual(["OWNER_PASSWORD_HASH", "ENVIRONMENT"]);
     }
   });
 

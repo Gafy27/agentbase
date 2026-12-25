@@ -46,7 +46,7 @@ test("the command table is init, servers, sign-in and tokens, one command per ag
   assert.deepEqual(names, [
     "init", "serve", "server add", "server use", "server list", "server remove", "login", "logout", "tokens create", "tokens list", "tokens revoke",
     "provider add", "provider list", "provider remove", "machines create", "machines list", "machines delete",
-    "login claude", "login codex", "login grok", "claude", "codex", "grok", "sessions", "connect", "tools", "tools enable", "tools disable", "tools connect", "connect list", "disconnect", "acp", "daemon",
+    "token new", "token list", "token revoke", "login claude", "login codex", "login grok", "claude", "codex", "grok", "sessions", "connect", "tools", "tools enable", "tools disable", "tools connect", "connect list", "disconnect", "acp", "daemon",
   ]);
   assert.match(usage, /^providers: .*\bdevice\b/m, "the provider list comes from the registry, plus device");
 });
@@ -56,7 +56,7 @@ test("provider add takes no device: a device is a machine, and the key prompt is
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const res = cli(home, "provider", "add", "device", "fitlet");
   assert.equal(res.status, 1);
-  assert.match(res.stderr, /expected one of "e2b"\|"daytona"\|"instabox"\|"freestyle"\|"agent37"\|"boxd"\|"boat"/);
+  assert.match(res.stderr, /expected one of "e2b"\|"daytona"\|"instabox"\|"sandboxplease"\|"freestyle"\|"agent37"\|"boxd"\|"boat"\|"vercel"/);
   assert.doesNotMatch(res.stdout + res.stderr, /API key/);
 });
 

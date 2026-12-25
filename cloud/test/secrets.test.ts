@@ -1,3 +1,4 @@
+import { OWNER_ID, OWNER_PASSWORD } from "./owner";
 // P2.2 done-when and rules 2 and 3: no route returns a sealed value, and a provider key in a log line is stored as a marker.
 import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,8 +10,6 @@ import { sealColumn } from "../src/vault";
 import { userObject } from "../src/access";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
-const VERIFIER = "v".repeat(43);
 const PROVIDER_KEY = "sk-ant-api03-PLAINTEXTSECRETVALUE000000000000";
 
 beforeEach(() => {
@@ -23,14 +22,10 @@ afterEach(() => {
 });
 
 async function signInAdmin(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   const body = (await res.json()) as { session: string };
   return body.session;
@@ -38,7 +33,7 @@ async function signInAdmin(user: string): Promise<string> {
 
 describe("secrets never leave the Worker", () => {
   it("rule 2: no route's response contains a stored sealed value or its plaintext", async () => {
-    const user = `user_01T${crypto.randomUUID().replace(/-/g, "")}`;
+    const user = OWNER_ID;
     const session = await signInAdmin(user);
 
     // A stored provider key, sealed the way a connection row stores it, written straight into the user's object.

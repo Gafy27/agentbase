@@ -1,3 +1,4 @@
+import { OWNER_ID, OWNER_PASSWORD } from "./owner";
 // P6.3: daily backups, retention, restore and account deletion. A backup is written by the object itself and read back from R2, so
 // these tests see what the bucket holds and what the object's storage holds, not what a route claims.
 import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
@@ -7,15 +8,12 @@ import { loadSettings, settingsSchema, vaultKeyring } from "../src/settings";
 import { openWith, seal, sealColumn } from "../src/vault";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
-const VERIFIER = "v".repeat(43);
 const OPERATOR = "operator-test-key-0123456789abcdef";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const NOON = new Date("2026-12-20T12:00:00.000Z");
 
-const uid = () => `user_01T${crypto.randomUUID().replace(/-/g, "")}`;
-const emailFor = (user: string) => `${user.toLowerCase()}@example.test`;
+const uid = () => OWNER_ID;
 const stubOf = (user: string) => env.USER.get(env.USER.idFromName(user));
 const keyring = () => vaultKeyring(loadSettings(env));
 
@@ -34,14 +32,10 @@ afterEach(() => {
 
 /** A CLI sign-in: creates the account and its first token family, as the real route does. */
 async function signIn(user = uid()): Promise<SignedIn> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: emailFor(user) }, access_token: "not-used" });
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   expect(res.status).toBe(200);
   return (await res.json()) as SignedIn;
@@ -106,7 +100,7 @@ describe("daily backups (P6.3)", () => {
     const raw = Buffer.from(bytes).toString("latin1");
     // Neither a plaintext secret, the account's email, nor a table name shows through the seal.
     expect(raw).not.toContain("e2b-key");
-    expect(raw).not.toContain(emailFor(user));
+    expect(raw).not.toContain(OWNER_PASSWORD);
     expect(raw).not.toContain("sandbox_connections");
 
     const snap = openBackup(keyring(), bytes);
@@ -158,7 +152,7 @@ describe("daily backups (P6.3)", () => {
     const user = uid();
     await signIn(user);
     for (const date of ["2026-11-10", "2026-12-01", "2026-12-15"]) await env.BACKUPS.put(backupKey(user, date), "{}");
-    const other = backupKey(uid(), "2026-11-10");
+    const other = backupKey("user_OTHER", "2026-11-10");
     await env.BACKUPS.put(other, "{}");
 
     // Thirty days back from the 20th is the 20th of November: the 10th of November goes, the 1st of December stays.
@@ -248,7 +242,7 @@ describe("restore (P6.3)", () => {
 
   it("a backup file that names another user is refused with 422", async () => {
     const user = uid();
-    const other = uid();
+    const other = "user_OTHER";
     await signIn(user);
     const wrong = { format: 1, user_id: other, taken_at: NOON.toISOString(), tables: {} };
     await env.BACKUPS.put(backupKey(user, "2026-12-20"), new Uint8Array(seal(keyring().active.key, JSON.stringify(wrong))));
@@ -291,14 +285,13 @@ describe("operator routes (P6.3)", () => {
 describe("account deletion removes backups (P6.3)", () => {
   it("every backup of the account is deleted, and another account's backups are not", async () => {
     const user = uid();
-    const other = uid();
+    const other = "user_OTHER";
     const signed = await signIn(user);
-    await signIn(other);
     await operator("/operator/backup", { user_id: user });
-    await operator("/operator/backup", { user_id: other });
+    await env.BACKUPS.put(backupKey(other, "2026-11-10"), "{}");
     expect(await backupKeysOf(user)).toHaveLength(1);
 
-    const res = await call("DELETE", "/account", signed.session, { confirm: emailFor(user) });
+    const res = await call("DELETE", "/account", signed.session, { confirm: OWNER_PASSWORD });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ deleted: true, backups_left: [] });
 

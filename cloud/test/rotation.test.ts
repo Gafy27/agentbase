@@ -1,3 +1,4 @@
+import { OWNER_ID } from "./owner";
 // P6.1: key rotation. Each User object re-seals its own rows under the active key, in batches, and an old key can be removed once
 // no row names it. Rows are written straight into the object, so the test controls every key and sees the storage, not a route.
 import { env, runInDurableObject } from "cloudflare:test";
@@ -26,7 +27,7 @@ const COLUMNS = [
 
 const PLAINTEXTS = ["anthropic-key", "claude-login", "device-code", "e2b-key", "github-access", "github-refresh"].sort();
 
-const uid = () => `user_01T${crypto.randomUUID().replace(/-/g, "")}`;
+const uid = () => OWNER_ID;
 const stubOf = (user: string) => userObject(env, user);
 
 /** One user with one sealed value in each column, sealed under `ring`. One of them is a local install's row with a NULL key id. */

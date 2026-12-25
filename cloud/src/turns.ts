@@ -4,24 +4,30 @@
 // one transaction. A tick that fails stores nothing, so the next tick reads the same bytes again. Events reach clients over SSE, resuming
 // from Last-Event-ID.
 import { z } from "zod";
-import { HttpError, jsonBody, quotaExceeded } from "./http";
+import { HttpError, invalidRequest, jsonBody, quotaExceeded } from "./http";
 import { principalOf, userObject, type RouteContext, type UserStub } from "./access";
 import { CLOUD_PROVIDERS } from "./drivers";
 import { ensureRunning, machineOf, providerCall, requireKey, sessionView, type MachineRow, type SessionRow } from "./machines";
 import { headlessAgent, type HeadlessAgent, HEADLESS_AGENT_NAMES } from "./agents";
 import { base64, gitBindingOf, gitScript, type GitConnectionRow } from "./git";
 import { approvalSettings } from "./approvals";
-import { DEFAULT_CONNECTION_NAME } from "./providers";
+import { DEFAULT_CONNECTION_NAME, type LoginProvider } from "./providers";
 import { keyringOf, loadSettings, type Settings } from "./settings";
 import { log } from "./log";
+import { storeRefreshedLogin, type StoredLogin } from "./logins";
 import { openColumn } from "./vault";
 import type { Env } from "./env";
+import type { SandboxDriver } from "./e2b";
 import type { User } from "./user";
 import { createNormalizer, toolKindOf } from "../../src/agents/claude-code/stream.ts";
 import { allowedWithoutAsking, CLAUDE_MODE } from "../../src/agents/claude-code/policy.ts";
 import { EventKind, StoredEvent, type NewEvent } from "../../src/agent/events.ts";
 import { MailboxLine, mailboxOf, parseJson, PermissionMode, placeApprovals } from "../../src/agent/approvals.ts";
 import { quote } from "../../src/sandbox/shell.ts";
+import { chunkCommand, readNewLines } from "../../src/sandbox/log-read.ts";
+import { sessionWorkdir } from "../../src/agents/paths.ts";
+import { workspaceCommand } from "../../src/session/workspace.ts";
+import { EventsQuery } from "../../src/contract/sessions.ts";
 
 /** Where a turn keeps its prompt and its log, under the sandbox user's home. The turn's id names the directory, so it needs no quoting. */
 const TURN_ROOT = "$HOME/.agentbase/turns";
@@ -41,6 +47,9 @@ const normalizerOf = (agent: string): (() => (line: string) => NewEvent[]) => {
   if (!make) throw new Error(`no normalizer for headless agent ${agent}`);
   return make;
 };
+
+/** The command that prints the login file a headless agent keeps in the sandbox, after a run. Empty output when the file is not there. */
+const loginReadBackOf = (loginFile: string): string => `cat "$HOME/${loginFile}" 2>/dev/null || true`;
 
 /** The job that pumps one turn. The name is the job's key in the object. */
 export const pumpJob = (turn: string): string => `pump:${turn}`;
@@ -128,31 +137,38 @@ function planMailbox(text: string): { requests: z.infer<typeof MailboxLine>[]; c
 // --- The sandbox commands ---
 
 /**
- * Writes the turn's prompt and the agent's login into the sandbox, both owner-only, and places the approval hook when the policy asks.
- * One command, before the run starts.
+ * Makes the session's working directory (its repo's worktree, or an empty directory), writes the turn's prompt and the agent's login into the
+ * sandbox, both owner-only, and places the approval hook when the policy asks. One command, before the run starts.
  */
-function setupScript(turn: string, prompt: string, loginFile: string, login: string, asks: boolean): string {
-  const dir = `${TURN_ROOT}/${turn}`;
+function setupScript(input: { turn: string; workspace: string; prompt: string; loginFile: string; login: string; asks: boolean }): string {
+  const dir = `${TURN_ROOT}/${input.turn}`;
   return [
     "set -e",
-    `(umask 077 && mkdir -p "${dir}" && printf %s ${base64(prompt)} | base64 -d > "${dir}/prompt")`,
-    `(umask 077 && mkdir -p "$(dirname "$HOME/${loginFile}")" && printf %s ${base64(login)} | base64 -d > "$HOME/${loginFile}")`,
-    ...(asks ? [placeApprovals(turn)] : []),
+    input.workspace,
+    `(umask 077 && mkdir -p "${dir}" && printf %s ${base64(input.prompt)} | base64 -d > "${dir}/prompt")`,
+    `(umask 077 && mkdir -p "$(dirname "$HOME/${input.loginFile}")" && printf %s ${base64(input.login)} | base64 -d > "$HOME/${input.loginFile}")`,
+    ...(input.asks ? [placeApprovals(input.turn)] : []),
   ].join("\n");
 }
 
-/** The agent's headless run: the prompt on stdin, its output appended to the log, then the exit line. */
+/** The agent's headless run, in the session's working directory: the prompt on stdin, its output appended to the log, then the exit line. */
 function turnCommand(input: { agent: HeadlessAgent; policy: PermissionMode; turn: string; session: string; resume: boolean; model: string | null; hooks: string | null }): string {
   const dir = `${TURN_ROOT}/${input.turn}`;
   const conversation = input.resume ? ["--resume", input.session] : ["--session-id", input.session];
   const model = input.model ? ["--model", quote(input.model)] : [];
   const hooks = input.hooks === null ? [] : ["--settings", quote(input.hooks)];
   const argv = [input.agent.binary, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", CLAUDE_MODE[input.policy], ...model, ...conversation, ...hooks];
-  return `${argv.join(" ")} < "${dir}/prompt" >> "${dir}/log" 2>&1; s=$?; { echo; echo "agentbase-exit:$s"; } >> "${dir}/log"`;
+  return `cd ${sessionWorkdir(input.session)} && ${argv.join(" ")} < "${dir}/prompt" >> "${dir}/log" 2>&1; s=$?; { echo; echo "agentbase-exit:$s"; } >> "${dir}/log"`;
 }
 
-/** The new bytes of a file in the sandbox, from the offset. Empty when the file does not exist yet. */
-const tailFrom = (path: string, offset: number): string => `tail -c +${offset + 1} "${path}" 2>/dev/null; true`;
+/** The new complete lines of a file in the sandbox past `offset`, read a chunk per command through the driver. Empty when there are none yet. */
+async function readFile(driver: SandboxDriver, apiKey: string, sandbox: string, timeoutMinutes: number, chunkBytes: number, path: string, offset: number): Promise<string> {
+  const lines = await readNewLines(async (at) => {
+    const out = await driver.run(apiKey, sandbox, chunkCommand(path, at, chunkBytes), timeoutMinutes);
+    return Buffer.from(z.base64().parse(out), "base64");
+  }, offset, chunkBytes);
+  return lines.toString("utf8");
+}
 
 // --- Handlers: sessions and turns ---
 
@@ -165,7 +181,7 @@ export async function openSession(
   user: UserStub,
   userId: string,
   row: MachineRow,
-  options: { agent: string; model: string | null; policy: PermissionMode },
+  options: { agent: string; model: string | null; policy: PermissionMode; repo: string | null },
 ): Promise<SessionRow> {
   const running = await ensureRunning(env, user, userId, row);
   const apiKey = await requireKey(env, user, userId, running);
@@ -186,7 +202,7 @@ export async function openSession(
 export async function startSession(ctx: RouteContext): Promise<Response> {
   const body = await jsonBody(ctx.request, sessionCreate);
   const { user, userId, row } = await machineOf(ctx, ctx.params.id);
-  const stored = await openSession(ctx.env, user, userId, row, { agent: body.agent, model: body.model ?? null, policy: body.policy });
+  const stored = await openSession(ctx.env, user, userId, row, { agent: body.agent, model: body.model ?? null, policy: body.policy, repo: null });
   return Response.json(sessionView.parse(stored), { status: 201 });
 }
 
@@ -225,7 +241,12 @@ export async function startTurn(ctx: RouteContext): Promise<Response> {
   try {
     const plainLogin = openColumn(keyringOf(ctx.env), login.sealed, login.key_id);
     await providerCall(driver, () =>
-      driver.run(apiKey, sandbox, setupScript(turn, body.text, agent.headless.loginFile, plainLogin, allowed !== null), running.timeout_minutes),
+      driver.run(
+        apiKey,
+        sandbox,
+        setupScript({ turn, workspace: workspaceCommand(session.id, session.repo), prompt: body.text, loginFile: agent.headless.loginFile, login: plainLogin, asks: allowed !== null }),
+        running.timeout_minutes,
+      ),
     );
     const command = turnCommand({
       agent,
@@ -237,7 +258,7 @@ export async function startTurn(ctx: RouteContext): Promise<Response> {
       hooks: allowed === null ? null : approvalSettings(turn, allowed, settings),
     });
     const pid = await providerCall(driver, () => driver.start(apiKey, sandbox, command, running.timeout_minutes));
-    await user.startedTurn(userId, turn, { sandbox, pid: String(pid), log_path: logOf(turn) });
+    await user.startedTurn(userId, turn, { sandbox, pid: String(pid), log_path: logOf(turn), login });
   } catch (err) {
     await user.failTurn(userId, turn, "start", "the turn did not start");
     if (err instanceof HttpError) throw err;
@@ -258,42 +279,40 @@ function lastEventId(header: string | null): number {
   return Number.isInteger(id) && id >= 0 ? id : 0;
 }
 
-/**
- * Where a stream starts: the Last-Event-ID header when the client sends one (SSE's own resume), else the `after` query the local server takes.
- * A missing or bad value starts from the first event.
- */
-function streamStart(request: Request): number {
+/** Where a stream starts: the Last-Event-ID header when the client sends one (SSE's own resume), else the `after` query (EventsQuery). */
+function streamStart(request: Request, after: number): number {
   const header = request.headers.get("last-event-id");
-  if (header !== null) return lastEventId(header);
-  const after = Number(new URL(request.url).searchParams.get("after") ?? 0);
-  return Number.isInteger(after) && after >= 0 ? after : 0;
+  return header === null ? after : lastEventId(header);
 }
 
 const frame = (event: StoredEvent): string => `id: ${event.id}\nevent: ${event.kind}\ndata: ${JSON.stringify(event)}\n\n`;
 
 /**
  * GET /agent-sessions/:id/events, as text/event-stream. Each event's id is its sequence number. The stream sends the events after
- * Last-Event-ID, follows new ones, and closes once no turn of the session runs. A turn's final state is written in the same transaction as
- * its last event, so a stream that sees no running turn has already sent everything.
+ * Last-Event-ID (or `after`), follows new ones, and closes once no turn of the session runs. With `turn`, it carries that turn's events only,
+ * and closes once that turn ends. A turn's final state is written in the same transaction as its last event, so a stream that sees no
+ * running turn has already sent everything.
  */
 export async function streamEvents(ctx: RouteContext): Promise<Response> {
   const userId = principalOf(ctx).user_id;
   const user = userObject(ctx.env, userId);
   const sessionId = ctx.params.id;
   if (!(await user.sessionRow(userId, sessionId))) throw new HttpError(404, "not found");
-  // The turn filter of the local server is not here yet: a stream names every event of the session.
-  if (new URL(ctx.request.url).searchParams.has("turn")) throw new HttpError(400, "a stream of one turn is not in the cloud yet: read the session's stream");
+  const query = EventsQuery.safeParse(Object.fromEntries(new URL(ctx.request.url).searchParams));
+  if (!query.success) throw invalidRequest(query.error);
+  const turn = query.data.turn ?? null;
+  if (turn !== null && !(await user.turnInSession(userId, sessionId, turn))) throw new HttpError(404, "not found");
   const settings = loadSettings(ctx.env);
 
-  let cursor = streamStart(ctx.request);
+  let cursor = streamStart(ctx.request, query.data.after);
   let lastWrite = Date.now();
   let cancelled = false;
   const body = new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
         if (cancelled) return;
-        const running = await user.hasRunningTurn(userId, sessionId);
-        const events = (await user.eventsAfter(userId, sessionId, cursor)).map((row) => StoredEvent.parse({ id: row.id, ...JSON.parse(row.payload) }));
+        const running = await user.hasRunningTurn(userId, sessionId, turn);
+        const events = (await user.eventsAfter(userId, sessionId, cursor, turn)).map((row) => StoredEvent.parse({ id: row.id, ...JSON.parse(row.payload) }));
         for (const event of events) {
           cursor = event.id;
           controller.enqueue(encoder.encode(frame(event)));
@@ -358,7 +377,7 @@ async function pumpTurn(user: User, env: Env, turn: string, settings: Settings):
     user.endJob(pumpJob(turn));
     return;
   }
-  const { turn: row, agent, machine, policy } = context;
+  const { turn: row, agent, machine, policy, login } = context;
   if (machine === null) {
     await user.failTurn(context.user_id, turn, "sandbox_gone", "the machine was deleted");
     return;
@@ -373,9 +392,9 @@ async function pumpTurn(user: User, env: Env, turn: string, settings: Settings):
   let log: string;
   let mailbox = "";
   try {
-    log = await driver.run(apiKey, row.sandbox, tailFrom(logOf(turn), row.read_offset), machine.timeout_minutes);
+    log = await readFile(driver, apiKey, row.sandbox, machine.timeout_minutes, settings.POLL_CHUNK_BYTES, logOf(turn), row.read_offset);
     if (allowedWithoutAsking(policy) !== null) {
-      mailbox = await driver.run(apiKey, row.sandbox, tailFrom(mailboxOf(turn), row.approval_offset), machine.timeout_minutes);
+      mailbox = await readFile(driver, apiKey, row.sandbox, machine.timeout_minutes, settings.POLL_CHUNK_BYTES, mailboxOf(turn), row.approval_offset);
     }
   } catch (err) {
     if (driver.isGone(err)) {
@@ -395,6 +414,9 @@ async function pumpTurn(user: User, env: Env, turn: string, settings: Settings):
     events.push({ kind: EventKind.enum.error, code: "exited", message: `the agent exited with status ${tick.exit}` });
   }
   if (tick.exit === 0) events.push({ kind: EventKind.enum.turn_end, reason: "end_turn" });
+  // The run has exited, so its sandbox holds the login as the agent left it: a refreshed one is stored before the turn is ended, while the
+  // sandbox is still at hand.
+  if (tick.exit !== null) await keepRunLogin(env, user, context.user_id, agent, driver, machine, row.sandbox, apiKey, login);
   await user.commitTick(context.user_id, turn, {
     consumed: tick.consumed,
     approvalsConsumed: box.consumed,
@@ -403,4 +425,29 @@ async function pumpTurn(user: User, env: Env, turn: string, settings: Settings):
     outcome: tick.exit === null ? null : tick.exit === 0 ? "done" : "failed",
     next: { quiet: pumpAt(settings.PUMP_SECONDS), open: pumpAt(settings.APPROVAL_PUMP_SECONDS) },
   });
+}
+
+/**
+ * Stores the login a run left in its sandbox, when the agent refreshed it (logins.ts). The run's events are kept whatever happens here: a
+ * failed read-back is logged, and the next run then has the stored login as it was.
+ */
+async function keepRunLogin(
+  env: Env,
+  user: User,
+  userId: string,
+  agent: string,
+  driver: SandboxDriver,
+  machine: MachineRow,
+  sandbox: string,
+  apiKey: string,
+  login: StoredLogin | null,
+): Promise<void> {
+  const headless = headlessAgent(agent);
+  if (headless === null || login === null) return;
+  try {
+    const readBack = await driver.run(apiKey, sandbox, loginReadBackOf(headless.headless.loginFile), machine.timeout_minutes);
+    await storeRefreshedLogin(env, user, userId, headless.provider as LoginProvider, login, readBack);
+  } catch (err) {
+    log("error", "turn login read-back failed", { error: err instanceof Error ? err.name : "unknown" });
+  }
 }

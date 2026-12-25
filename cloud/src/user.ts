@@ -1,10 +1,10 @@
-// One Durable Object per user, named by the WorkOS user id. Runs the control plane's real schema and the tokens table on its own
+// One Durable Object per user, named by the user id (the owner's, `owner`, for this deployment). Runs the control plane's real schema and the tokens table on its own
 // SQLite storage. The Durable Object is the tenancy boundary: a record in another user's object is simply not found here.
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
 import schema from "./schema.generated";
 import { SqlDb } from "./db";
-import type { Account } from "./workos";
+import { OWNER_ID } from "./owner";
 import { activeKeyId, keyringOf, loadSettings, vaultKeyring } from "./settings";
 import { log } from "./log";
 import {
@@ -38,9 +38,10 @@ import {
 import { CLOUD_PROVIDERS } from "./drivers";
 import { machineRow, pairedAdesOf, sessionRow, sessionView, type MachineRow, type MachineState, type NewMachine, type SessionRow, type SessionView } from "./machines";
 import { openColumn, openWith, sealColumn, type Keyring, type SealedColumn } from "./vault";
+import type { StoredLogin } from "./logins";
 import { ENDED, FAILED, GONE, TerminalFailure, TerminalQuery, attachCommand, resizeOf, type Attachment, type Close } from "./terminal";
 import type { PtyHandle } from "./e2b";
-import { PendingSignInRow, connectionRow, type ConnectionRow, type NewConnection, type NewSignIn, type PendingSignIn } from "./connections";
+import { PendingSignInRow, connectionRow, type ConnectionRow, type NewConnection, type NewSignIn, type PendingSignIn, type UsableConnection } from "./connections";
 import { cellOf, valueOf, writeBackup, type Snapshot } from "./backups";
 import { ONCE_PER_TURN, pumpJob, runDueJobs, turnRow, type TurnRow } from "./turns";
 import type { PermissionMode } from "../../src/agent/approvals.ts";
@@ -49,7 +50,7 @@ import type { NewEvent } from "../../src/agent/events.ts";
 
 const SELECT_TOKEN = `SELECT id, user_id, kind, name, scopes, created_at, last_used_at, expires_at, revoked_at, parent_id FROM tokens`;
 const SELECT_MACHINE = `SELECT id, name, provider, connection, image, timeout_minutes, state, provider_sandbox_id, created_at, paired_ades FROM machines`;
-const SELECT_SESSION = `SELECT id, machine_id, agent, model, policy, ended_at, created_at FROM agent_sessions`;
+const SELECT_SESSION = `SELECT id, machine_id, agent, model, policy, repo, ended_at, created_at FROM agent_sessions`;
 const SELECT_TURN = `SELECT id, session, prompt, state, sandbox, pid, log_path, read_offset, approval_offset, created_at, ended_at FROM turns`;
 
 /**
@@ -86,11 +87,10 @@ const RUNNING_MACHINES_EXCEPT = `SELECT COUNT(*) AS n FROM machines WHERE user_i
 const RUNNING_TURNS = `SELECT COUNT(*) AS n FROM turns WHERE user_id = ? AND state = 'running'`;
 const LIVE_API_TOKENS = `SELECT COUNT(*) AS n FROM tokens WHERE user_id = ? AND kind = 'api' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`;
 
-/** The account's email, for the deletion check. deleting_at is set once deletion has begun, and every later request is refused. */
+/** The account row. deleting_at is set once deletion has begun, and every later request is refused. */
 const ACCOUNT_SCHEMA = `
 CREATE TABLE IF NOT EXISTS account (
   user_id     TEXT PRIMARY KEY REFERENCES users,
-  email       TEXT NOT NULL,
   deleting_at TEXT
 );
 `;
@@ -205,29 +205,30 @@ export class User extends DurableObject<Env> {
     // gets it here (the local store does the same, src/storage/store.ts ADDED_COLUMNS).
     const machineColumns = this.db.query("PRAGMA table_info(machines)").map((c) => String(c.name));
     if (!machineColumns.includes("paired_ades")) this.db.exec("ALTER TABLE machines ADD COLUMN paired_ades TEXT");
+    // The same for the login a turn was given, which the run's end compares with the stored login (logins.ts).
+    const turnColumns = this.db.query("PRAGMA table_info(turns)").map((c) => String(c.name));
+    if (!turnColumns.includes("login_sealed")) this.db.exec("ALTER TABLE turns ADD COLUMN login_sealed BLOB");
+    if (!turnColumns.includes("login_key_id")) this.db.exec("ALTER TABLE turns ADD COLUMN login_key_id TEXT");
   }
 
-  /** Creates the user's row on first sign-in, and keeps the email WorkOS confirmed. Repeat sign-ins change nothing else. */
-  async signIn(account: Account): Promise<void> {
-    this.upsertAccount(account);
+  /** Creates the owner's row on first sign-in. Repeat sign-ins change nothing. Called only after the password is confirmed. */
+  async signIn(): Promise<void> {
+    this.upsertAccount();
     await this.rearm();
   }
 
-  private upsertAccount(account: Account): void {
+  private upsertAccount(): void {
     this.db.transaction(() => {
-      this.db.run("INSERT OR IGNORE INTO users (id) VALUES (?)", [account.id]);
-      this.db.run(
-        "INSERT INTO account (user_id, email) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET email = excluded.email",
-        [account.id, account.email],
-      );
+      this.db.run("INSERT OR IGNORE INTO users (id) VALUES (?)", [OWNER_ID]);
+      this.db.run("INSERT OR IGNORE INTO account (user_id) VALUES (?)", [OWNER_ID]);
     });
   }
 
-  /** A CLI or desktop sign-in: the user row and a new family of tokens, written together. Called only after WorkOS confirms. */
-  async signInWithTokens(account: Account): Promise<TokenPair> {
-    const { pair, rows } = await this.issuePair(account.id, null, new Date());
+  /** A CLI or desktop sign-in: the user row and a new family of tokens, written together. Called only after the password is confirmed. */
+  async signInWithTokens(): Promise<TokenPair> {
+    const { pair, rows } = await this.issuePair(OWNER_ID, null, new Date());
     this.db.transaction(() => {
-      this.upsertAccount(account);
+      this.upsertAccount();
       for (const row of rows) this.insert(row);
     });
     await this.rearm();
@@ -245,12 +246,11 @@ export class User extends DurableObject<Env> {
   }
 
   /**
-   * Step 1 of deletion: refuses every later request. Returns false when the confirmation is not this account's email,
-   * and then nothing changes.
+   * Step 1 of deletion: refuses every later request. Returns false when there is no account to delete, and then nothing changes.
+   * The caller has already checked the owner's password.
    */
-  beginDeletion(confirm: string): boolean {
-    const [row] = this.db.query("SELECT email FROM account");
-    if (!row || String(row.email) !== confirm.toLowerCase()) return false;
+  beginDeletion(): boolean {
+    if (this.db.query("SELECT 1 FROM account").length === 0) return false;
     this.db.run("UPDATE account SET deleting_at = ?", [new Date().toISOString()]);
     return true;
   }
@@ -726,8 +726,17 @@ export class User extends DurableObject<Env> {
     return this.db.query("SELECT 1 FROM turns WHERE user_id = ? AND session = ? LIMIT 1", [userId, sessionId]).length > 0;
   }
 
-  hasRunningTurn(userId: string, sessionId: string): boolean {
-    return this.db.query("SELECT 1 FROM turns WHERE user_id = ? AND session = ? AND state = 'running' LIMIT 1", [userId, sessionId]).length > 0;
+  /** Whether a turn of the session runs. With `turn`, whether that turn runs. */
+  hasRunningTurn(userId: string, sessionId: string, turn: string | null = null): boolean {
+    if (turn === null) {
+      return this.db.query("SELECT 1 FROM turns WHERE user_id = ? AND session = ? AND state = 'running' LIMIT 1", [userId, sessionId]).length > 0;
+    }
+    return this.db.query("SELECT 1 FROM turns WHERE user_id = ? AND session = ? AND id = ? AND state = 'running' LIMIT 1", [userId, sessionId, turn]).length > 0;
+  }
+
+  /** Whether the turn belongs to the session. A turn of another session, or of another user, is not found. */
+  turnInSession(userId: string, sessionId: string, turn: string): boolean {
+    return this.db.query("SELECT 1 FROM turns WHERE user_id = ? AND session = ? AND id = ? LIMIT 1", [userId, sessionId, turn]).length > 0;
   }
 
   /**
@@ -756,15 +765,15 @@ export class User extends DurableObject<Env> {
     return outcome;
   }
 
-  /** Records where a started turn runs: its sandbox, its process, and the log the process writes. */
-  startedTurn(userId: string, turn: string, run: { sandbox: string; pid: string; log_path: string }): void {
-    this.db.run("UPDATE turns SET sandbox = ?, pid = ?, log_path = ? WHERE user_id = ? AND id = ? AND state = 'running'", [
-      run.sandbox,
-      run.pid,
-      run.log_path,
-      userId,
-      turn,
-    ]);
+  /**
+   * Records where a started turn runs: its sandbox, its process, and the log the process writes. It also keeps the sealed login the turn was
+   * given, which the run's end compares with the stored login before it replaces it (logins.ts).
+   */
+  startedTurn(userId: string, turn: string, run: { sandbox: string; pid: string; log_path: string; login: StoredLogin }): void {
+    this.db.run(
+      "UPDATE turns SET sandbox = ?, pid = ?, log_path = ?, login_sealed = ?, login_key_id = ? WHERE user_id = ? AND id = ? AND state = 'running'",
+      [run.sandbox, run.pid, run.log_path, run.login.sealed, run.login.key_id, userId, turn],
+    );
   }
 
   /**
@@ -786,11 +795,20 @@ export class User extends DurableObject<Env> {
   }
 
   /** The turn, its session, and its machine, for the pump. Null when the turn is unknown; machine is null once the machine is destroyed. */
-  turnContext(turn: string): { user_id: string; turn: TurnRow; agent: string; model: string | null; policy: PermissionMode; machine: MachineRow | null } | null {
+  turnContext(turn: string): {
+    user_id: string;
+    turn: TurnRow;
+    agent: string;
+    model: string | null;
+    policy: PermissionMode;
+    machine: MachineRow | null;
+    login: StoredLogin | null;
+  } | null {
     const [row] = this.db.query(
       `SELECT t.user_id AS user_id, s.agent AS agent, s.model AS model, s.policy AS policy, s.machine_id AS machine_id,
               t.id AS id, t.session AS session, t.prompt AS prompt, t.state AS state, t.sandbox AS sandbox, t.pid AS pid,
               t.log_path AS log_path, t.read_offset AS read_offset, t.approval_offset AS approval_offset,
+              t.login_sealed AS login_sealed, t.login_key_id AS login_key_id,
               t.created_at AS created_at, t.ended_at AS ended_at
          FROM turns t JOIN agent_sessions s ON s.id = t.session WHERE t.id = ?`,
       [turn],
@@ -804,6 +822,7 @@ export class User extends DurableObject<Env> {
       model: row.model === null ? null : String(row.model),
       policy: row.policy as PermissionMode,
       machine,
+      login: row.login_sealed === null ? null : { sealed: new Uint8Array(row.login_sealed as ArrayBuffer), key_id: row.login_key_id === null ? null : String(row.login_key_id) },
     };
   }
 
@@ -833,9 +852,15 @@ export class User extends DurableObject<Env> {
    * The events of a session after `after`, oldest first, as stored: the id and the JSON payload. The Worker parses them (StoredEvent), so
    * the value that crosses the object boundary is plain data.
    */
-  eventsAfter(userId: string, sessionId: string, after: number): { id: number; payload: string }[] {
+  eventsAfter(userId: string, sessionId: string, after: number, turn: string | null = null): { id: number; payload: string }[] {
     return this.db
-      .query("SELECT id, payload FROM events WHERE user_id = ? AND session = ? AND id > ? ORDER BY id", [userId, sessionId, after])
+      .query("SELECT id, payload FROM events WHERE user_id = ? AND session = ? AND id > ? AND (? IS NULL OR turn = ?) ORDER BY id", [
+        userId,
+        sessionId,
+        after,
+        turn,
+        turn,
+      ])
       .map((row) => ({ id: Number(row.id), payload: String(row.payload) }));
   }
 
@@ -1010,6 +1035,49 @@ export class User extends DurableObject<Env> {
     return String(row.id);
   }
 
+  /** The connections of one connector that hold a token and are not broken: what a forge call may use. Ordered by account, as the local list is. */
+  usableConnections(userId: string, connector: string): UsableConnection[] {
+    return this.db
+      .query(
+        `SELECT id, account, sealed, sealed_key_id, details, expires_at, renewal, renewal_key_id FROM connections
+          WHERE user_id = ? AND connector = ? AND sealed IS NOT NULL AND broken IS NULL ORDER BY account`,
+        [userId, connector],
+      )
+      .map((row) => ({
+        id: String(row.id),
+        account: String(row.account),
+        sealed: new Uint8Array(row.sealed as ArrayBuffer),
+        sealed_key_id: row.sealed_key_id === null ? null : String(row.sealed_key_id),
+        details: row.details === null ? null : String(row.details),
+        expires_at: row.expires_at === null ? null : String(row.expires_at),
+        renewal: row.renewal === null ? null : new Uint8Array(row.renewal as ArrayBuffer),
+        renewal_key_id: row.renewal_key_id === null ? null : String(row.renewal_key_id),
+      }));
+  }
+
+  /**
+   * Replaces a renewed sign-in's token and refresh token, only while the stored token is still the one that was read (`expected`): a refresh
+   * token is single-use, so a copy that was renewed since is kept. False when it changed, or the connection is broken.
+   */
+  renewConnection(
+    userId: string,
+    id: string,
+    expected: Uint8Array,
+    next: { sealed: SealedColumn; expires_at: string | null; renewal: SealedColumn },
+  ): boolean {
+    const { changes } = this.db.run(
+      `UPDATE connections SET sealed = ?, sealed_key_id = ?, expires_at = ?, renewal = ?, renewal_key_id = ?
+        WHERE user_id = ? AND id = ? AND sealed = ? AND broken IS NULL`,
+      [new Uint8Array(next.sealed.sealed), next.sealed.key_id, next.expires_at, new Uint8Array(next.renewal.sealed), next.renewal.key_id, userId, id, expected],
+    );
+    return changes > 0;
+  }
+
+  /** Marks a connection broken with the reason a person can act on: its token is no longer used until it is connected again. */
+  breakConnection(userId: string, id: string, reason: string): void {
+    this.db.run("UPDATE connections SET broken = ? WHERE user_id = ? AND id = ?", [reason, userId, id]);
+  }
+
   /** Removes one connection. Returns false when the user has no such connection, so the caller can answer 404. */
   removeConnection(userId: string, id: string): boolean {
     return this.db.run("DELETE FROM connections WHERE user_id = ? AND id = ?", [userId, id]).changes > 0;
@@ -1178,6 +1246,7 @@ export class User extends DurableObject<Env> {
     const apiKey = this.apiKeyOf(row);
     if (apiKey === null) throw new TerminalFailure(FAILED);
     const driver = CLOUD_PROVIDERS[row.provider];
+    if (driver.openPty === undefined) throw new TerminalFailure(FAILED); // a headless provider has no terminal
     try {
       const pty = await driver.openPty(apiKey, row.provider_sandbox_id, row.timeout_minutes, attachment.size, (chunk) =>
         this.relay(attachment.session, chunk),

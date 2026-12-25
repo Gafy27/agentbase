@@ -2,11 +2,7 @@
 // a name, an https address and, after `login`, a sign-in, all kept in servers.json (mode 0600) in the data directory. AGENTBASE_URL with
 // AGENTBASE_TOKEN wins over the file for one call, and is never written to it.
 
-import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
-import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { Config, loadConfig } from "../config.ts";
@@ -152,77 +148,18 @@ export async function revokeSignIn(name: string, entry: ServerEntry, file: Serve
   return note;
 }
 
-// --- Browser sign-in (PKCE, RFC 7636 and RFC 8252). The CLI listens on 127.0.0.1 on a free port; the server sends the browser to
-// WorkOS with that address, and WorkOS sends the browser back to it with a code. The verifier never leaves this process except
-// to the token exchange. ---
+// --- Password sign-in. The owner's password is posted once to /auth/token; the server answers with a session and a refresh token. ---
 
-const Callback = z.object({
-  code: z.string().min(1).max(2048).optional(),
-  state: z.string().optional(),
-  error: z.string().optional(),
-  error_description: z.string().optional(),
-});
-
-const PAGE = "<!doctype html><meta charset=utf-8><title>agentbase</title><p>Signed in. You can close this tab and return to the terminal.</p>";
-
-/** Waits for the browser to come back to /callback with the state this sign-in made. Other requests are answered and ignored. */
-function receiveCode(state: string, waitMs: number, onListening: (redirectUri: string) => void): Promise<{ code: string; redirectUri: string }> {
-  return new Promise((resolve, reject) => {
-    let redirectUri = "";
-    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-      const url = new URL(req.url ?? "/", "http://127.0.0.1");
-      if (url.pathname !== "/callback") return void res.writeHead(404).end();
-      const reply = Callback.safeParse(Object.fromEntries(url.searchParams));
-      if (!reply.success || reply.data.state !== state) return void res.writeHead(400).end("this sign-in was not started by agentbase");
-      if (reply.data.error) {
-        res.writeHead(400).end("sign-in was not completed");
-        return settle(() => reject(new CliError(`sign-in was not completed: ${reply.data.error_description ?? reply.data.error}`)));
-      }
-      if (!reply.data.code) return void res.writeHead(400).end("no code");
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(PAGE);
-      settle(() => resolve({ code: reply.data.code!, redirectUri }));
-    });
-    const timer = setTimeout(() => settle(() => reject(new CliError(`sign-in was not finished within ${waitMs / 1000} seconds: run agentbase login again`))), waitMs);
-    const settle = (done: () => void) => {
-      clearTimeout(timer);
-      server.closeAllConnections();
-      server.close();
-      done();
-    };
-    server.on("error", (err) => settle(() => reject(new CliError(`cannot listen on 127.0.0.1 for the sign-in: ${err.message}`))));
-    server.listen(0, "127.0.0.1", () => {
-      redirectUri = `http://127.0.0.1:${(server.address() as AddressInfo).port}/callback`;
-      onListening(redirectUri);
-    });
-  });
-}
-
-/** Opens a URL in the browser. Best effort: the address is printed too, so a browser that does not open costs nothing. */
-function openBrowser(url: string): void {
-  const [command, args] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
-  spawn(command, args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
-}
-
-/** Signs in to a server in the browser. Resolves with the session and refresh token; the caller stores them. */
-export async function browserSignIn(base: string, { openIt }: { openIt: boolean }): Promise<SignIn> {
-  const verifier = randomBytes(32).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
-  const state = randomBytes(16).toString("base64url");
-  const waitMs = configOrDefault().timeouts.signInSeconds * 1000;
-  const { code, redirectUri } = await receiveCode(state, waitMs, (uri) => {
-    const start = new URL("/auth/cli", base);
-    start.search = new URLSearchParams({ redirect_uri: uri, code_challenge: challenge, code_challenge_method: "S256", state }).toString();
-    console.log(`sign-in link: ${start}`);
-    if (openIt) openBrowser(start.toString());
-    console.log(`waiting for the browser to finish, up to ${waitMs / 1000} seconds`);
-  });
+/** Signs in to a server with the owner's password. Resolves with the session and refresh token; the caller stores them. */
+export async function passwordSignIn(base: string, password: string): Promise<SignIn> {
   const res = await fetch(`${base}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code, code_verifier: verifier, redirect_uri: redirectUri }),
+    body: JSON.stringify({ password }),
   }).catch(() => {
     throw new CliError(`cannot reach ${base} to finish the sign-in`);
   });
+  if (res.status === 401) throw new CliError(`sign-in to ${base} was refused: the password is not right`);
   if (!res.ok) throw new CliError(`sign-in was refused by ${base} (HTTP ${res.status}): try again`);
   return SignIn.parse(await res.json());
 }

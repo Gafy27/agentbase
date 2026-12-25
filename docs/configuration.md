@@ -72,7 +72,8 @@ git credential helper.
 
 | Key | Default | What it does |
 |---|---|---|
-| `github.appClientId` | unset | The Client ID of the GitHub App people sign in with ([connectors.md](connectors.md#sign-in-with-a-github-app)). Not a secret. Unset: the sign-in form asks for one. |
+| `github.appClientId` | `Iv23liv6sHimEfVTA4Db` (the agentbase App) | The Client ID of the GitHub App people sign in with ([connectors.md](connectors.md#sign-in-with-a-github-app)). Not a secret. Set it to sign in with your own App. |
+| `github.appSlug` | `agentbase-cloud` | The App's URL name (`github.com/apps/<slug>`). The install page is built from it. |
 | `github.renewMarginMinutes` | `60` | A sign-in whose token ends sooner than this is renewed. |
 | `github.renewSweepSeconds` | `300` | How often the server renews the sign-ins near their end and gives the new token to the running sandboxes. Keep it well under the margin. |
 | `github.callSeconds` | `30` | How long one call to GitHub may take. |

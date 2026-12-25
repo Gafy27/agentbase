@@ -104,6 +104,10 @@ CREATE TABLE IF NOT EXISTS turns (
   log_path        TEXT,
   read_offset     INTEGER NOT NULL DEFAULT 0,
   approval_offset INTEGER NOT NULL DEFAULT 0,
+  -- The login the turn was given, sealed as the subscription stores it. The cloud compares it with the stored login when the run ends,
+  -- so a refreshed login is kept only while the stored one is still the one this turn started with (cloud/src/logins.ts).
+  login_sealed    BLOB,
+  login_key_id    TEXT,
   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   ended_at    TEXT
 );

@@ -1,6 +1,6 @@
 # agentbase cloud
 
-The control plane on Cloudflare Workers. Phases 1 to 5.2: the Worker, settings, WorkOS sign-in, tokens with scopes, machines,
+The control plane on Cloudflare Workers. Phases 1 to 5.2: the Worker, settings, the owner's password sign-in, tokens with scopes, machines,
 git connections, agent turns with their event stream, terminals, and approvals.
 ## What is here
 
@@ -14,9 +14,14 @@ git connections, agent turns with their event stream, terminals, and approvals.
 | `src/machines.ts` | `/machines` and its actions (create, pause, resume, check, delete, sessions), `/sandbox-providers`. A sandbox is created on first use. A cold User object reads each sandbox's state from E2B once |
 | `src/drivers.ts` | `CLOUD_PROVIDERS` (P7.1): the providers the API accepts, each with its driver. A provider joins it in the change that passes its live test. Imports driver modules only, so the live test can import it in Node |
 | `src/e2b.ts` | The E2B driver: its calls, its key check and its idle-timeout limits. Its SDK loads on first use, so the test pool never imports it |
+| `src/agent37.ts` | The Agent37 driver (P7.1), over fetch with zod-parsed answers. Headless, so no terminal. In `CLOUD_PROVIDERS`; its live test against staging is still to run |
+| `src/vercel.ts` | The Vercel Sandbox driver (P7.1): a persistent sandbox per machine, stop and resume through snapshots, the image as a tagged builder snapshot. Its key is a JSON string of team, project and token. In `CLOUD_PROVIDERS`; its live test is still to run |
+| `src/freestyle.ts`, `src/boxd.ts`, `src/boat.ts`, `src/instabox.ts`, `src/daytona.ts` | The SDK-backed drivers (P7.1) for the five remaining providers, each in `CLOUD_PROVIDERS` with its live test still to run. Settings come from `src/sandbox/<provider>/settings.ts` (zod). Shared helpers: `src/sdk-common.ts` |
 | `src/agents.ts` | The agent registry for `/agents`, with the names the local API uses |
 | `src/providers.ts` | Provider keys (`/providers`, names from `CLOUD_PROVIDERS`) and agent logins (`/subscriptions`). zod schemas for the bodies, the views and each login file. One read-only call checks a key before it is sealed |
 | `src/connections.ts` | Git connections (P2.5): `/connectors`, `/connections` and a GitHub device sign-in (`/connections/:id/sign-in`, `/connections/sign-ins/:id`). Forge defaults and bodies are zod schemas, parsed at load. A pasted key or a sign-in's token is sealed and never returned |
+| `src/repos.ts` | `GET /git/repos?provider=` (the forge's repository list, as the local server lists it). The list uses the user's stored GitHub sign-in and renews it first when it is near expiry |
+| `src/renewal.ts` | Forge token renewal: a GitHub user-to-server token is refreshed with its single-use refresh token before it expires (`GITHUB_RENEW_MARGIN_MINUTES` before). The new pair is stored by compare-and-set. A refresh that GitHub ends breaks the connection, so the next call asks the user to sign in again |
 | `src/terminal.ts` | `GET /agent-session/terminal` (P5.1): the websocket a terminal connects to. The Worker checks the upgrade, the session and its machine, and wakes a paused sandbox, then the User object relays the pty |
 | `src/git.ts` | Git credentials in a sandbox (P4.1). Writes the git helper and one owner-only cache file per connection, through one exec. The raw token is never in the script text in plain form |
 | `src/turns.ts` | Agent sessions and turns (P4.1, P5.2): `POST /machines/:id/sessions` (with its `policy`), `POST /agent-sessions/:id/turns` (body `text`, answers `202 { turn, state }`, as the local server does), and the SSE stream `GET /agent-sessions/:id/events` (`Last-Event-ID` or the `after` query resumes). The pump reads each turn's log and approval mailbox in the sandbox on the User object's alarm and stores the events, the requests and both offsets |
@@ -28,9 +33,9 @@ git connections, agent turns with their event stream, terminals, and approvals.
 | `src/account.ts` | `POST /auth/logout` (session) and `DELETE /account` (admin): mark deleting, destroy sandboxes, wipe the object, delete its backups |
 | `src/backups.ts` | Backups and restore (P6.3): the snapshot's zod schema, the R2 keys, retention, `POST /operator/backup` and `POST /operator/restore` |
 | `src/settings.ts` | Settings as a zod schema, `ENVIRONMENT` included. A missing or bad setting returns 500 and names it, never its value. `keyringOf` is the one place the keyring is loaded |
-| `src/auth.ts` | `/auth/login`, `/auth/callback` (web, session cookie), `POST /auth/token` (CLI and desktop, PKCE, returns a token pair) and `POST /auth/refresh` |
-| `src/workos.ts` | WorkOS AuthKit over plain `fetch`, with zod on its responses |
-| `src/user.ts` | The `User` Durable Object, one per WorkOS user id: the `users` row, the `tokens` table, the session, turn and event tables, and the `jobs` table. One alarm runs the due pump jobs, the key rotation job (P6.1) and the daily backup (P6.3), then re-arms itself |
+| `src/auth.ts` | `GET` and `POST /auth/login` (the web's password form, session cookie), `POST /auth/token` (CLI and desktop: the password, returns a token pair) and `POST /auth/refresh` |
+| `src/owner.ts` | The one owner: the fixed user id `owner`, and the password check against `OWNER_PASSWORD_HASH` (PBKDF2-SHA256, 100,000 rounds, Web Crypto, constant-time compare) |
+| `src/user.ts` | The `User` Durable Object, one per user id (the owner's, `owner`): the `users` row, the `tokens` table, the session, turn and event tables, and the `jobs` table. One alarm runs the due pump jobs, the key rotation job (P6.1) and the daily backup (P6.3), then re-arms itself |
 | `src/sealed.ts` | Cookie values sealed under the vault keys (AES-GCM), so the browser can read neither the state nor the session |
 | `src/vault.ts` | AES-256-GCM on `node:crypto` (`nodejs_compat`), synchronous. The layout is the control plane's: iv, tag, ciphertext. Key ids are stored beside the blob, never in it |
 | `src/log.ts` | The only log path. One JSON line per request (`event: request`) and one `server_error` line per 5xx, under the request id the client got. Every line passes `src/credentials/secret-scan.ts` and an email scrub before it is written |
@@ -44,12 +49,13 @@ git connections, agent turns with their event stream, terminals, and approvals.
 
 | Name | Meaning |
 |---|---|
-| `WORKOS_CLIENT_ID`, `WORKOS_API_KEY` | WorkOS client and API key |
-| `PUBLIC_URL` | The Worker's public origin. The callback is `PUBLIC_URL/auth/callback` |
+| `OWNER_PASSWORD_HASH` | The owner's password, hashed: `node scripts/owner-password.mjs` prints it. Set it with `npx wrangler secret put OWNER_PASSWORD_HASH --env <name>` |
+| `PUBLIC_URL` | The Worker's public origin. The web form posts to `PUBLIC_URL/auth/login`, and a post from any other origin is refused |
 | `VAULT_KEYS` | JSON object of key id to base64 32-byte key |
 | `VAULT_KEY_ID` | The key id that seals new values. It must be in `VAULT_KEYS` |
 | `ENVIRONMENT` | `development`, `staging` or `production` |
 | `GITHUB_APP_CLIENT_ID` | Optional. The GitHub App's Client ID for device sign-in. Without it a sign-in must name one |
+| `GITHUB_RENEW_MARGIN_MINUTES` | Default 60. A GitHub sign-in whose token expires within this many minutes is renewed before a repo list or git call uses it |
 | `QUOTA_MACHINES` | Most live machines per user. Default 10. A machine that is destroyed frees its slot |
 | `QUOTA_LIVE_SANDBOXES` | Most sandboxes running per user at once. Default 3. Checked when a sandbox is created or resumed |
 | `QUOTA_CONCURRENT_TURNS` | Most turns running per user. Default 2. Checked when a turn starts, in the same step that records it. A turn that ends frees its slot |
@@ -95,7 +101,7 @@ every object has woken since step 2, or accept that a dormant user's secrets sto
 
 ```bash
 npm install
-npm test          # vitest under workerd, WorkOS mocked. On a VM where the one-process run stalls at worker startup, run the files one at a time: npx vitest run test/<file>
+npm test          # vitest under workerd. The owner's password is test/owner.ts, and its hash is the test value in vitest.config.mts. On a VM where the one-process run stalls at worker startup, run the files one at a time: npx vitest run test/<file>
 npm run test:live -- e2b  # P7.1: one provider on a deployed Worker, for real; needs AGENTBASE_LIVE_URL, AGENTBASE_LIVE_TOKEN, AGENTBASE_LIVE_KEY
 npm run typecheck
 npm run dev       # wrangler dev --local, needs .dev.vars
@@ -103,9 +109,9 @@ npm run dev       # wrangler dev --local, needs .dev.vars
 
 ## Rules this phase keeps
 
-- A sign-in that fails (bad state, bad verifier, WorkOS refusal) writes nothing. The row is written only after WorkOS confirms.
-- The user id comes from WorkOS. It never comes from the path. A WorkOS id with a `.` is refused, because the token
-  format in phase 1.2 splits on it.
+- A sign-in with the wrong password writes nothing. The row is written only after the password is confirmed.
+- The user id is the owner's fixed id, `owner`. It never comes from the path. Only letters, digits and underscores are accepted, because the
+  token format in phase 1.2 splits on a dot.
 - No debug routes.
 - Only the SHA-256 of a token is stored. A token is shown once.
 - A wrong user, wrong secret, expired, revoked or refresh-kind token gets the same 401. Only a valid token without the
@@ -150,12 +156,23 @@ npm run dev       # wrangler dev --local, needs .dev.vars
 - The git setup runs once per session start. The token is written to an owner-only cache file, and the git config holds only the helper.
 - An interactive session's login is placed in its config dir before the agent starts, owner-only, and the command carries it as base64 only. The
   start answers `attach: "pty"` and never an ssh path. A session's tmux session starts once: a session already running is left as it is.
-- A login the agent refreshed is read back when the session ends (`POST /agent-session/end`, or the headless `end`). It is stored only if the file is
-  that provider's login, it differs from the stored one, and the stored one is still the one that was read (`replaceSubscription`). Otherwise nothing changes.
+- A login the agent refreshed is read back when an interactive session ends (`POST /agent-session/end`, or the headless `end`), and when a headless
+  run exits (its pump tick, before the turn ends). OAuth refresh tokens are single-use, so the stored login goes stale on a refresh unless it is kept. It
+  is stored only if the file is that provider's login, it differs from the stored one, and the stored one is still the login the run was given
+  (`turns.login_sealed`, `replaceSubscription`), so a login saved again during a run is never overwritten. Otherwise nothing changes (`src/logins.ts`).
+- A headless session starts from a repo URL: each turn makes its working directory, a worktree of the repo's clone on its own branch, before the agent
+  runs in it. Without a repo the directory is empty. `GET /machines/:id/sessions` lists each session's `repo`.
+- `GET /agent-sessions/:id/events?turn=` carries one turn's events and closes once that turn ends. A turn of another session is 404, and a bad id is 400.
 - A sandbox the provider removed: a new session starts in a new one, as the local server does. A resumed session is a 409, since its
   conversation was on that sandbox.
-- Not in the cloud yet, and refused or not done: a headless session that starts from a repo or a bundle (409), a turn filter on the event stream
-  (400), connector tools (the start notes that none are offered), a login refresh before a run, and an interactive launch of any agent but Claude Code (409).
+- `GET /git/repos` lists the repositories of a forge (default `github`) with the user's stored sign-in. A sign-in whose token expires within
+  `GITHUB_RENEW_MARGIN_MINUTES` is renewed first, its new refresh token stored by compare-and-set (`src/renewal.ts`). Without a connection the
+  answer is 409 `connect github first`; a forge without a list on the Worker (only GitHub has one) is 409 `has no repository list yet`; a forge
+  that refuses the list is 502. A sign-in GitHub ended is broken, and the next call is 409 until the user signs in again.
+- Not in the cloud yet, and refused or not done: a headless session that starts from a bundle (409), connector tools (the start notes that none are
+  offered), a login refresh of a run that was cancelled (the process is killed before its read-back), an interactive launch of any agent but
+  Claude Code (409), and a turn's git setup does not renew a GitHub token first (only `GET /git/repos` does). `POST /agent-session/ssh` answers
+  409 `e2b has no ssh path for this session`: the Worker's providers have no ssh path, and a session attaches by pty.
 - Session reads (`GET /agent-sessions/:id/events`) use the `sessions:write` scope. No read-only session scope exists yet.
 
 ## Quotas, rate limits and logs (P6.2)
@@ -210,7 +227,7 @@ default: `AGENTBASE_LOAD_URL`, `AGENTBASE_LOAD_TOKENS` (comma-separated, one per
 
 ## Not verified here
 
-- A live sign-in on WorkOS and a `wrangler deploy --env staging`. Both need the owner's WorkOS app and Cloudflare account.
+- A live sign-in with the owner's password on a deployed Worker, and a `wrangler deploy --env staging`. Both need the owner's password and Cloudflare account.
   `wrangler deploy --dry-run --env staging` and `--env production` build.
 - The cross-environment and rotation checks on deployed staging, and the tagged deploy in CI. They need the staging and
   production URLs, the tokens and the GitHub environments. `test/live/environments.test.ts` skips without them.
@@ -224,5 +241,3 @@ default: `AGENTBASE_LOAD_URL`, `AGENTBASE_LOAD_TOKENS` (comma-separated, one per
 - Approvals on E2B (P5.2's staging checks): an ACP client gets a request and "allow" runs the tool, no answer denies and the turn
   continues, and a redeploy during a request loses neither. The tests use a fake sandbox that keeps the files.
 - Claude Code's own reading of the hook's `--settings` on a real run. The shell quoting is checked, the CLI is not run here.
-- Whether WorkOS accepts an any-port loopback redirect for the CLI. `/auth/token` validates the loopback form; WorkOS's
-  own redirect check is not exercised by the tests.

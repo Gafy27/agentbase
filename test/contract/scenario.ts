@@ -11,6 +11,7 @@ import { NOT_ON_WORKER } from "../../src/contract/worker.ts";
 import { ErrorBody, NOT_AVAILABLE } from "../../src/contract/errors.ts";
 import { Agents, Subscription, SubscriptionSaved } from "../../src/contract/agents.ts";
 import { Ades } from "../../src/contract/ades.ts";
+import { SshAttach } from "../../src/contract/sessions.ts";
 
 /** A route's reply as the scenario reads it: the shape the contract parses it with. */
 type Body<K extends Key> = z.output<(typeof contract)[K]["reply"]>;
@@ -131,6 +132,21 @@ export async function runScenario(host: ScenarioHost): Promise<Set<Key>> {
   await run("GET /machines/:id/sessions", { params: { id: "dev" } });
   const interactive = await run("POST /agent-session", { body: { name: "dev", agent: "claude-code" }, expect: 201 });
   check(interactive.body.attach === "pty" || interactive.body.attach === "ssh" || interactive.body.attach === null, "an interactive session says how it attaches");
+  // The ssh attach: a provider with an ssh path issues its credentials (201); one without answers 409 for the session, as the local server does.
+  exercised.add("POST /agent-session/ssh");
+  const sshAttach = await host.send(
+    new Request("http://host/agent-session/ssh", {
+      method: "POST",
+      headers: { authorization: `Bearer ${host.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "dev", session: interactive.body.session, publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIScenarioKey scenario" }),
+    }),
+  );
+  const sshBody = await sshAttach.json();
+  if (sshAttach.status === 201) check(SshAttach.safeParse(sshBody).success, "POST /agent-session/ssh names the credentials to ssh with");
+  else {
+    check(sshAttach.status === 409, `POST /agent-session/ssh answers 201 or 409 for a provider with no ssh path, not ${sshAttach.status}`);
+    check(ErrorBody.parse(sshBody).error.endsWith("has no ssh path for this session"), "the 409 names the provider with no ssh path");
+  }
   await run("POST /agent-session/end", { body: { name: "dev", session: interactive.body.session }, expect: 204 });
 
   const headless = await run("POST /agent-sessions", { body: { machine: "dev", agent: "claude-code" }, expect: 201 });
@@ -155,6 +171,13 @@ export async function runScenario(host: ScenarioHost): Promise<Set<Key>> {
   // The key comes out last: a machine on it was deleted above.
   await run("DELETE /providers/:id", { params: { id: provider }, query: { name: "default" } });
   check((await run("GET /providers")).body.length === 0, "a deleted key is gone");
+
+  // Repositories a forge connection can see: a forge with no list says so, and GitHub asks for a connection while there is none.
+  exercised.add("GET /git/repos");
+  const noList = await run("GET /git/repos", { query: { provider: "gitlab" }, expect: 409 });
+  check(String((noList.body as unknown as ErrorBody).error).includes("has no repository list yet"), "GET /git/repos names a forge with no repository list");
+  const notConnected = await run("GET /git/repos", { query: { provider: "github" }, expect: 409 });
+  check(String((notConnected.body as unknown as ErrorBody).error).includes("connect github first"), "GET /git/repos asks for a GitHub connection while there is none");
 
   // Connectors and connections: a pasted key is stored and never shown; a GitHub App sign-in starts, is polled, and shows who signed in.
   const connectors = await run("GET /connectors");

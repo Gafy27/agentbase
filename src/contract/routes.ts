@@ -123,7 +123,11 @@ export function respond<K extends Key>(key: K, value: Reply<K>): Response {
   if (spec.stream) return value as Response;
   const status = spec.status ?? 200;
   if (value === null && spec.empty !== undefined) return new Response(null, { status: spec.empty });
-  const body = spec.reply.parse(value);
+  // A reply that does not match its shape is the host's own fault, so it is not thrown as a ZodError: a host maps a ZodError to a 400 for the
+  // request. It is a plain error, which the host answers as a 500 and logs.
+  const parsed = spec.reply.safeParse(value);
+  if (!parsed.success) throw new Error(`the reply to ${key} does not match its contract`);
+  const body = parsed.data;
   if (status === 204) return new Response(null, { status });
   return Response.json(body, { status });
 }
