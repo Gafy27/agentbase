@@ -1,13 +1,11 @@
+import { OWNER_ID, OWNER_PASSWORD } from "./owner";
 // Phase 1.3: logout and account deletion. Each test is one line of the phase's "Done when" or one of its rules.
 import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
-const VERIFIER = "v".repeat(43);
 
-const uid = () => `user_01T${crypto.randomUUID().replace(/-/g, "")}`;
-const emailFor = (user: string) => `${user.toLowerCase()}@example.test`;
+const uid = () => OWNER_ID;
 
 interface SignedIn {
   user_id: string;
@@ -25,14 +23,10 @@ afterEach(() => {
 
 /** A CLI or desktop sign-in. Each call is a new sign-in family, as a second device would make. */
 async function signIn(user = uid()): Promise<SignedIn> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: emailFor(user) }, access_token: "not-used" });
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   expect(res.status).toBe(200);
   return (await res.json()) as SignedIn;
@@ -97,22 +91,14 @@ describe("logout", () => {
 });
 
 describe("account deletion", () => {
-  it("a confirmation that is not the account's email changes nothing", async () => {
+  it("a confirmation that is not the owner's password changes nothing", async () => {
     const user = uid();
     const signed = await signIn(user);
-    const res = await call("DELETE", "/account", signed.session, { confirm: "someone@else.test" });
+    const res = await call("DELETE", "/account", signed.session, { confirm: "not-the-password" });
     expect(res.status).toBe(400);
     expect(JSON.stringify(await res.json())).not.toContain("someone@else.test");
     expect((await call("GET", "/machines", signed.session)).status).toBe(200);
     expect((await rowCounts(user)).users).toBe(1);
-  });
-
-  it("matches the email without regard to case", async () => {
-    const user = uid();
-    const signed = await signIn(user);
-    const res = await call("DELETE", "/account", signed.session, { confirm: emailFor(user).toUpperCase() });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ deleted: true, sandboxes_left: [], backups_left: [] });
   });
 
   it("refuses a body without a confirmation", async () => {
@@ -126,7 +112,7 @@ describe("account deletion", () => {
     const signed = await signIn(user);
     const created = await call("POST", "/tokens", signed.session, { name: "agent", scopes: ["machines:read"] });
     const api = ((await created.json()) as { token: string }).token;
-    const res = await call("DELETE", "/account", api, { confirm: emailFor(user) });
+    const res = await call("DELETE", "/account", api, { confirm: OWNER_PASSWORD });
     expect(res.status).toBe(403);
     expect((await rowCounts(user)).users).toBe(1);
   });
@@ -137,7 +123,7 @@ describe("account deletion", () => {
     const other = await signIn(user);
     await addMachine(user, "device", null);
 
-    const res = await call("DELETE", "/account", signed.session, { confirm: emailFor(user) });
+    const res = await call("DELETE", "/account", signed.session, { confirm: OWNER_PASSWORD });
     expect(res.status).toBe(200);
 
     expect((await call("GET", "/machines", signed.session)).status).toBe(401);
@@ -152,7 +138,7 @@ describe("account deletion", () => {
     await addMachine(user, "e2b", "sbx_leftover");
     await addMachine(user, "device", null);
 
-    const res = await call("DELETE", "/account", signed.session, { confirm: emailFor(user) });
+    const res = await call("DELETE", "/account", signed.session, { confirm: OWNER_PASSWORD });
     const body = (await res.json()) as { deleted: boolean; sandboxes_left: { provider: string; provider_sandbox_id: string }[] };
 
     expect(res.status).toBe(200);
@@ -165,7 +151,7 @@ describe("account deletion", () => {
   it("signing in after deletion creates an empty account with the same id; old tokens stay dead", async () => {
     const user = uid();
     const old = await signIn(user);
-    await call("DELETE", "/account", old.session, { confirm: emailFor(user) });
+    await call("DELETE", "/account", old.session, { confirm: OWNER_PASSWORD });
 
     const fresh = await signIn(user);
     expect(fresh.user_id).toBe(user);

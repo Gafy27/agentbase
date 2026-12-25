@@ -1,11 +1,10 @@
+import { OWNER_ID, OWNER_PASSWORD } from "./owner";
 // P6.2 rate limits. The bindings are Cloudflare's Rate Limiting binding, run by miniflare with the limits in vitest.config.mts
 // (120 a minute per token, 30 a minute per IP on /auth/*). Each test uses its own token or IP, so no test sees another's count.
 import { SELF, fetchMock } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
-const VERIFIER = "v".repeat(43);
 const API_LIMIT = 120;
 const AUTH_LIMIT = 30;
 /**
@@ -26,14 +25,10 @@ afterEach(() => {
 
 /** Signs `user` in on the CLI path. Each call is one more session of the same user, with its own token. */
 async function signIn(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "not-used" });
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   return ((await res.json()) as { session: string }).session;
 }
@@ -42,7 +37,7 @@ const listMachines = (token: string) => SELF.fetch(`${ORIGIN}/machines`, { heade
 
 describe("rate limits (P6.2)", () => {
   it("a token past its limit is a 429 with retry-after; another token of the same user is not affected", async () => {
-    const user = `user_01RATE${crypto.randomUUID().replace(/-/g, "")}`;
+    const user = OWNER_ID;
     const limited = await signIn(user);
     const other = await signIn(user);
 

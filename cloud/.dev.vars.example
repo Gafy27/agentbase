@@ -1,7 +1,7 @@
-# Copy to .dev.vars for `npm run dev`. Every value is a placeholder: use your own WorkOS and a fresh vault key.
+# Copy to .dev.vars for `npm run dev`. Every value is a placeholder: use your own owner password hash and a fresh vault key.
 # Deployed, these are `wrangler secret put` or dashboard settings (ENVIRONMENT too), never wrangler.jsonc.
-WORKOS_CLIENT_ID=client_replace_me
-WORKOS_API_KEY=sk_replace_me
+# OWNER_PASSWORD_HASH: node scripts/owner-password.mjs prints it. Its value is the hash, never the password.
+OWNER_PASSWORD_HASH=pbkdf2-sha256$100000$replace$replace
 PUBLIC_URL=http://localhost:8787
 # JSON object of key id to base64 32-byte key. Generate a key with: openssl rand -base64 32
 VAULT_KEYS={"local-1":"replace-with-base64-32-bytes="}

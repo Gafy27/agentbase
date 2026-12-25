@@ -10,7 +10,7 @@ import { openWith, seal, type Keyring } from "./vault";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** The user id as WorkOS issues it. It becomes part of an R2 key, so anything else is refused. */
+/** The user id, as the token format carries it. It becomes part of an R2 key, so anything else is refused. */
 export const userId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/, "user id");
 
 /** One stored value. A BLOB is `{ blob: <base64> }`, since JSON has no bytes. */

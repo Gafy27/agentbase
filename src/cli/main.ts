@@ -23,6 +23,7 @@ import { AGENT_LIST } from "../agents/registry.ts";
 import { CredentialKind, type AgentProvider } from "../agents/agent.ts";
 import { CliError, configPath } from "./config.ts";
 import { chooseServer, settings } from "./servers.ts";
+import { hiddenLine } from "./password.ts";
 import { columns, flag, need } from "./args.ts";
 import { serverAdd, serverList, serverRemove, serverUse, signIn, signOut, tokensCreate, tokensList, tokensRevoke } from "./accounts.ts";
 import { serveDevice } from "./daemon.ts";
@@ -122,36 +123,6 @@ async function tokenRevoke([name]: string[]): Promise<void> {
 async function machinesDelete([name]: string[]): Promise<void> {
   await route("DELETE /machines/:id", { params: { id: need(name, "machine name") } });
   console.log(`deleted ${name}`);
-}
-
-/**
- * reads one line with echo off. It needs a terminal, so the key never comes from a flag, an argument or a pipe that
- * a shell history or a process list could keep.
- */
-function hiddenLine(question: string): Promise<string> {
-  if (!process.stdin.isTTY) throw new CliError("this needs a terminal, so the key is entered hidden");
-  const { stdin } = process;
-  process.stdout.write(question);
-  return new Promise((resolve, reject) => {
-    let typed = "";
-    const finish = (settle: () => void) => {
-      stdin.off("data", onData);
-      stdin.setRawMode(false);
-      stdin.pause();
-      process.stdout.write("\n");
-      settle();
-    };
-    const onData = (chunk: Buffer) => {
-      for (const ch of chunk.toString("utf8")) {
-        if (ch === "\r" || ch === "\n") return finish(() => resolve(typed));
-        if (ch === "\u0003") return finish(() => reject(new CliError("cancelled")));
-        typed = ch === "\u007f" || ch === "\b" ? typed.slice(0, -1) : typed + ch;
-      }
-    };
-    stdin.setRawMode(true);
-    stdin.resume();
-    stdin.on("data", onData);
-  });
 }
 
 /** Asks each field on the terminal: the plain ones first, then the secret ones hidden. Returns the answers by field name. */
@@ -378,7 +349,7 @@ const commands = new Map<string, CommandEntry>([
   ["server use", { run: serverUse, args: "<name>", help: "make a server the one commands talk to" }],
   ["server list", { run: serverList, args: "", help: "list servers, the current one marked, and whether each is signed in" }],
   ["server remove", { run: serverRemove, args: "<name>", help: "end the sign-in there and forget the server" }],
-  ["login", { run: signIn, args: "[--no-browser]", help: "sign in to the current server (or --server NAME) in the browser; local needs none" }],
+  ["login", { run: signIn, args: "", help: "sign in to the current server (or --server NAME) with the owner's password; local needs none" }],
   ["logout", { run: signOut, args: "", help: "end the sign-in to the current server and remove its tokens" }],
   ["tokens create", { run: tokensCreate, args: "<name> [--scopes a,b] [--expires-in-days N]", help: "create an API token, shown once; default scopes machines:read,sessions:write" }],
   ["tokens list", { run: tokensList, args: "", help: "list API tokens on the current server" }],

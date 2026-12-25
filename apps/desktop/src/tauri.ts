@@ -41,7 +41,7 @@ export async function desktopSettings(): Promise<z.infer<typeof DesktopSettings>
 
 /** Cloud mode: the state, and the browser sign-in and sign-out. The shell holds the tokens; the webview gets only CloudState. */
 export const cloudState = () => call("cloud_state", {}, CloudState);
-export const cloudSignIn = () => call("cloud_sign_in", {}, z.null());
+export const cloudSignIn = (password: string) => call("cloud_sign_in", { password: z.string().min(1).parse(password) }, z.null());
 export const cloudSignOut = () => call("cloud_sign_out", {}, z.null());
 export async function listenCloudState(onState: (state: CloudState) => void): Promise<UnlistenFn> {
   return listen(EVENTS.cloud, (e) => onState(CloudState.parse(e.payload)));
@@ -53,7 +53,8 @@ export const connectionState = () => call("connection_state", {}, ConnectionStat
 export const connectionUse = (name: string) => call("connection_use", { name: ServerName.parse(name) }, z.null());
 /** Opens the browser at a server's sign-in; the shell takes the tokens when the browser returns. */
 export const connectionAdd = (name: string, url: string) => call("connection_add", { name: ServerName.parse(name), url }, z.null());
-export const connectionSignIn = (name: string) => call("connection_sign_in", { name: ServerName.parse(name) }, z.null());
+export const connectionSignIn = (name: string, password: string) =>
+  call("connection_sign_in", { name: ServerName.parse(name), password: z.string().min(1).parse(password) }, z.null());
 export async function listenConnections(onState: (state: ConnectionState) => void): Promise<UnlistenFn> {
   return listen(EVENTS.connections, (e) => onState(ConnectionState.parse(e.payload)));
 }

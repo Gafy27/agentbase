@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { VaultKey, type Keyring } from "./vault";
+import { passwordHash } from "./owner";
 import type { Env } from "./env";
 
 /** VAULT_KEYS is a JSON object of key id to key, so keys can rotate with a new id. */
@@ -15,7 +16,7 @@ const vaultKeys = z
   })
   .pipe(z.record(z.string().min(1), VaultKey));
 
-/** The deployment's name. Each environment has its own Worker, User namespace and WorkOS environment, so nothing crosses between them. */
+/** The deployment's name. Each environment has its own Worker, User namespace and owner password, so nothing crosses between them. */
 export const ENVIRONMENT = z.enum(["development", "staging", "production"]);
 export type Environment = z.infer<typeof ENVIRONMENT>;
 
@@ -28,8 +29,8 @@ const positiveInt = (fallback: number) => z.coerce.number().int().min(1).default
 
 export const settingsSchema = z
   .object({
-    WORKOS_CLIENT_ID: z.string().min(1),
-    WORKOS_API_KEY: z.string().min(1),
+    /** The owner's password, hashed (owner.ts). Set as a Worker secret: node scripts/owner-password.mjs prints the value. */
+    OWNER_PASSWORD_HASH: passwordHash,
     PUBLIC_URL: z.url().transform((url) => url.replace(/\/+$/, "")),
     VAULT_KEYS: vaultKeys,
     VAULT_KEY_ID: z.string().min(1),

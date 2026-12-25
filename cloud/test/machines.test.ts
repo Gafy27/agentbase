@@ -1,3 +1,4 @@
+import { OWNER_PASSWORD, OWNER_ID } from "./owner";
 // P2.4: machines on E2B. The provider is replaced by an in-memory fake, so these tests show what the Worker asks of E2B and what it
 // stores, not what E2B answers. test/live/provider.test.ts is the test against the real provider.
 import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
@@ -55,8 +56,6 @@ vi.mock("../src/e2b", async (importOriginal) => ({
 }));
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
-const VERIFIER = "v".repeat(43);
 const E2B_KEY = "e2b_NOTAREALKEY_0123456789abcdef0123456789";
 
 beforeEach(() => {
@@ -71,14 +70,10 @@ afterEach(() => {
 });
 
 async function signIn(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   return ((await res.json()) as { session: string }).session;
 }
@@ -113,7 +108,7 @@ async function createMachine(token: string, name: string, extra: object = {}) {
 
 describe("machine records", () => {
   it("creating a machine makes no sandbox: the sandbox is created on first use", async () => {
-    const token = await signIn("USER_CREATE");
+    const token = await signIn(OWNER_ID);
     const { res, body } = await createMachine(token, "dev");
     expect(res.status).toBe(201);
     expect(body).toMatchObject({ id: expect.any(String), name: "dev", provider: "e2b", cpu: null, memory_gib: null, state: "paused", kind: "sandbox", paired_ades: [], timeout_minutes: 30 });
@@ -122,47 +117,40 @@ describe("machine records", () => {
   });
 
   it("a name the user already has on a live machine is a 409", async () => {
-    const token = await signIn("USER_DUP");
+    const token = await signIn(OWNER_ID);
     await createMachine(token, "dup");
     expect((await createMachine(token, "dup")).res.status).toBe(409);
   });
 
   it("device is not a provider the cloud runs yet: 400", async () => {
-    const token = await signIn("USER_DEVICE");
+    const token = await signIn(OWNER_ID);
     expect((await createMachine(token, "laptop", { provider: "device" })).res.status).toBe(400);
   });
 
   it("a timeout outside E2B's limits is a 400 that names the field", async () => {
-    const token = await signIn("USER_TIMEOUT");
+    const token = await signIn(OWNER_ID);
     const res = await createMachine(token, "long", { timeout_minutes: 1441 });
     expect(res.res.status).toBe(400);
     expect(res.body.error).toMatch(/^invalid request: timeout_minutes/);
   });
 
   it("a machine name must be a slug", async () => {
-    const token = await signIn("USER_SLUG");
+    const token = await signIn(OWNER_ID);
     expect((await createMachine(token, "Not A Slug")).res.status).toBe(400);
   });
 
   it("a machines:read token cannot create a machine", async () => {
-    const owner = await signIn("USER_SCOPE");
+    const owner = await signIn(OWNER_ID);
     const made = await call(owner, "POST", "/tokens", { name: "reader", scopes: ["machines:read"] });
     const reader = ((await made.json()) as { token: string }).token;
     expect((await call(reader, "POST", "/machines", { name: "nope" })).status).toBe(403);
   });
 
-  it("another user's machine is not found", async () => {
-    const owner = await signIn("USER_OWNER");
-    const other = await signIn("USER_OTHER");
-    const { body } = await createMachine(owner, "private");
-    expect((await call(other, "GET", `/machines/${body.name}`)).status).toBe(404);
-    expect(await (await call(other, "GET", "/machines")).json()).toEqual([]);
-  });
 });
 
 describe("sandbox lifecycle", () => {
   it("resume without a saved E2B key is a 409, and nothing is created", async () => {
-    const token = await signIn("USER_NOKEY");
+    const token = await signIn(OWNER_ID);
     const { body } = await createMachine(token, "keyless");
     const res = await call(token, "POST", `/machines/${body.name}/resume`);
     expect(res.status).toBe(409);
@@ -170,8 +158,8 @@ describe("sandbox lifecycle", () => {
   });
 
   it("the first start creates the sandbox once, and tags the sandbox with the machine", async () => {
-    const token = await signIn("USER_CHECK");
-    await saveKey("USER_CHECK");
+    const token = await signIn(OWNER_ID);
+    await saveKey(OWNER_ID);
     const { body } = await createMachine(token, "box");
 
     const first = await (await call(token, "POST", `/machines/${body.name}/resume`)).json();
@@ -185,8 +173,8 @@ describe("sandbox lifecycle", () => {
   });
 
   it("pause and resume move the sandbox between paused and running, and repeating a pause changes nothing", async () => {
-    const token = await signIn("USER_PAUSE");
-    await saveKey("USER_PAUSE");
+    const token = await signIn(OWNER_ID);
+    await saveKey(OWNER_ID);
     const { body } = await createMachine(token, "cycle");
     await call(token, "POST", `/machines/${body.name}/resume`);
 
@@ -201,8 +189,8 @@ describe("sandbox lifecycle", () => {
   });
 
   it("delete destroys the sandbox first, then hides the machine", async () => {
-    const token = await signIn("USER_DELETE");
-    await saveKey("USER_DELETE");
+    const token = await signIn(OWNER_ID);
+    await saveKey(OWNER_ID);
     const { body } = await createMachine(token, "gone");
     await call(token, "POST", `/machines/${body.name}/resume`);
 
@@ -214,8 +202,8 @@ describe("sandbox lifecycle", () => {
   });
 
   it("a machine with a sandbox is kept when the provider refuses the destroy", async () => {
-    const token = await signIn("USER_KEEP");
-    await saveKey("USER_KEEP");
+    const token = await signIn(OWNER_ID);
+    await saveKey(OWNER_ID);
     const { body } = await createMachine(token, "keep");
     await call(token, "POST", `/machines/${body.name}/resume`);
     const destroy = fake.driver.destroy;
@@ -233,8 +221,8 @@ describe("sandbox lifecycle", () => {
 
 describe("provider state on a cold object", () => {
   it("a read takes the state the provider reports, and a later read does not ask again", async () => {
-    const token = await signIn("USER_SYNC");
-    await saveKey("USER_SYNC");
+    const token = await signIn(OWNER_ID);
+    await saveKey(OWNER_ID);
     const { body } = await createMachine(token, "synced");
     await call(token, "POST", `/machines/${body.name}/resume`);
 
@@ -251,8 +239,8 @@ describe("provider state on a cold object", () => {
   });
 
   it("when the provider cannot be read, the list still answers and the next request reads again", async () => {
-    const token = await signIn("USER_UNREADABLE");
-    await saveKey("USER_UNREADABLE");
+    const token = await signIn(OWNER_ID);
+    await saveKey(OWNER_ID);
     const { body } = await createMachine(token, "stored");
     await call(token, "POST", `/machines/${body.name}/resume`);
 
@@ -274,8 +262,8 @@ describe("provider state on a cold object", () => {
   });
 
   it("a machine the provider no longer lists is destroyed", async () => {
-    const token = await signIn("USER_VANISHED");
-    await saveKey("USER_VANISHED");
+    const token = await signIn(OWNER_ID);
+    await saveKey(OWNER_ID);
     const { body } = await createMachine(token, "vanished");
     await call(token, "POST", `/machines/${body.name}/resume`);
     fake.sandboxes.clear();
@@ -287,7 +275,7 @@ describe("provider state on a cold object", () => {
 
 describe("catalogues", () => {
   it("lists every provider in CLOUD_PROVIDERS order, each with a fixed size (the provider's)", async () => {
-    const token = await signIn("USER_CATALOG");
+    const token = await signIn(OWNER_ID);
     const res = await call(token, "GET", "/sandbox-providers");
     expect(await res.json()).toEqual(
       ["e2b", "agent37", "vercel", "freestyle", "boxd", "boat", "instabox", "daytona"].map((name) => ({ name, sizes: { fixed: true } })),
@@ -295,7 +283,7 @@ describe("catalogues", () => {
   });
 
   it("lists the agents with the names the local API uses", async () => {
-    const token = await signIn("USER_AGENTS");
+    const token = await signIn(OWNER_ID);
     const agents = (await (await call(token, "GET", "/agents")).json()) as { name: string; provider: string }[];
     expect(agents.map((agent) => agent.name)).toEqual(["claude-code", "codex", "grok"]);
     expect(agents.map((agent) => agent.provider)).toEqual(["anthropic", "openai", "xai"]);
@@ -305,7 +293,7 @@ describe("catalogues", () => {
 // P6.2 quotas. The defaults are QUOTA_MACHINES 10 and QUOTA_LIVE_SANDBOXES 3 (src/settings.ts). A quota refusal is a 429 that names the quota.
 describe("quotas", () => {
   it("the 11th machine is a 429 that names the quota, and deleting one lets the next one through", async () => {
-    const token = await signIn("USER_QUOTA_MACHINES");
+    const token = await signIn(OWNER_ID);
     const made: string[] = [];
     for (let i = 0; i < 10; i++) made.push((await createMachine(token, `m${i}`)).body.name as string);
 
@@ -319,8 +307,8 @@ describe("quotas", () => {
   });
 
   it("a sandbox past the live limit is a 429 on the start, and pausing one lets the next start through", async () => {
-    const token = await signIn("USER_QUOTA_SANDBOXES");
-    await saveKey("USER_QUOTA_SANDBOXES");
+    const token = await signIn(OWNER_ID);
+    await saveKey(OWNER_ID);
     const ids: string[] = [];
     for (let i = 0; i < 4; i++) ids.push((await createMachine(token, `box${i}`)).body.name as string);
 

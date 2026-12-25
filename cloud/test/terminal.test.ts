@@ -1,3 +1,4 @@
+import { OWNER_PASSWORD, OWNER_ID } from "./owner";
 // P5.1: the terminal relay. E2B is replaced by a fake that records each pty: its writes, resizes, and whether it was closed. The tests
 // show what the Worker and the User object do with a socket, not what E2B answers. The live check is test/live.
 import { SELF, env, fetchMock, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
@@ -84,8 +85,6 @@ vi.mock("../src/e2b", async (importOriginal) => ({
 }));
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
-const VERIFIER = "v".repeat(43);
 const E2B_KEY = "e2b_NOTAREALKEY_0123456789abcdef0123456789";
 const SESSION = "11111111-2222-4333-8444-555555555555";
 
@@ -103,14 +102,10 @@ afterEach(() => {
 });
 
 async function signIn(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   return ((await res.json()) as { session: string }).session;
 }
@@ -195,7 +190,7 @@ async function connect(token: string, name = "dev", session = SESSION, cols = 80
 
 describe("terminal relay", () => {
   it("input goes to the pty, its output comes back, and a resize resizes it", async () => {
-    const token = await machineWithSession("USER_RELAY");
+    const token = await machineWithSession(OWNER_ID);
     const client = await connect(token, "dev", SESSION, 80, 24);
     expect(client.res.status).toBe(101);
     await vi.waitFor(() => expect(fake.ptys).toHaveLength(1));
@@ -206,7 +201,7 @@ describe("terminal relay", () => {
     client.ws!.send(new TextEncoder().encode("ls\n"));
     await vi.waitFor(() => expect(pty.writes).toContain("ls\n"));
 
-    await fromPty("USER_RELAY", () => pty.onData(new TextEncoder().encode("file.txt\n")));
+    await fromPty(OWNER_ID, () => pty.onData(new TextEncoder().encode("file.txt\n")));
     await vi.waitFor(() => expect(client.messages).toHaveLength(1));
     expect(new TextDecoder().decode(client.messages[0] as ArrayBuffer)).toBe("file.txt\n");
 
@@ -215,11 +210,11 @@ describe("terminal relay", () => {
   });
 
   it("two clients on one session share its pty: each gets the output", async () => {
-    const token = await machineWithSession("USER_TWO");
+    const token = await machineWithSession(OWNER_ID);
     const first = await connect(token);
     const second = await connect(token);
     await vi.waitFor(() => expect(fake.ptys).toHaveLength(1));
-    await fromPty("USER_TWO", () => fake.ptys[0].onData(new TextEncoder().encode("hi")));
+    await fromPty(OWNER_ID, () => fake.ptys[0].onData(new TextEncoder().encode("hi")));
     await vi.waitFor(() => {
       expect(first.messages).toHaveLength(1);
       expect(second.messages).toHaveLength(1);
@@ -228,13 +223,13 @@ describe("terminal relay", () => {
   });
 
   it("a client that leaves keeps the pty, and a reconnect in time gets the same one", async () => {
-    const token = await machineWithSession("USER_KEEP");
+    const token = await machineWithSession(OWNER_ID);
     const first = await connect(token);
     await vi.waitFor(() => expect(fake.ptys).toHaveLength(1));
     first.ws!.close(1000, "bye");
-    await waitForSockets("USER_KEEP", 0);
+    await waitForSockets(OWNER_ID, 0);
 
-    await runDurableObjectAlarm(userObject(env, "USER_KEEP"));
+    await runDurableObjectAlarm(userObject(env, OWNER_ID));
     expect(fake.ptys[0].closed).toBe(false);
 
     await connect(token);
@@ -243,15 +238,15 @@ describe("terminal relay", () => {
   });
 
   it("after the keep period the pty closes, and a later reconnect opens a new one that runs tmux attach", async () => {
-    const token = await machineWithSession("USER_LATER");
+    const token = await machineWithSession(OWNER_ID);
     const first = await connect(token);
     await vi.waitFor(() => expect(fake.ptys).toHaveLength(1));
     first.ws!.close(1000, "bye");
-    await waitForSockets("USER_LATER", 0);
+    await waitForSockets(OWNER_ID, 0);
 
     const later = Date.now() + 61_000;
     vi.spyOn(Date, "now").mockReturnValue(later);
-    await runDurableObjectAlarm(userObject(env, "USER_LATER"));
+    await runDurableObjectAlarm(userObject(env, OWNER_ID));
     expect(fake.ptys[0].closed).toBe(true);
 
     await connect(token);
@@ -261,12 +256,12 @@ describe("terminal relay", () => {
 
   it("a user at the open-terminal quota is refused a terminal on another session, but a session that has one still reconnects", async () => {
     const limit = loadSettings(env).QUOTA_OPEN_TERMINALS;
-    const token = await machineWithSession("USER_TERMINALS");
+    const token = await machineWithSession(OWNER_ID);
     const sessions = [SESSION, ...Array.from({ length: limit }, () => crypto.randomUUID())];
-    await runInDurableObject(userObject(env, "USER_TERMINALS"), (_instance, state) => {
+    await runInDurableObject(userObject(env, OWNER_ID), (_instance, state) => {
       const [{ id: machine }] = state.storage.sql.exec("SELECT id FROM machines").toArray();
       for (const session of sessions.slice(1)) {
-        state.storage.sql.exec("INSERT INTO agent_sessions (id, user_id, machine_id, agent) VALUES (?, ?, ?, 'claude')", session, "USER_TERMINALS", machine);
+        state.storage.sql.exec("INSERT INTO agent_sessions (id, user_id, machine_id, agent) VALUES (?, ?, ?, 'claude')", session, OWNER_ID, machine);
       }
     });
 
@@ -284,7 +279,7 @@ describe("terminal relay", () => {
   });
 
   it("a paused sandbox is resumed before its pty opens", async () => {
-    const token = await machineWithSession("USER_PAUSED");
+    const token = await machineWithSession(OWNER_ID);
     const machine = (await (await call(token, "GET", "/machines")).json()) as { name: string }[];
     await call(token, "POST", `/machines/${machine[0].name}/pause`);
     fake.calls.length = 0;
@@ -295,18 +290,18 @@ describe("terminal relay", () => {
   });
 
   it("a sandbox the provider no longer has closes the socket with 4410", async () => {
-    const token = await machineWithSession("USER_GONE");
+    const token = await machineWithSession(OWNER_ID);
     fake.state.failOpen = Object.assign(new Error("gone"), { name: "SandboxNotFoundError" });
     const client = await connect(token);
     await vi.waitFor(() => expect(client.closes).toEqual([{ code: 4410, reason: "the sandbox is gone: start a new session" }]));
   });
 
   it("the shell ending closes every client with 1000", async () => {
-    const token = await machineWithSession("USER_END");
+    const token = await machineWithSession(OWNER_ID);
     const first = await connect(token);
     const second = await connect(token);
     await vi.waitFor(() => expect(fake.ptys).toHaveLength(1));
-    await fromPty("USER_END", () => fake.ptys[0].end());
+    await fromPty(OWNER_ID, () => fake.ptys[0].end());
     await vi.waitFor(() => {
       expect(first.closes).toEqual([{ code: 1000, reason: "the session ended" }]);
       expect(second.closes).toEqual([{ code: 1000, reason: "the session ended" }]);
@@ -314,20 +309,11 @@ describe("terminal relay", () => {
   });
 
   it("a request without the upgrade header is 426", async () => {
-    const token = await machineWithSession("USER_PLAIN");
+    const token = await machineWithSession(OWNER_ID);
     const query = new URLSearchParams({ name: "dev", session: SESSION, cols: "80", rows: "24" });
     const res = await SELF.fetch(`${ORIGIN}/agent-session/terminal?${query}`, { headers: { authorization: `Bearer ${token}` } });
     expect(res.status).toBe(426);
     expect(res.headers.get("x-request-id")).not.toBeNull();
   });
 
-  it("another user's machine name, or a session not on that machine, is 404", async () => {
-    const owner = await machineWithSession("USER_OWNER");
-    expect(owner).toBeTruthy();
-    const intruder = await signIn("USER_INTRUDER");
-    expect((await connect(intruder)).res.status).toBe(404);
-
-    const wrongSession = await connect(owner, "dev", "99999999-2222-4333-8444-555555555555");
-    expect(wrongSession.res.status).toBe(404);
-  });
 });

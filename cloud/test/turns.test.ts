@@ -1,3 +1,4 @@
+import { OWNER_PASSWORD, OWNER_ID } from "./owner";
 // P4.1: turns, events and git credentials. P5.2: approvals. The sandbox is replaced by an in-memory fake that keeps each turn's log and its
 // approval mailbox as files, so these tests show what the Worker and the pump ask of E2B and what they store. Each pump tick runs with
 // runDurableObjectAlarm, never on a timer.
@@ -61,8 +62,6 @@ vi.mock("../src/e2b", async (importOriginal) => ({
 }));
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
-const VERIFIER = "v".repeat(43);
 const E2B_KEY = "e2b_NOTAREALKEY_0123456789abcdef0123456789";
 const GITHUB_TOKEN = "ghp_NOTAREALTOKEN0123456789abcdefghijklmnop";
 const CLAUDE_LOGIN = JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat-test", refreshToken: "sk-ant-ort-test", expiresAt: 4102444800000 } });
@@ -93,15 +92,11 @@ afterEach(() => {
 });
 
 async function signIn(user: string): Promise<{ token: string; userId: string }> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
   // Each user signs in from its own address: the auth limiter counts per IP, and the test file signs in more often than its limit a minute.
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
-    headers: { "content-type": "application/json", "cf-connecting-ip": user },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    headers: { "content-type": "application/json", "cf-connecting-ip": crypto.randomUUID() },
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   return { token: ((await res.json()) as { session: string }).session, userId: user };
 }
@@ -232,7 +227,7 @@ describe("git credentials in the sandbox", () => {
   });
 
   it("a session start sends the git setup through the sandbox, once, and stores nothing of the token", async () => {
-    const { token, userId } = await signIn("USER_GIT");
+    const { token, userId } = await signIn(OWNER_ID);
     await saveE2BKey(userId);
     await expectStatus(call(token, "POST", "/connections", { connector: "github", key: GITHUB_TOKEN }), 201);
     const machine = (await (await call(token, "POST", "/machines", { name: "git", provider: "e2b" })).json()) as { id: string };
@@ -266,7 +261,7 @@ describe("settings for the turn limits", () => {
 
 describe("a turn", () => {
   it("runs the agent in the sandbox, stores its events in order, and closes the stream when it ends", async () => {
-    const { token, userId } = await signIn("USER_TURN");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId);
     const { res, body } = await startTurn(token, session);
     expect(res.status).toBe(202);
@@ -284,7 +279,7 @@ describe("a turn", () => {
   });
 
   it("a reconnect with Last-Event-ID gets every later event once, and no gap", async () => {
-    const { token, userId } = await signIn("USER_RESUME");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId);
     const { body } = await startTurn(token, session);
     fake.files.set(logOf(body.id), `${INIT}${ANSWER}${RESULT}${exitLine(0)}`);
@@ -297,7 +292,7 @@ describe("a turn", () => {
   });
 
   it("a partial last line is not stored until its newline arrives", async () => {
-    const { token, userId } = await signIn("USER_PARTIAL");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId);
     const { body } = await startTurn(token, session);
 
@@ -311,7 +306,7 @@ describe("a turn", () => {
   });
 
   it("a line longer than a chunk is read whole, over the chunks it takes, and its events arrive in order", async () => {
-    const { token, userId } = await signIn("USER_CHUNKS");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId);
     const { body } = await startTurn(token, session);
     // One answer of 300 KB is longer than a 256 KB chunk: the pump reads on past the chunk's end to its newline.
@@ -329,7 +324,7 @@ describe("a turn", () => {
   });
 
   it("a failed tick stores nothing and the next tick reads the same bytes again", async () => {
-    const { token, userId } = await signIn("USER_RETRY");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId);
     const { body } = await startTurn(token, session);
     fake.files.set(logOf(body.id), INIT);
@@ -343,7 +338,7 @@ describe("a turn", () => {
   });
 
   it("an exit with a non-zero status ends the turn as failed, with one error event", async () => {
-    const { token, userId } = await signIn("USER_EXIT");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId);
     const { body } = await startTurn(token, session);
     fake.files.set(logOf(body.id), `${INIT}${exitLine(2)}`);
@@ -357,7 +352,7 @@ describe("a turn", () => {
   });
 
   it("a sandbox that is gone ends its turn at once, as sandbox_gone", async () => {
-    const { token, userId } = await signIn("USER_GONE");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId);
     const { body } = await startTurn(token, session);
     fake.state.gone = true;
@@ -369,7 +364,7 @@ describe("a turn", () => {
   });
 
   it("five failed ticks in a row end the turn as failed with cause pump", async () => {
-    const { token, userId } = await signIn("USER_PUMP");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId);
     const { body } = await startTurn(token, session);
     fake.state.failNext = 100;
@@ -383,14 +378,14 @@ describe("a turn", () => {
   });
 
   it("a second turn while one runs is a 409", async () => {
-    const { token, userId } = await signIn("USER_BUSY");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId);
     expect((await startTurn(token, session)).res.status).toBe(202);
     expect((await startTurn(token, session)).res.status).toBe(409);
   });
 
   it("a second turn resumes the conversation; the first one started it", async () => {
-    const { token, userId } = await signIn("USER_RESUME_CONVO");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId);
     const first = await startTurn(token, session);
     fake.files.set(logOf(first.body.id), `${INIT}${exitLine(0)}`);
@@ -400,7 +395,7 @@ describe("a turn", () => {
   });
 
   it("a prompt over MAX_PROMPT_BYTES is a 400 that names the field", async () => {
-    const { token, userId } = await signIn("USER_BIG");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId);
     const res = await call(token, "POST", `/agent-sessions/${session}/turns`, { text: "x".repeat(loadSettings(env).MAX_PROMPT_BYTES + 1) });
     expect(res.status).toBe(400);
@@ -408,7 +403,7 @@ describe("a turn", () => {
   });
 
   it("when every turn has ended, only the daily backup keeps the alarm", async () => {
-    const { token, userId } = await signIn("USER_NOALARM");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId);
     const { body } = await startTurn(token, session);
     fake.files.set(logOf(body.id), `${INIT}${exitLine(0)}`);
@@ -422,7 +417,7 @@ describe("a turn", () => {
   });
 
   it("a user at the concurrent-turn quota gets a 429 on the next turn, and a turn that ends frees its slot", async () => {
-    const { token, userId } = await signIn("USER_TURN_QUOTA");
+    const { token, userId } = await signIn(OWNER_ID);
     const limit = loadSettings(env).QUOTA_CONCURRENT_TURNS;
     const first = await startSession(token, userId);
     // More sessions on the same machine: one running turn per session, so only the quota can refuse the last.
@@ -450,13 +445,6 @@ describe("a turn", () => {
     expect((await startTurn(token, sessions[limit])).res.status).toBe(202);
   });
 
-  it("a session another user owns is not found", async () => {
-    const owner = await signIn("USER_OWNER");
-    const session = await startSession(owner.token, owner.userId);
-    const other = await signIn("USER_OTHER");
-    expect((await startTurn(other.token, session)).res.status).toBe(404);
-    expect((await readEvents(other.token, session)).res.status).toBe(404);
-  });
 });
 
 // --- Approvals (P5.2). The hook writes the mailbox; the pump stores its requests; the answer goes back through the sandbox. ---
@@ -493,7 +481,7 @@ const alarmIn = (userId: string) =>
 
 describe("approvals (P5.2)", () => {
   it("a session that asks places the hook and its mailbox, and its run carries the hook as Claude Code's PreToolUse hook", async () => {
-    const { token, userId } = await signIn("USER_HOOK");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId, "dev", "ask");
     await startTurn(token, session);
 
@@ -506,7 +494,7 @@ describe("approvals (P5.2)", () => {
   });
 
   it("a session with policy all has no hook and no mailbox: its run is in bypass mode", async () => {
-    const { token, userId } = await signIn("USER_NOHOOK");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId, "dev", "all");
     const { body } = await startTurn(token, session);
     fake.files.set(logOf(body.id), `${INIT}${exitLine(0)}`);
@@ -520,7 +508,7 @@ describe("approvals (P5.2)", () => {
   });
 
   it("a tool call the hook holds is stored as an approval request, and the mailbox offset moves with the log's", async () => {
-    const { token, userId } = await signIn("USER_REQ");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId, "dev", "ask");
     const { body } = await startTurn(token, session);
     fake.files.set(logOf(body.id), `${INIT}${BASH_CALL}`);
@@ -538,7 +526,7 @@ describe("approvals (P5.2)", () => {
   });
 
   it("a request line cut off mid-write is not stored until its newline arrives", async () => {
-    const { token, userId } = await signIn("USER_MAILPART");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId, "dev", "ask");
     const { body } = await startTurn(token, session);
     const full = request(REQ, now() + 600);
@@ -553,7 +541,7 @@ describe("approvals (P5.2)", () => {
   });
 
   it("an allow answer is written into the sandbox the way the hook reads it, and the request is closed to a second answer", async () => {
-    const { token, userId } = await signIn("USER_ALLOW");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId, "dev", "ask");
     const { body } = await startTurn(token, session);
     fake.files.set(mailboxOf(body.id), request(REQ, now() + 600));
@@ -568,7 +556,7 @@ describe("approvals (P5.2)", () => {
   });
 
   it("an answer after the hook's deadline is a 409, and nothing is written to the sandbox", async () => {
-    const { token, userId } = await signIn("USER_LATE");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId, "dev", "ask");
     const { body } = await startTurn(token, session);
     fake.files.set(mailboxOf(body.id), request(REQ, now() - 1));
@@ -579,7 +567,7 @@ describe("approvals (P5.2)", () => {
   });
 
   it("an answer to a request the session does not have is a 404", async () => {
-    const { token, userId } = await signIn("USER_NOREQ");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId, "dev", "ask");
     await startTurn(token, session);
     await expectStatus(answer(token, session, REQ, "allow"), 404);
@@ -587,7 +575,7 @@ describe("approvals (P5.2)", () => {
   });
 
   it("a request is closed once its turn has ended, so a late answer is a 409", async () => {
-    const { token, userId } = await signIn("USER_CLOSED");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId, "dev", "ask");
     const { body } = await startTurn(token, session);
     fake.files.set(mailboxOf(body.id), request(REQ, now() + 600));
@@ -600,7 +588,7 @@ describe("approvals (P5.2)", () => {
   });
 
   it("while a request is open the next tick is the approval interval away; with none open it is the quiet interval", async () => {
-    const { token, userId } = await signIn("USER_CADENCE");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId, "dev", "ask");
     const { body } = await startTurn(token, session);
 
@@ -614,7 +602,7 @@ describe("approvals (P5.2)", () => {
   });
 
   it("a request that is past its deadline when the pump reads it is stored, and an answer to it is a 409", async () => {
-    const { token, userId } = await signIn("USER_PAST");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startSession(token, userId, "dev", "ask");
     const { body } = await startTurn(token, session);
     fake.files.set(mailboxOf(body.id), request(REQ, now() - 3600));
@@ -624,17 +612,6 @@ describe("approvals (P5.2)", () => {
     await expectStatus(answer(token, session, REQ, "allow"), 409);
   });
 
-  it("another user's session is not found by an answer", async () => {
-    const owner = await signIn("USER_APPROVER");
-    const session = await startSession(owner.token, owner.userId, "dev", "ask");
-    const { body } = await startTurn(owner.token, session);
-    fake.files.set(mailboxOf(body.id), request(REQ, now() + 600));
-    await tick(owner.userId);
-
-    const other = await signIn("USER_INTRUDER");
-    await expectStatus(answer(other.token, session, REQ, "allow"), 404);
-    expect(answersWritten()).toEqual([]);
-  });
 });
 
 /** The anthropic login the object stores now, opened. */
@@ -671,7 +648,7 @@ function storedEventIds(userId: string, turn: string): Promise<number[]> {
 
 describe("a headless session's workspace, login and per-turn stream", () => {
   it("a session with a repo runs its turn in a worktree of the repo's clone, made at the turn's start", async () => {
-    const { token, userId } = await signIn("USER_REPO_TURN");
+    const { token, userId } = await signIn(OWNER_ID);
     const repo = "https://example.com/team/app.git";
     const session = await startHeadlessSession(token, userId, { repo });
     const { res, body } = await startTurn(token, session);
@@ -688,7 +665,7 @@ describe("a headless session's workspace, login and per-turn stream", () => {
   });
 
   it("a session with no repo runs in an empty working directory", async () => {
-    const { token, userId } = await signIn("USER_NO_REPO_TURN");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startHeadlessSession(token, userId);
     await startTurn(token, session);
     expect(fake.commands.some((command) => command.includes(`mkdir -p "$HOME/.agentbase/sessions/${session}/home/work"`))).toBe(true);
@@ -697,7 +674,7 @@ describe("a headless session's workspace, login and per-turn stream", () => {
   });
 
   it("a run that refreshed its login leaves a refreshed login the next run starts with", async () => {
-    const { token, userId } = await signIn("USER_REFRESH_NEXT");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startHeadlessSession(token, userId);
     const first = await startTurn(token, session);
     fake.files.set(LOGIN_FILE, REFRESHED_LOGIN);
@@ -712,7 +689,7 @@ describe("a headless session's workspace, login and per-turn stream", () => {
   });
 
   it("a login saved again while a run was going is not overwritten by that run's refreshed copy of the older one", async () => {
-    const { token, userId } = await signIn("USER_REFRESH_RACE");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startHeadlessSession(token, userId);
     const { body } = await startTurn(token, session);
     // The login saved again, as POST /subscriptions stores it: sealed under the same key, in the same column.
@@ -727,7 +704,7 @@ describe("a headless session's workspace, login and per-turn stream", () => {
   });
 
   it("a run whose login file is not a login leaves the stored login as it was, and the turn still ends", async () => {
-    const { token, userId } = await signIn("USER_REFRESH_JUNK");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startHeadlessSession(token, userId);
     const { body } = await startTurn(token, session);
     fake.files.set(LOGIN_FILE, "not a login");
@@ -738,7 +715,7 @@ describe("a headless session's workspace, login and per-turn stream", () => {
   });
 
   it("GET events?turn= carries that turn's events only, and closes once it ends", async () => {
-    const { token, userId } = await signIn("USER_TURN_STREAM");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startHeadlessSession(token, userId);
     const first = await startTurn(token, session);
     fake.files.set(logOf(first.body.id), `${INIT}${ANSWER}${RESULT}${exitLine(0)}`);
@@ -759,7 +736,7 @@ describe("a headless session's workspace, login and per-turn stream", () => {
   });
 
   it("GET events?turn= names a turn of this session: another session's or an unknown turn is 404, and a bad id is 400", async () => {
-    const { token, userId } = await signIn("USER_TURN_FILTER");
+    const { token, userId } = await signIn(OWNER_ID);
     const session = await startHeadlessSession(token, userId);
     const other = ((await (await call(token, "POST", "/agent-sessions", { machine: "dev", policy: "all" })).json()) as { id: string }).id;
     const { body } = await startTurn(token, session);

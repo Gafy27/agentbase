@@ -1,10 +1,10 @@
-// One Durable Object per user, named by the WorkOS user id. Runs the control plane's real schema and the tokens table on its own
+// One Durable Object per user, named by the user id (the owner's, `owner`, for this deployment). Runs the control plane's real schema and the tokens table on its own
 // SQLite storage. The Durable Object is the tenancy boundary: a record in another user's object is simply not found here.
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
 import schema from "./schema.generated";
 import { SqlDb } from "./db";
-import type { Account } from "./workos";
+import { OWNER_ID } from "./owner";
 import { activeKeyId, keyringOf, loadSettings, vaultKeyring } from "./settings";
 import { log } from "./log";
 import {
@@ -87,11 +87,10 @@ const RUNNING_MACHINES_EXCEPT = `SELECT COUNT(*) AS n FROM machines WHERE user_i
 const RUNNING_TURNS = `SELECT COUNT(*) AS n FROM turns WHERE user_id = ? AND state = 'running'`;
 const LIVE_API_TOKENS = `SELECT COUNT(*) AS n FROM tokens WHERE user_id = ? AND kind = 'api' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`;
 
-/** The account's email, for the deletion check. deleting_at is set once deletion has begun, and every later request is refused. */
+/** The account row. deleting_at is set once deletion has begun, and every later request is refused. */
 const ACCOUNT_SCHEMA = `
 CREATE TABLE IF NOT EXISTS account (
   user_id     TEXT PRIMARY KEY REFERENCES users,
-  email       TEXT NOT NULL,
   deleting_at TEXT
 );
 `;
@@ -212,27 +211,24 @@ export class User extends DurableObject<Env> {
     if (!turnColumns.includes("login_key_id")) this.db.exec("ALTER TABLE turns ADD COLUMN login_key_id TEXT");
   }
 
-  /** Creates the user's row on first sign-in, and keeps the email WorkOS confirmed. Repeat sign-ins change nothing else. */
-  async signIn(account: Account): Promise<void> {
-    this.upsertAccount(account);
+  /** Creates the owner's row on first sign-in. Repeat sign-ins change nothing. Called only after the password is confirmed. */
+  async signIn(): Promise<void> {
+    this.upsertAccount();
     await this.rearm();
   }
 
-  private upsertAccount(account: Account): void {
+  private upsertAccount(): void {
     this.db.transaction(() => {
-      this.db.run("INSERT OR IGNORE INTO users (id) VALUES (?)", [account.id]);
-      this.db.run(
-        "INSERT INTO account (user_id, email) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET email = excluded.email",
-        [account.id, account.email],
-      );
+      this.db.run("INSERT OR IGNORE INTO users (id) VALUES (?)", [OWNER_ID]);
+      this.db.run("INSERT OR IGNORE INTO account (user_id) VALUES (?)", [OWNER_ID]);
     });
   }
 
-  /** A CLI or desktop sign-in: the user row and a new family of tokens, written together. Called only after WorkOS confirms. */
-  async signInWithTokens(account: Account): Promise<TokenPair> {
-    const { pair, rows } = await this.issuePair(account.id, null, new Date());
+  /** A CLI or desktop sign-in: the user row and a new family of tokens, written together. Called only after the password is confirmed. */
+  async signInWithTokens(): Promise<TokenPair> {
+    const { pair, rows } = await this.issuePair(OWNER_ID, null, new Date());
     this.db.transaction(() => {
-      this.upsertAccount(account);
+      this.upsertAccount();
       for (const row of rows) this.insert(row);
     });
     await this.rearm();
@@ -250,12 +246,11 @@ export class User extends DurableObject<Env> {
   }
 
   /**
-   * Step 1 of deletion: refuses every later request. Returns false when the confirmation is not this account's email,
-   * and then nothing changes.
+   * Step 1 of deletion: refuses every later request. Returns false when there is no account to delete, and then nothing changes.
+   * The caller has already checked the owner's password.
    */
-  beginDeletion(confirm: string): boolean {
-    const [row] = this.db.query("SELECT email FROM account");
-    if (!row || String(row.email) !== confirm.toLowerCase()) return false;
+  beginDeletion(): boolean {
+    if (this.db.query("SELECT 1 FROM account").length === 0) return false;
     this.db.run("UPDATE account SET deleting_at = ?", [new Date().toISOString()]);
     return true;
   }

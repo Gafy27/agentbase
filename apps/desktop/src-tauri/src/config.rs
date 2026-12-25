@@ -82,8 +82,6 @@ pub fn read_desktop_settings() -> Result<Option<String>, String> {
 pub struct CloudConfig {
     /// The agentbase cloud server. Sign-in and every API call go to this address, and nowhere else.
     pub server_url: String,
-    /// The link scheme the browser returns to after sign-in: `<scheme>://auth/callback`. It must match the deep-link scheme in tauri.conf.json.
-    pub scheme: String,
 }
 
 #[derive(Deserialize)]
@@ -97,9 +95,6 @@ pub fn cloud() -> Result<Option<CloudConfig>, String> {
     let Some(mut cloud) = file.cloud else { return Ok(None) };
     if !cloud.server_url.starts_with("https://") {
         return Err(format!("the cloud block in {DESKTOP_FILE} needs an https:// serverUrl"));
-    }
-    if cloud.scheme.is_empty() || !cloud.scheme.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err(format!("the cloud scheme in {DESKTOP_FILE} is letters and digits only"));
     }
     cloud.server_url = cloud.server_url.trim_end_matches('/').into();
     Ok(Some(cloud))

@@ -5,7 +5,8 @@ import { z } from "zod";
 import { api } from "./api.ts";
 import { columns, flag, need } from "./args.ts";
 import { CliError } from "./config.ts";
-import { browserSignIn, configOrDefault, entryOf, LOCAL, readServers, revokeSignIn, selectedName, ServerName, ServerUrl, writeServers, type ServersFile } from "./servers.ts";
+import { configOrDefault, entryOf, LOCAL, passwordSignIn, readServers, revokeSignIn, selectedName, ServerName, ServerUrl, writeServers, type ServersFile } from "./servers.ts";
+import { passwordFromInput } from "./password.ts";
 
 // --- Servers ---
 
@@ -58,13 +59,15 @@ export async function serverRemove(args: string[]): Promise<void> {
 
 // --- Sign-in ---
 
-/** `login [--no-browser]`: signs in to the current server (or --server) in the browser. Local needs no sign-in. */
-export async function signIn(args: string[]): Promise<void> {
+/** `login`: signs in to the current server (or --server) with the owner's password. Local needs no sign-in. */
+export async function signIn(): Promise<void> {
   const file: ServersFile = readServers();
   const name = selectedName(file);
   if (name === LOCAL) return void console.log("local needs no sign-in: its token is in config.json");
   const entry = entryOf(file, name);
-  entry.sign_in = await browserSignIn(entry.url, { openIt: !args.includes("--no-browser") });
+  const password = await passwordFromInput(`${name} owner password: `);
+  if (password === "") throw new CliError("no password was given");
+  entry.sign_in = await passwordSignIn(entry.url, password);
   writeServers(file);
   console.log(`signed in to ${name}; the session lasts until ${entry.sign_in.session_expires_at}`);
 }

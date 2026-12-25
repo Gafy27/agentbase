@@ -1,3 +1,4 @@
+import { OWNER_ID, OWNER_PASSWORD } from "./owner";
 // The shared contract scenario (test/contract/scenario.ts) on the Worker. The same file runs on the local host (src/api/contract.test.ts),
 // so the two hosts are held to one surface. The sandbox provider is an in-memory fake, as in machines.test.ts; the forges and the
 // Worker's own sign-in are answered by fetchMock.
@@ -54,9 +55,7 @@ vi.mock("../src/e2b", async (importOriginal) => ({
 }));
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
 const GITHUB = "https://github.com";
-const VERIFIER = "v".repeat(43);
 const CLAUDE_LOGIN = JSON.stringify({
   claudeAiOauth: { accessToken: "sk-ant-oat01-SCENARIONOTREAL", refreshToken: "sk-ant-ort01-SCENARIONOTREAL", expiresAt: 4102444800000 },
 });
@@ -72,14 +71,10 @@ afterEach(() => {
 });
 
 async function signIn(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   return ((await res.json()) as { session: string }).session;
 }
@@ -114,7 +109,7 @@ async function hostFor(user: string): Promise<ScenarioHost> {
 
 describe("the shared contract scenario on the Worker", () => {
   it("answers every route the scenario covers in the contract's shapes, and every route it does not serve with 404 NOT_AVAILABLE", async () => {
-    const host = await hostFor(`user_01SCN${crypto.randomUUID().replace(/-/g, "")}`);
+    const host = await hostFor(OWNER_ID);
     const exercised = await runScenario(host);
     expect(uncovered(exercised)).toEqual([]);
     await checkNotServed(host);

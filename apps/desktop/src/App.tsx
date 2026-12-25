@@ -33,6 +33,7 @@ const API_TEXT: Record<ApiState, string> = { checking: "checking", connected: "c
 export default function App() {
   const [tab, setTab] = useState<Tab>("machines");
   const [selected, setSelected] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
   const [apiState, setApiState] = useState<ApiState>("checking");
   const [machines, setMachines] = useState<{ data: Machine[] | undefined; error: string | undefined }>({ data: undefined, error: undefined });
   const [cloud, setCloud] = useState<CloudState | undefined>(undefined);
@@ -120,10 +121,26 @@ export default function App() {
       {(cloud?.error ?? connection?.error ?? notice) && <Notice tone="error">{cloud?.error ?? connection?.error ?? notice}</Notice>}
       {needsSignIn && (
         <Notice>
-          <span>Not signed in to {server}. </span>
-          <Button variant="solid" onClick={() => server && connectionSignIn(server).catch((err: unknown) => setNotice(err instanceof Error ? err.message : String(err)))}>
-            Sign in
-          </Button>
+          <form
+            className="sign-in"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!server || password === "") return;
+              connectionSignIn(server, password).then(
+                () => setPassword(""),
+                (err: unknown) => setNotice(err instanceof Error ? err.message : String(err)),
+              );
+            }}
+          >
+            <span>Not signed in to {server}. </span>
+            <label>
+              Owner password{" "}
+              <input type="password" name="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+            </label>
+            <Button variant="solid" type="submit" disabled={password === ""}>
+              Sign in
+            </Button>
+          </form>
         </Notice>
       )}
       <nav className="tabs" aria-label="Sections">

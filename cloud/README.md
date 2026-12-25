@@ -1,6 +1,6 @@
 # agentbase cloud
 
-The control plane on Cloudflare Workers. Phases 1 to 5.2: the Worker, settings, WorkOS sign-in, tokens with scopes, machines,
+The control plane on Cloudflare Workers. Phases 1 to 5.2: the Worker, settings, the owner's password sign-in, tokens with scopes, machines,
 git connections, agent turns with their event stream, terminals, and approvals.
 ## What is here
 
@@ -33,9 +33,9 @@ git connections, agent turns with their event stream, terminals, and approvals.
 | `src/account.ts` | `POST /auth/logout` (session) and `DELETE /account` (admin): mark deleting, destroy sandboxes, wipe the object, delete its backups |
 | `src/backups.ts` | Backups and restore (P6.3): the snapshot's zod schema, the R2 keys, retention, `POST /operator/backup` and `POST /operator/restore` |
 | `src/settings.ts` | Settings as a zod schema, `ENVIRONMENT` included. A missing or bad setting returns 500 and names it, never its value. `keyringOf` is the one place the keyring is loaded |
-| `src/auth.ts` | `/auth/login`, `/auth/callback` (web, session cookie), `POST /auth/token` (CLI and desktop, PKCE, returns a token pair) and `POST /auth/refresh` |
-| `src/workos.ts` | WorkOS AuthKit over plain `fetch`, with zod on its responses |
-| `src/user.ts` | The `User` Durable Object, one per WorkOS user id: the `users` row, the `tokens` table, the session, turn and event tables, and the `jobs` table. One alarm runs the due pump jobs, the key rotation job (P6.1) and the daily backup (P6.3), then re-arms itself |
+| `src/auth.ts` | `GET` and `POST /auth/login` (the web's password form, session cookie), `POST /auth/token` (CLI and desktop: the password, returns a token pair) and `POST /auth/refresh` |
+| `src/owner.ts` | The one owner: the fixed user id `owner`, and the password check against `OWNER_PASSWORD_HASH` (PBKDF2-SHA256, 100,000 rounds, Web Crypto, constant-time compare) |
+| `src/user.ts` | The `User` Durable Object, one per user id (the owner's, `owner`): the `users` row, the `tokens` table, the session, turn and event tables, and the `jobs` table. One alarm runs the due pump jobs, the key rotation job (P6.1) and the daily backup (P6.3), then re-arms itself |
 | `src/sealed.ts` | Cookie values sealed under the vault keys (AES-GCM), so the browser can read neither the state nor the session |
 | `src/vault.ts` | AES-256-GCM on `node:crypto` (`nodejs_compat`), synchronous. The layout is the control plane's: iv, tag, ciphertext. Key ids are stored beside the blob, never in it |
 | `src/log.ts` | The only log path. One JSON line per request (`event: request`) and one `server_error` line per 5xx, under the request id the client got. Every line passes `src/credentials/secret-scan.ts` and an email scrub before it is written |
@@ -49,8 +49,8 @@ git connections, agent turns with their event stream, terminals, and approvals.
 
 | Name | Meaning |
 |---|---|
-| `WORKOS_CLIENT_ID`, `WORKOS_API_KEY` | WorkOS client and API key |
-| `PUBLIC_URL` | The Worker's public origin. The callback is `PUBLIC_URL/auth/callback` |
+| `OWNER_PASSWORD_HASH` | The owner's password, hashed: `node scripts/owner-password.mjs` prints it. Set it with `npx wrangler secret put OWNER_PASSWORD_HASH --env <name>` |
+| `PUBLIC_URL` | The Worker's public origin. The web form posts to `PUBLIC_URL/auth/login`, and a post from any other origin is refused |
 | `VAULT_KEYS` | JSON object of key id to base64 32-byte key |
 | `VAULT_KEY_ID` | The key id that seals new values. It must be in `VAULT_KEYS` |
 | `ENVIRONMENT` | `development`, `staging` or `production` |
@@ -101,7 +101,7 @@ every object has woken since step 2, or accept that a dormant user's secrets sto
 
 ```bash
 npm install
-npm test          # vitest under workerd, WorkOS mocked. On a VM where the one-process run stalls at worker startup, run the files one at a time: npx vitest run test/<file>
+npm test          # vitest under workerd. The owner's password is test/owner.ts, and its hash is the test value in vitest.config.mts. On a VM where the one-process run stalls at worker startup, run the files one at a time: npx vitest run test/<file>
 npm run test:live -- e2b  # P7.1: one provider on a deployed Worker, for real; needs AGENTBASE_LIVE_URL, AGENTBASE_LIVE_TOKEN, AGENTBASE_LIVE_KEY
 npm run typecheck
 npm run dev       # wrangler dev --local, needs .dev.vars
@@ -109,9 +109,9 @@ npm run dev       # wrangler dev --local, needs .dev.vars
 
 ## Rules this phase keeps
 
-- A sign-in that fails (bad state, bad verifier, WorkOS refusal) writes nothing. The row is written only after WorkOS confirms.
-- The user id comes from WorkOS. It never comes from the path. A WorkOS id with a `.` is refused, because the token
-  format in phase 1.2 splits on it.
+- A sign-in with the wrong password writes nothing. The row is written only after the password is confirmed.
+- The user id is the owner's fixed id, `owner`. It never comes from the path. Only letters, digits and underscores are accepted, because the
+  token format in phase 1.2 splits on a dot.
 - No debug routes.
 - Only the SHA-256 of a token is stored. A token is shown once.
 - A wrong user, wrong secret, expired, revoked or refresh-kind token gets the same 401. Only a valid token without the
@@ -227,7 +227,7 @@ default: `AGENTBASE_LOAD_URL`, `AGENTBASE_LOAD_TOKENS` (comma-separated, one per
 
 ## Not verified here
 
-- A live sign-in on WorkOS and a `wrangler deploy --env staging`. Both need the owner's WorkOS app and Cloudflare account.
+- A live sign-in with the owner's password on a deployed Worker, and a `wrangler deploy --env staging`. Both need the owner's password and Cloudflare account.
   `wrangler deploy --dry-run --env staging` and `--env production` build.
 - The cross-environment and rotation checks on deployed staging, and the tagged deploy in CI. They need the staging and
   production URLs, the tokens and the GitHub environments. `test/live/environments.test.ts` skips without them.
@@ -241,5 +241,3 @@ default: `AGENTBASE_LOAD_URL`, `AGENTBASE_LOAD_TOKENS` (comma-separated, one per
 - Approvals on E2B (P5.2's staging checks): an ACP client gets a request and "allow" runs the tool, no answer denies and the turn
   continues, and a redeploy during a request loses neither. The tests use a fake sandbox that keeps the files.
 - Claude Code's own reading of the hook's `--settings` on a real run. The shell quoting is checked, the CLI is not run here.
-- Whether WorkOS accepts an any-port loopback redirect for the CLI. `/auth/token` validates the loopback form; WorkOS's
-  own redirect check is not exercised by the tests.

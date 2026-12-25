@@ -26,7 +26,7 @@ flags, arguments or pipes, so they do not land in shell history.
 | `agentbase server use <name>` | Makes a server the current one. |
 | `agentbase server list` | Lists the servers, marks the current one, and says whether each is signed in. |
 | `agentbase server remove <name>` | Ends the sign-in there and forgets the server. `local` cannot be removed. |
-| `agentbase login [--no-browser]` | Signs in to the current server (or `--server NAME`) in the browser, with PKCE on a loopback port. The link is printed too. Gives up after `timeouts.signInSeconds` (300 by default). On `local` it says no sign-in is needed. |
+| `agentbase login` | Signs in to the current server (or `--server NAME`) with the owner's password. A terminal asks for it hidden; a pipe gives it on its first line, as in `echo "$PASSWORD" \| agentbase login`. The password is sent once and not stored. On `local` it says no sign-in is needed. |
 | `agentbase logout` | Ends the sign-in to the current server at the server, and removes its tokens from `servers.json`. |
 | `agentbase tokens create <name> [--scopes a,b] [--expires-in-days N]` | Creates an API token and prints it once. Default scopes are `machines:read,sessions:write`; `admin` must be named. |
 | `agentbase tokens list` | Lists the API tokens on the current server. |

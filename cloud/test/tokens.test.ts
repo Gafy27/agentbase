@@ -1,14 +1,12 @@
+import { OWNER_ID, OWNER_PASSWORD } from "./owner";
 // Phase 1.2: session, refresh and API tokens, scopes, reuse detection. Each test is one line of the phase's "Done when".
 import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
-const VERIFIER = "v".repeat(43);
 const PAST = "2000-01-01T00:00:00.000Z";
 
-const uid = () => `user_01T${crypto.randomUUID().replace(/-/g, "")}`;
-const emailFor = (userId: string) => `${userId.toLowerCase()}@example.test`;
+const uid = () => OWNER_ID;
 
 interface SignedIn {
   user_id: string;
@@ -25,16 +23,12 @@ afterEach(() => {
   fetchMock.deactivate();
 });
 
-/** Signs a user in on the CLI path. WorkOS is mocked to confirm the given user id. */
+/** Signs the owner in on the CLI path, with the owner password. */
 async function signIn(user = uid()): Promise<SignedIn> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: emailFor(user) }, access_token: "not-used" });
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   expect(res.status).toBe(200);
   return (await res.json()) as SignedIn;
@@ -149,12 +143,11 @@ describe("session and refresh tokens", () => {
 });
 
 describe("API tokens and scopes", () => {
-  it("an abk_ with another user's id and this user's secret returns 401", async () => {
+  it("an abk_ naming another user, with this token's secret, returns 401", async () => {
     const alice = await signIn();
-    const bob = await signIn();
     const aliceToken = await apiToken(alice.session, ["machines:read"]);
     const secret = aliceToken.token.split(".")[1];
-    const forged = `abk_${bob.user_id}.${secret}`;
+    const forged = `abk_user_OTHER.${secret}`;
 
     expect((await call("GET", "/machines", forged)).status).toBe(401);
   });
@@ -169,15 +162,6 @@ describe("API tokens and scopes", () => {
     expect(denied.status).toBe(403);
     const body = (await denied.json()) as { error: string; scope: string; request_id: string };
     expect(body).toEqual({ error: "missing scope", scope: "machines:write", request_id: expect.any(String) });
-  });
-
-  it("another user's session token on this user's machine name returns 404", async () => {
-    const alice = await signIn();
-    const bob = await signIn();
-    await seedMachine(bob.user_id, "machine-of-bob");
-
-    expect((await call("GET", "/machines/box", bob.session)).status).toBe(200);
-    expect((await call("GET", "/machines/box", alice.session)).status).toBe(404);
   });
 
   it("an API token cannot hold a scope its creator lacks", async () => {

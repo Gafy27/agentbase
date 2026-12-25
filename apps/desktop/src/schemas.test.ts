@@ -18,11 +18,11 @@ test("pty bytes must be 0 to 255", () => {
   assert.equal(PtyData.parse({ id: 1, data: "AP8=" }).data, "AP8=");
 });
 
-test("the cloud state the shell sends names the mode and whether a sign-in is waiting, and no token", () => {
-  const state = { mode: "cloud", configured: true, pending: false, error: null };
+test("the cloud state the shell sends names the mode and the last error, and no token", () => {
+  const state = { mode: "cloud", configured: true, error: null };
   assert.deepEqual(CloudState.parse(state), state);
   assert.throws(() => CloudState.parse({ ...state, mode: "remote" }));
-  assert.throws(() => CloudState.parse({ mode: "local", configured: true, pending: false }));
+  assert.throws(() => CloudState.parse({ mode: "local", configured: true }));
 });
 
 test("the server list names a server, an https address and whether it is signed in, and holds no token", () => {
@@ -32,7 +32,6 @@ test("the server list names a server, an https address and whether it is signed 
       { name: "local", label: "thinkpad", url: "http://127.0.0.1:3000", local: true, signedIn: true },
       { name: "staging", label: "staging", url: "https://staging.example.com", local: false, signedIn: false },
     ],
-    pending: false,
     error: null,
   });
   assert.equal(state.current, "staging");
@@ -41,7 +40,7 @@ test("the server list names a server, an https address and whether it is signed 
 
 test("a server name is lowercase letters, digits and dashes, and the list is never empty", () => {
   const server = { label: "staging", url: "https://staging.example.com", local: false, signedIn: true };
-  assert.throws(() => ConnectionState.parse({ current: "Staging", servers: [{ name: "Staging", ...server }], pending: false, error: null }));
-  assert.throws(() => ConnectionState.parse({ current: "local", servers: [], pending: false, error: null }));
-  assert.throws(() => ConnectionState.parse({ current: "x", servers: [{ name: "x", label: "x", url: "not a url", local: false, signedIn: true }], pending: false, error: null }));
+  assert.throws(() => ConnectionState.parse({ current: "Staging", servers: [{ name: "Staging", ...server }], error: null }));
+  assert.throws(() => ConnectionState.parse({ current: "local", servers: [], error: null }));
+  assert.throws(() => ConnectionState.parse({ current: "x", servers: [{ name: "x", label: "x", url: "not a url", local: false, signedIn: true }], error: null }));
 });

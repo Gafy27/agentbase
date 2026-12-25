@@ -1,3 +1,4 @@
+import { OWNER_ID, OWNER_PASSWORD } from "./owner";
 // P6.2 logs. One JSON line per request, one error line per server error under the request id the client got, and nothing a
 // secret or an email shape. The provider is a fake whose run call fails with a message full of secret shapes, as a provider error can.
 import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
@@ -31,8 +32,6 @@ vi.mock("../src/e2b", async (importOriginal) => ({
 }));
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
-const VERIFIER = "v".repeat(43);
 const E2B_KEY = "e2b_NOTAREALKEY_0123456789abcdef0123456789";
 
 // One value of each shape in src/credentials/secret-scan.ts. None is a real credential. Built from fragments, so GitHub's push
@@ -67,14 +66,10 @@ function logged(): Record<string, unknown>[] {
 }
 
 async function signIn(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "not-used" });
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   return ((await res.json()) as { session: string }).session;
 }
@@ -115,7 +110,7 @@ describe("logs (P6.2)", () => {
   });
 
   it("a failing provider call writes one error line, under the request id the client received", async () => {
-    const user = `user_01LOG${crypto.randomUUID().replace(/-/g, "")}`;
+    const user = OWNER_ID;
     const token = await signIn(user);
     await saveKey(user);
     const made = (await (await call(token, "POST", "/machines", { provider: "e2b", name: "logs" })).json()) as { name: string };
@@ -130,7 +125,7 @@ describe("logs (P6.2)", () => {
   });
 
   it("no secret shape from a provider error reaches the logs", async () => {
-    const user = `user_01SEC${crypto.randomUUID().replace(/-/g, "")}`;
+    const user = OWNER_ID;
     const token = await signIn(user);
     await saveKey(user);
     const made = (await (await call(token, "POST", "/machines", { provider: "e2b", name: "secrets" })).json()) as { name: string };
@@ -143,7 +138,7 @@ describe("logs (P6.2)", () => {
   });
 
   it("no email is written to the logs", async () => {
-    const user = `user_01MAIL${crypto.randomUUID().replace(/-/g, "")}`;
+    const user = OWNER_ID;
     await signIn(user);
     expect(lines.join("\n")).not.toContain("@example.test");
     expect(lines.join("\n")).not.toContain(user.toLowerCase() + "@");

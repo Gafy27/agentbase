@@ -1,3 +1,4 @@
+import { OWNER_ID, OWNER_PASSWORD } from "./owner";
 // GET /git/repos: the repositories a forge connection can see (the local listGitRepos). A GitHub sign-in's token is renewed before the list
 // when it ends soon, and a refresh the forge ended marks the connection broken. The forge is an in-memory fake (fetchMock): no call goes
 // anywhere else.
@@ -8,10 +9,8 @@ import { loadSettings, vaultKeyring } from "../src/settings";
 import { openColumn, sealColumn } from "../src/vault";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
 const GITHUB = "https://github.com";
 const GITHUB_API = "https://api.github.com";
-const VERIFIER = "v".repeat(43);
 const GITHUB_KEY = "github_pat_NOTAREALKEY_0123456789abcdefABCDEF0123456789";
 const ACCESS = "ghu_PLAINTEXT_ACCESS_0123456789abcdef";
 const REFRESH = "ghr_PLAINTEXT_REFRESH_0123456789abcdef";
@@ -29,16 +28,12 @@ afterEach(() => {
 });
 
 async function newUser(): Promise<{ user: string; session: string }> {
-  const user = `user_01REPO${crypto.randomUUID().replace(/-/g, "")}`;
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
+  const user = OWNER_ID;
   // Each user signs in from its own address: the auth limiter counts per IP.
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
-    headers: { "content-type": "application/json", "cf-connecting-ip": user },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    headers: { "content-type": "application/json", "cf-connecting-ip": crypto.randomUUID() },
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   return { user, session: ((await res.json()) as { session: string }).session };
 }

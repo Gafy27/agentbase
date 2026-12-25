@@ -1,3 +1,4 @@
+import { OWNER_ID, OWNER_PASSWORD } from "./owner";
 // P2.3: provider keys and agent logins. A key is checked before it is stored, is sealed, and never comes back in a response.
 import { SELF, env, fetchMock, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,9 +7,7 @@ import { openColumn } from "../src/vault";
 import { userObject } from "../src/access";
 
 const ORIGIN = "http://localhost:8787";
-const WORKOS = "https://api.workos.com";
 const E2B = "https://api.e2b.app";
-const VERIFIER = "v".repeat(43);
 const E2B_KEY = "e2b_NOTAREALKEY_0123456789abcdef0123456789";
 
 const CLAUDE_LOGIN = JSON.stringify({
@@ -25,14 +24,10 @@ afterEach(() => {
 });
 
 async function signIn(user: string): Promise<string> {
-  fetchMock
-    .get(WORKOS)
-    .intercept({ path: "/user_management/authenticate", method: "POST" })
-    .reply(200, { user: { id: user, email: `${user.toLowerCase()}@example.test` }, access_token: "x" });
   const res = await SELF.fetch(`${ORIGIN}/auth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: "cli-code", code_verifier: VERIFIER, redirect_uri: "http://127.0.0.1:53123/callback" }),
+    body: JSON.stringify({ password: OWNER_PASSWORD }),
   });
   return ((await res.json()) as { session: string }).session;
 }
@@ -60,7 +55,7 @@ async function rowsOf(user: string, table: string) {
 }
 
 async function newUser(): Promise<{ user: string; session: string }> {
-  const user = `user_01T${crypto.randomUUID().replace(/-/g, "")}`;
+  const user = OWNER_ID;
   return { user, session: await signIn(user) };
 }
 

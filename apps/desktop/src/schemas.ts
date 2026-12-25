@@ -20,12 +20,11 @@ export const DesktopSettings = z.object({ agentbaseRepo: z.string().min(1) });
 
 /**
  * Cloud mode as the shell reports it (src-tauri/src/cloud.rs). `local` is this computer's server; `cloud` is the signed-in account. No token
- * is in it, and the shell never sends one. `configured` says a cloud block is in desktop.json; `pending` says a browser sign-in is waiting.
+ * is in it, and the shell never sends one. `configured` says a cloud block is in desktop.json;
  */
 export const CloudState = z.object({
   mode: z.enum(["local", "cloud"]),
   configured: z.boolean(),
-  pending: z.boolean(),
   error: z.string().nullable(),
 });
 export type CloudState = z.infer<typeof CloudState>;
@@ -44,7 +43,6 @@ export type ServerInfo = z.infer<typeof ServerInfo>;
 export const ConnectionState = z.object({
   current: ServerName,
   servers: z.array(ServerInfo).min(1),
-  pending: z.boolean(),
   error: z.string().nullable(),
 });
 export type ConnectionState = z.infer<typeof ConnectionState>;

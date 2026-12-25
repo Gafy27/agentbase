@@ -13,7 +13,6 @@ mod tray;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, WindowEvent};
-use tauri_plugin_deep_link::DeepLinkExt;
 
 /// After this many crashes of the page's process in CRASH_WINDOW, the page is no longer reloaded: something in it crashes every time,
 /// and the log (log.rs) says what.
@@ -58,8 +57,6 @@ pub fn run() {
         // Windows and Linux start a second process for a link, and every system starts one when the app is opened again while it runs.
         // That process hands its link to this one and exits, so here the window comes back: opening the app again always shows it.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| tray::show_window(app)))
-        // The browser returns from a cloud sign-in through the app's link scheme (cloud.rs).
-        .plugin(tauri_plugin_deep_link::init())
         // Opens a URL in the person's own browser (the Tools tab's Connect links, and the cloud sign-in). The webview cannot open one itself.
         .plugin(tauri_plugin_opener::init())
         .manage(pty::Terminals::default())
@@ -74,15 +71,6 @@ pub fn run() {
             server::ensure_installed(app.handle());
             #[cfg(target_os = "linux")]
             watch_page_process(app.handle())?;
-            // In a debug build the scheme is registered with the OS at run time; an installed build registers it from its bundle.
-            #[cfg(all(debug_assertions, any(windows, target_os = "linux")))]
-            app.deep_link().register_all()?;
-            let handle = app.handle().clone();
-            app.deep_link().on_open_url(move |event| {
-                for link in event.urls() {
-                    servers::on_link(&handle, link.as_str());
-                }
-            });
             Ok(())
         })
         .on_window_event(|window, event| {

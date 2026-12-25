@@ -56,7 +56,7 @@ export function ServerPicker({ connection, onError }: { connection: ConnectionSt
 
   return (
     <span className="server">
-      <button type="button" className="server-button" aria-haspopup="menu" aria-expanded={open} aria-label={label} title={label} disabled={connection.pending} onClick={() => (open ? close() : setOpen(true))}>
+      <button type="button" className="server-button" aria-haspopup="menu" aria-expanded={open} aria-label={label} title={label} onClick={() => (open ? close() : setOpen(true))}>
         <ServerIcon size={18} />
       </button>
       {open && (
