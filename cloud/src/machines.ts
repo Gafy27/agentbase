@@ -17,6 +17,7 @@ import { DEFAULT_AGENT, agentNamed } from "./agents";
 import type { Machine as MachineView } from "../../src/contract/machines.ts";
 import { adeWorkOf } from "./ade-work";
 import type { MachineCreate } from "../../src/contract/machines.ts";
+import { sizeIssue, type Sizes } from "../../src/sandbox/sizes.ts";
 
 /** The tag a sandbox carries so a listing can find the machine it belongs to, as the local driver does. */
 export { MACHINE_TAG };
@@ -32,6 +33,9 @@ export const machineRow = z.object({
   provider: PROVIDER_NAMES,
   connection: z.string().nullable(),
   image: z.string().nullable(),
+  /** The machine's size: cpu and memory_gib are set together, or both null for the provider's own size (sizes in src/sandbox/sizes.ts). */
+  cpu: z.number().int().nullable(),
+  memory_gib: z.number().int().nullable(),
   timeout_minutes: z.number().int(),
   state: MACHINE_STATE.nullable(),
   provider_sandbox_id: z.string().nullable(),
@@ -40,22 +44,22 @@ export const machineRow = z.object({
   paired_ades: z.string().nullable(),
 });
 export type MachineRow = z.infer<typeof machineRow>;
-export type NewMachine = Pick<MachineRow, "id" | "name" | "provider" | "connection" | "image" | "timeout_minutes">;
+export type NewMachine = Pick<MachineRow, "id" | "name" | "provider" | "connection" | "image" | "cpu" | "memory_gib" | "timeout_minutes">;
 
 /** The service ADEs a machine is paired with, from its stored JSON list. */
 export const pairedAdesOf = (raw: string | null): string[] => z.array(z.string()).parse(JSON.parse(raw ?? "[]"));
 
 /**
- * A machine as the contract shows it. The sandbox id and the image stay inside the Worker. A sandbox's size is the provider's, so cpu and
- * memory are null. Its paired ADEs and their install or pairing work come from the row and the ADE work map (ade-work.ts).
+ * A machine as the contract shows it. The sandbox id and the image stay inside the Worker. Its cpu and memory are the ones it was made with,
+ * or null where the provider sets the size. Its paired ADEs and their install or pairing work come from the row and the ADE work map (ade-work.ts).
  */
 export function machineView(row: MachineRow): MachineView {
   return {
     id: row.id,
     name: row.name,
     provider: row.provider,
-    cpu: null,
-    memory_gib: null,
+    cpu: row.cpu,
+    memory_gib: row.memory_gib,
     timeout_minutes: row.timeout_minutes,
     state: row.state === "running" ? "running" : "paused",
     kind: "sandbox",
@@ -134,7 +138,12 @@ export async function ensureRunning(env: Env, user: UserStub, userId: string, ro
   const apiKey = await requireKey(env, user, userId, row);
   if (row.provider_sandbox_id === null) {
     const sandboxId = await providerCall(driver, () =>
-      driver.create(apiKey, { image: row.image ?? undefined, timeoutMinutes: row.timeout_minutes, metadata: { [MACHINE_TAG]: row.id } }),
+      driver.create(apiKey, {
+        image: row.image ?? undefined,
+        size: { cpu: row.cpu, memory_gib: row.memory_gib },
+        timeoutMinutes: row.timeout_minutes,
+        metadata: { [MACHINE_TAG]: row.id },
+      }),
     );
     await user.updateMachine(userId, row.id, "running", sandboxId);
     return { ...row, state: "running", provider_sandbox_id: sandboxId };
@@ -193,16 +202,23 @@ export async function getMachine({ params }: { params: { id: string } }, ctx: Ro
 }
 
 /**
- * POST /machines. A machine's size is its provider's: a fixed-size provider refuses cpu and memory_gib (400), and the idle timeout is
- * checked against the provider's range. A name already in use is a 409; a quota reached is a 429.
+ * POST /machines. A machine's size is one the provider allows (src/sandbox/sizes.ts): a provider that fixes its size refuses cpu and
+ * memory_gib (400), and the others check the pair or ranges. The idle timeout is checked against the provider's range. A name already in
+ * use is a 409; a quota reached is a 429.
  */
 export async function createMachine({ body }: { body: MachineCreate }, ctx: RouteContext): Promise<MachineView> {
   const userId = principalOf(ctx).user_id;
   const providerName = PROVIDER_NAMES.safeParse(body.provider);
   if (!providerName.success) throw new HttpError(400, "invalid request: provider");
   const driver = CLOUD_PROVIDERS[providerName.data];
-  if (body.cpu !== undefined || body.memory_gib !== undefined) {
-    throw new HttpError(400, `${providerName.data} sets its machine's size itself: remove cpu and memory_gib`);
+  const size = { cpu: body.cpu ?? null, memory_gib: body.memory_gib ?? null };
+  if ("fixed" in driver.sizes) {
+    if (body.cpu !== undefined || body.memory_gib !== undefined) {
+      throw new HttpError(400, `${providerName.data} sets its machine's size itself: remove cpu and memory_gib`);
+    }
+  } else {
+    const issue = sizeIssue(driver.sizes, size);
+    if (issue) throw new HttpError(400, `invalid request: ${providerName.data}: ${issue.message}`);
   }
   const timeout = body.timeout_minutes ?? DEFAULT_TIMEOUT_MINUTES;
   const { min, max } = driver.timeout;
@@ -218,6 +234,8 @@ export async function createMachine({ body }: { body: MachineCreate }, ctx: Rout
       provider: providerName.data,
       connection: body.connection ?? DEFAULT_CONNECTION_NAME,
       image: body.image ?? null,
+      cpu: size.cpu,
+      memory_gib: size.memory_gib,
       timeout_minutes: timeout,
     },
     limit,
@@ -256,7 +274,7 @@ export async function deleteMachine({ params }: { params: { id: string } }, ctx:
 }
 
 /** GET /sandbox-providers: the sandbox providers this Worker runs, with the sizes each has. A key is saved per provider (providers.ts). */
-export async function listSandboxProviders(): Promise<{ name: ProviderName; sizes: { fixed: true } }[]> {
+export async function listSandboxProviders(): Promise<{ name: ProviderName; sizes: Sizes }[]> {
   return (Object.entries(CLOUD_PROVIDERS) as [ProviderName, SandboxDriver][]).map(([name, driver]) => ({ name, sizes: driver.sizes }));
 }
 

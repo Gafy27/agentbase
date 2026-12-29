@@ -7,6 +7,7 @@ import type { Sandbox as VercelSandbox } from "@vercel/sandbox";
 import { parseVercelKey, type VercelKey } from "../../src/sandbox/vercel/key.ts";
 import { VercelSettings } from "../../src/sandbox/vercel/settings.ts";
 import { ensureImage, memoryBuildLock, parseRecipe } from "../../src/sandbox/image.ts";
+import { SANDBOX_SIZES } from "../../src/sandbox/sizes.ts";
 import { waitFor } from "../../src/sandbox/wait.ts";
 import { backgroundCommand, parsePid, statusOf, within } from "./sdk-common";
 import DOCKERFILE from "./image.generated.ts";
@@ -133,7 +134,7 @@ async function agentbaseImage(apiKey: string): Promise<string> {
 export const vercel: SandboxDriver = {
   supervisor: "process",
   timeout: { min: 1, max: null },
-  sizes: { fixed: true },
+  sizes: SANDBOX_SIZES.vercel,
   // A stop drops the processes, so a resume starts the service loops again (machines.ts resumeSandbox).
   dropsProcesses: true,
   async check(apiKey): Promise<CheckOutcome> {
@@ -152,7 +153,7 @@ export const vercel: SandboxDriver = {
       return status === 401 || status === 403 ? "refused" : "unavailable";
     }
   },
-  async create(apiKey, { image, metadata }) {
+  async create(apiKey, { image, size, metadata }) {
     const name = image ?? (await agentbaseImage(apiKey));
     const snapshotId = await imageSnapshot(apiKey, name);
     if (!snapshotId) throw new Error(`the Vercel image ${name} has not been built`);
@@ -167,6 +168,8 @@ export const vercel: SandboxDriver = {
       // Each stop saves the disk; only the newest save is the machine's, so the one before it is deleted.
       keepLastSnapshots: { count: 1, expiration: KEEP, deleteEvicted: true },
       ...(settings.region && { region: settings.region }),
+      // Vercel's size is its vCPU count, with 2 GB of memory each (src/sandbox/sizes.ts VERCEL_SIZES).
+      ...(size.cpu !== null && { resources: { vcpus: size.cpu } }),
     }));
     await settled(apiKey, sandbox.name, "running");
     return sandbox.name;

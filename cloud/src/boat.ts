@@ -5,6 +5,8 @@
 import type { BoatApi, CommandResponse } from "@boatdev/sdk";
 import { BoatSettings } from "../../src/sandbox/boat/settings.ts";
 import { memoryBuildLock, parseRecipe } from "../../src/sandbox/image.ts";
+import { typeOf } from "../../src/sandbox/boat/sizes.ts";
+import { SANDBOX_SIZES } from "../../src/sandbox/sizes.ts";
 import { waitFor } from "../../src/sandbox/wait.ts";
 import { backgroundCommand, buildAgentbaseImage, parsePid, statusOf, TIMING, within } from "./sdk-common";
 import DOCKERFILE from "./image.generated.ts";
@@ -105,9 +107,10 @@ export const boat: SandboxDriver = {
       return status === 401 || status === 403 ? "refused" : "unavailable";
     }
   },
-  async create(apiKey, { image, metadata }) {
+  async create(apiKey, { image, size, metadata }) {
     const api = await client(apiKey);
-    const { sandbox } = await api.create({ createSandboxRequest: { from: image ?? (await agentbaseImage(apiKey)), labels: metadata } });
+    const type = size.cpu !== null && size.memory_gib !== null ? typeOf(size.cpu, size.memory_gib) : undefined;
+    const { sandbox } = await api.create({ createSandboxRequest: { from: image ?? (await agentbaseImage(apiKey)), labels: metadata, ...(type && { type }) } });
     await ready(api, sandbox.id);
     return sandbox.id;
   },

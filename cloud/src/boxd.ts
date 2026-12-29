@@ -5,6 +5,7 @@
 import type { Boxd, MachineStatus } from "@boxd-sh/sdk/web";
 import { BoxdSettings } from "../../src/sandbox/boxd/settings.ts";
 import { memoryBuildLock, parseRecipe } from "../../src/sandbox/image.ts";
+import { SANDBOX_SIZES } from "../../src/sandbox/sizes.ts";
 import { waitFor } from "../../src/sandbox/wait.ts";
 import { backgroundCommand, buildAgentbaseImage, MACHINE_TAG, parsePid, statusOf, TIMING, within } from "./sdk-common";
 import DOCKERFILE from "./image.generated.ts";
@@ -83,7 +84,7 @@ async function agentbaseImage(apiKey: string): Promise<string> {
 export const boxd: SandboxDriver = {
   supervisor: "process",
   timeout: { min: 1, max: null },
-  sizes: { fixed: true },
+  sizes: SANDBOX_SIZES.boxd,
   async check(apiKey): Promise<CheckOutcome> {
     try {
       await within(TIMING.call, "the key check", (await client(apiKey)).machines.list());
@@ -93,7 +94,7 @@ export const boxd: SandboxDriver = {
       return status === 401 || status === 403 ? "refused" : "unavailable";
     }
   },
-  async create(apiKey, { image, metadata }) {
+  async create(apiKey, { image, size, metadata }) {
     const boxd = await client(apiKey);
     const machine = await boxd.machines.create({
       fromSnapshot: image ?? (await agentbaseImage(apiKey)),
@@ -102,6 +103,11 @@ export const boxd: SandboxDriver = {
       config: { autoSuspendTimeout: TIMING.safetyNetMinutes * 60 },
     });
     await ready(boxd, machine.id);
+    // The vCPU count is changed with a resize after create, as the host's driver does; a fresh machine has nothing in memory to lose.
+    if (size.cpu !== null && size.cpu !== machine.resources.vcpu) {
+      await boxd.machines.resize(machine.id, { vcpu: size.cpu });
+      await ready(boxd, machine.id);
+    }
     return machine.id;
   },
   async pause(apiKey, id) {

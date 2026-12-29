@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { SANDBOX_LIST, SandboxProviderName, sandboxNamed } from "./index.ts";
 import { runtimeConfig } from "../runtime.ts";
+import { sizeIssue } from "./sizes.ts";
 
 export { SandboxProviderName };
 
@@ -49,21 +50,8 @@ function recordFor(name: string) {
       if (v.cpu != null || v.memory_gib != null) ctx.addIssue({ code: "custom", path: ["cpu"], message: `${name}: a ${name} sandbox has its computer's own size; remove cpu and memory_gib` });
       return;
     }
-    if ("pairs" in sizes) {
-      const allowed = sizes.pairs.map(([c, m]) => `${c} vCPU with ${m} GiB`).join("; ");
-      if ((v.cpu == null) !== (v.memory_gib == null)) {
-        ctx.addIssue({ code: "custom", path: [v.cpu == null ? "cpu" : "memory_gib"], message: `${name}: cpu and memory_gib must be set together; allowed sizes are ${allowed}` });
-      } else if (v.cpu != null && !sizes.pairs.some(([c, m]) => c === v.cpu && m === v.memory_gib)) {
-        ctx.addIssue({ code: "custom", path: ["cpu"], message: `${name}: ${v.cpu} vCPU with ${v.memory_gib} GiB is not an allowed size; allowed sizes are ${allowed}` });
-      }
-      return;
-    }
-    if (v.cpu != null && (v.cpu < sizes.cpu[0] || v.cpu > sizes.cpu[1])) {
-      ctx.addIssue({ code: "custom", path: ["cpu"], message: `${name}: cpu must be ${sizes.cpu[0]} to ${sizes.cpu[1]}` });
-    }
-    if (v.memory_gib != null && (v.memory_gib < sizes.memory[0] || v.memory_gib > sizes.memory[1])) {
-      ctx.addIssue({ code: "custom", path: ["memory_gib"], message: `${name}: memory_gib must be ${sizes.memory[0]} to ${sizes.memory[1]}` });
-    }
+    const issue = sizeIssue(sizes, { cpu: v.cpu ?? null, memory_gib: v.memory_gib ?? null });
+    if (issue) ctx.addIssue({ code: "custom", path: [issue.path], message: `${name}: ${issue.message}` });
   });
 }
 

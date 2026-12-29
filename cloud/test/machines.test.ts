@@ -13,12 +13,15 @@ type Listed = { id: string; state: "running" | "paused"; metadata: Record<string
 const fake = vi.hoisted(() => {
   const sandboxes = new Map<string, Listed>();
   const calls: string[] = [];
+  /** The size each create was asked for, in order. */
+  const sizes: unknown[] = [];
   let seq = 0;
   const driver = {
     timeout: { min: 1, max: 1440 },
-    sizes: { fixed: true },
-    async create(_key: string, options: { metadata: Record<string, string> }) {
+    sizes: { pairs: [[2, 4], [4, 8]] },
+    async create(_key: string, options: { metadata: Record<string, string>; size: unknown }) {
       calls.push("create");
+      sizes.push(options.size);
       const id = `sbx_${++seq}`;
       sandboxes.set(id, { id, state: "running", metadata: options.metadata });
       return id;
@@ -47,7 +50,7 @@ const fake = vi.hoisted(() => {
     },
     isGone: () => false,
   };
-  return { sandboxes, calls, driver };
+  return { sandboxes, calls, sizes, driver };
 });
 
 vi.mock("../src/e2b", async (importOriginal) => ({
@@ -63,6 +66,7 @@ beforeEach(() => {
   fetchMock.disableNetConnect();
   fake.sandboxes.clear();
   fake.calls.length = 0;
+  fake.sizes.length = 0;
 });
 afterEach(() => {
   fetchMock.deactivate();
@@ -146,6 +150,34 @@ describe("machine records", () => {
     expect((await call(reader, "POST", "/machines", { name: "nope" })).status).toBe(403);
   });
 
+});
+
+describe("machine sizes", () => {
+  it("a machine is made with a size its provider allows, the size is shown, and the first start asks for it", async () => {
+    const token = await signIn(OWNER_ID);
+    await saveKey(OWNER_ID);
+    const { res, body } = await createMachine(token, "big", { cpu: 4, memory_gib: 8 });
+    expect(res.status).toBe(201);
+    expect(body).toMatchObject({ cpu: 4, memory_gib: 8 });
+    expect(await (await call(token, "GET", "/machines/big")).json()).toMatchObject({ cpu: 4, memory_gib: 8 });
+
+    await call(token, "POST", "/machines/big/resume");
+    expect(fake.sizes).toEqual([{ cpu: 4, memory_gib: 8 }]);
+  });
+
+  it("a size the provider does not allow is a 400 that says which sizes it does", async () => {
+    const token = await signIn(OWNER_ID);
+    const { res, body } = await createMachine(token, "odd", { cpu: 3, memory_gib: 4 });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(body)).toContain("3 vCPU with 4 GiB is not an allowed size; allowed sizes are 2 vCPU with 4 GiB; 4 vCPU with 8 GiB");
+  });
+
+  it("cpu without memory is a 400, since a pair is both values or neither", async () => {
+    const token = await signIn(OWNER_ID);
+    const { res, body } = await createMachine(token, "half", { cpu: 2 });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(body)).toContain("must be set together");
+  });
 });
 
 describe("sandbox lifecycle", () => {
@@ -274,12 +306,17 @@ describe("provider state on a cold object", () => {
 });
 
 describe("catalogues", () => {
-  it("lists every provider in CLOUD_PROVIDERS order, each with a fixed size (the provider's)", async () => {
+  it("lists every provider in CLOUD_PROVIDERS order, with the sizes it allows (src/sandbox/sizes.ts); InstaBox and Daytona fix theirs", async () => {
     const token = await signIn(OWNER_ID);
     const res = await call(token, "GET", "/sandbox-providers");
-    expect(await res.json()).toEqual(
-      ["e2b", "agent37", "vercel", "freestyle", "boxd", "boat", "instabox", "daytona"].map((name) => ({ name, sizes: { fixed: true } })),
-    );
+    const listed = (await res.json()) as { name: string; sizes: unknown }[];
+    expect(listed.map((p) => p.name)).toEqual(["e2b", "agent37", "vercel", "freestyle", "boxd", "boat", "instabox", "daytona"]);
+    expect(Object.fromEntries(listed.map((p) => [p.name, p.sizes]))).toMatchObject({
+      e2b: { pairs: [[2, 4], [4, 8]] },
+      freestyle: { cpu: [1, 32], memory: [1, 64] },
+      instabox: { fixed: true },
+      daytona: { fixed: true },
+    });
   });
 
   it("lists the agents with the names the local API uses", async () => {

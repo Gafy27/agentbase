@@ -32,7 +32,7 @@ const fake = vi.hoisted(() => {
 vi.mock("e2b", () => ({ Template: fake.Template, Sandbox: fake.Sandbox }));
 
 const KEY = "e2b_TEST_0123456789abcdef0123456789";
-const options = { timeoutMinutes: 30, metadata: { machine: "m1" } };
+const options = { size: { cpu: null, memory_gib: null }, timeoutMinutes: 30, metadata: { machine: "m1" } };
 const agentbase = parseRecipe(DOCKERFILE).image;
 
 beforeEach(() => {

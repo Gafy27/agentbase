@@ -4,13 +4,14 @@
 
 import { Config } from "../../config.ts";
 import type { SandboxProvider } from "../sandbox.ts";
+import { SANDBOX_SIZES } from "../sizes.ts";
 import { agent37Client, agent37Options } from "./client.ts";
 import { agent37Driver } from "./driver.ts";
 
 export const agent37: SandboxProvider = {
   name: "agent37",
   supervisor: "process",
-  limits: { sizes: { pairs: [[2, 4], [4, 8], [4, 16], [4, 32]] }, defaults: { cpu: null, memory_gib: null }, timeout: { min: 1, max: null } },
+  limits: { sizes: SANDBOX_SIZES.agent37, defaults: { cpu: null, memory_gib: null }, timeout: { min: 1, max: null } },
   driver: agent37Driver,
   // The key check has no config of its own, so it reaches Agent37 at the schema's default endpoints.
   check: (apiKey) => {

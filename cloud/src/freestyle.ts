@@ -5,6 +5,7 @@
 import type { Freestyle, FirewallSpec, VmData } from "freestyle";
 import { FreestyleSettings } from "../../src/sandbox/freestyle/settings.ts";
 import { memoryBuildLock, parseRecipe } from "../../src/sandbox/image.ts";
+import { MIB_PER_GIB, SANDBOX_SIZES } from "../../src/sandbox/sizes.ts";
 import { backgroundCommand, buildAgentbaseImage, parsePid, statusOf, TIMING, within } from "./sdk-common";
 import DOCKERFILE from "./image.generated.ts";
 import type { CheckOutcome, ListedState, SandboxDriver } from "./e2b";
@@ -73,7 +74,7 @@ async function agentbaseImage(apiKey: string): Promise<string> {
 export const freestyle: SandboxDriver = {
   supervisor: "process",
   timeout: { min: 1, max: null },
-  sizes: { fixed: true },
+  sizes: SANDBOX_SIZES.freestyle,
   async check(apiKey): Promise<CheckOutcome> {
     try {
       await within(TIMING.call, "the key check", (await client(apiKey)).vms.list({ limit: 1 }));
@@ -83,12 +84,15 @@ export const freestyle: SandboxDriver = {
       return status === 401 || status === 403 ? "refused" : "unavailable";
     }
   },
-  async create(apiKey, { image, metadata }) {
-    const { vmId } = await (await client(apiKey)).vms.create({
+  async create(apiKey, { image, size, metadata }) {
+    const { vm, vmId } = await (await client(apiKey)).vms.create({
       snapshotId: image ?? (await agentbaseImage(apiKey)),
       metadata,
       firewall: FIREWALL,
     });
+    // The snapshot's own size is the platform's default; a size is applied with a resize after create. A resize only grows, so a size
+    // below the snapshot's is refused by Freestyle, as the host's driver does.
+    if (size.cpu !== null && size.memory_gib !== null) await vm.resize({ cpu: size.cpu, memory: size.memory_gib * MIB_PER_GIB });
     return vmId;
   },
   async pause(apiKey, id) {

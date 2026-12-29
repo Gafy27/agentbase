@@ -78,7 +78,7 @@ const recipe = parseRecipe(DOCKERFILE);
 const TIMEOUT = 30;
 /** The machine tag a sandbox carries, the way the Worker sends it on create. */
 const metadata = { [MACHINE_TAG]: "mach_1" };
-const create = (driver: SandboxDriver, image?: string) => driver.create(KEY, { image, timeoutMinutes: TIMEOUT, metadata });
+const create = (driver: SandboxDriver, image?: string) => driver.create(KEY, { image, size: { cpu: null, memory_gib: null }, timeoutMinutes: TIMEOUT, metadata });
 const ok = { stdout: "ok", stderr: "", exitCode: 0, timedOut: false, stdoutTruncated: false, stderrTruncated: false };
 
 beforeEach(() => {

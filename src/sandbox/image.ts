@@ -84,6 +84,11 @@ export interface Target {
   size?: ImageSize;
 }
 
+/** The image a size is built as: the base's name with the size on it. Both sides name it here, so a sized image has one name. */
+export function sizedTarget(base: string, size: ImageSize): Target & { size: ImageSize } {
+  return { name: `${base}-${size.cpu}x${size.memory_gib}`, size };
+}
+
 /**
  * Returns once the target image exists (by default the recipe's base image). If another worker is building it, waits for that;
  * otherwise builds it here. Two builds that end up saving the same name leave one snapshot: the one that finds the name taken

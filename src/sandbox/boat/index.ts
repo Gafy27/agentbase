@@ -4,14 +4,14 @@
 import { BoatApi, Configuration } from "@boatdev/sdk";
 import { Config } from "../../config.ts";
 import type { SandboxProvider } from "../sandbox.ts";
+import { SANDBOX_SIZES } from "../sizes.ts";
 import { boatDriver } from "./driver.ts";
-import { BOAT_TYPES } from "./sizes.ts";
 
 export const boat: SandboxProvider = {
   name: "boat",
   supervisor: "systemd",
   limits: {
-    sizes: { pairs: BOAT_TYPES.map((t) => [t.cpu, t.memory_gib] as const) },
+    sizes: SANDBOX_SIZES.boat,
     defaults: { cpu: null, memory_gib: null },
     timeout: { min: 1, max: null },
   },

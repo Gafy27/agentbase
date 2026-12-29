@@ -3,12 +3,9 @@
 
 import type { Config } from "../config.ts";
 import type { Driver } from "./adapter.ts";
+import type { Sizes } from "./sizes.ts";
 
-/** Which sizes a provider allows: cpu and memory set together as one of `pairs`, each within its own range, or a computer's own (`fixed`). */
-export type Sizes =
-  | { pairs: readonly (readonly [number, number])[] }
-  | { cpu: readonly [number, number]; memory: readonly [number, number] }
-  | { fixed: true };
+export type { Sizes };
 
 /** The limits a provider is held to: its sizes, the size a record gets when it names none, and its timeout in minutes. */
 export interface Limits {

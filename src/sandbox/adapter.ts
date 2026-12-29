@@ -8,14 +8,13 @@ import type { SandboxRecord } from "./record.ts";
 import type { OpenPty } from "./pty.ts";
 import { attachKindOf, type SshCredentials } from "./attach.ts";
 import { SandboxGoneError, type SandboxAdapter } from "../ports.ts";
-import { ensureImage, type ImageBuilder, type ImageSize, type Recipe, type Target } from "./provision.ts";
+import { ensureImage, sizedTarget, type ImageBuilder, type ImageSize, type Recipe, type Target } from "./provision.ts";
 import { asRoot, quote } from "./shell.ts";
 import { waitFor } from "./wait.ts";
 import { REVIVE_LOOPS_SCRIPT } from "../ades/core.ts";
 import type { PortAddress } from "./port.ts";
 
-/** Providers size memory in MiB or GiB; a record names GiB. */
-export const MIB_PER_GIB = 1024;
+export { MIB_PER_GIB } from "./sizes.ts";
 
 /** the provider tag that carries the machine row id. */
 export const TAG = "agentbase_machine";
@@ -78,8 +77,7 @@ export const imageName = (spec: Pick<SandboxRecord, "image">, base: string) => s
  */
 export function sizedImage(spec: Pick<SandboxRecord, "image" | "cpu" | "memory_gib">, base: string): (Target & { size: ImageSize }) | null {
   if (spec.image !== null || spec.cpu == null || spec.memory_gib == null) return null;
-  const size = { cpu: spec.cpu, memory_gib: spec.memory_gib };
-  return { name: `${base}-${size.cpu}x${size.memory_gib}`, size };
+  return sizedTarget(base, { cpu: spec.cpu, memory_gib: spec.memory_gib });
 }
 
 const Key = z.string().regex(/^[\w-]+$/); // it becomes part of a path in a shell command

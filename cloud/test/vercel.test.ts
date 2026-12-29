@@ -112,7 +112,7 @@ describe("vercel check", () => {
 describe("vercel create", () => {
   it("a machine starts from the image's snapshot as a persistent sandbox tagged with its row, keeping only its newest save", async () => {
     fake.store.set("agentbase-img", fake.sandbox("agentbase-img", { status: "stopped", tags: { agentbase_image: "snap_9" } }));
-    const id = await vercel.create(KEY, { image: "agentbase-img", timeoutMinutes: 30, metadata: { agentbase_machine: "m1" } });
+    const id = await vercel.create(KEY, { image: "agentbase-img", size: { cpu: null, memory_gib: null }, timeoutMinutes: 30, metadata: { agentbase_machine: "m1" } });
     expect(id).toMatch(/^sbx-/);
     expect(ops("create").at(-1)).toMatchObject({
       teamId: "team_1",
@@ -126,11 +126,11 @@ describe("vercel create", () => {
   });
 
   it("an image that has not been built is refused", async () => {
-    await expect(vercel.create(KEY, { image: "agentbase-missing", timeoutMinutes: 30, metadata: {} })).rejects.toThrow("has not been built");
+    await expect(vercel.create(KEY, { image: "agentbase-missing", size: { cpu: null, memory_gib: null }, timeoutMinutes: 30, metadata: {} })).rejects.toThrow("has not been built");
   });
 
   it("with no image, the agentbase image is built in a builder with sudo steps, saved and tagged; the machine starts from that snapshot", async () => {
-    const id = await vercel.create(KEY, { timeoutMinutes: 30, metadata: {} });
+    const id = await vercel.create(KEY, { size: { cpu: null, memory_gib: null }, timeoutMinutes: 30, metadata: {} });
     expect(id).toMatch(/^sbx-/);
     const builder = ops("create").find((args) => args.name === recipe.image);
     expect(builder).toMatchObject({ image: "vercel/sandbox/universal", architecture: "amd64", persistent: true });
@@ -144,7 +144,7 @@ describe("vercel create", () => {
 
   it("a failed step deletes the builder, and the build fails rather than leaving a half-built image", async () => {
     fake.state.failCommands = true;
-    await expect(vercel.create(KEY, { timeoutMinutes: 30, metadata: {} })).rejects.toThrow();
+    await expect(vercel.create(KEY, { size: { cpu: null, memory_gib: null }, timeoutMinutes: 30, metadata: {} })).rejects.toThrow();
     expect(ops("delete")).toContainEqual({ name: recipe.image, deleteOrphanSnapshots: true });
     expect(ops("snapshot")).toHaveLength(0);
     expect(fake.store.has(recipe.image)).toBe(false);

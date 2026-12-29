@@ -4,17 +4,17 @@
 
 import { Sandbox } from "@vercel/sandbox";
 import type { SandboxProvider } from "../sandbox.ts";
+import { SANDBOX_SIZES, VERCEL_SIZES } from "../sizes.ts";
 import { vercelDriver } from "./driver.ts";
 import { parseVercelKey, VERCEL_KEY_FIELDS } from "./key.ts";
 
-/** Vercel's sizes: 1 vCPU, or an even count up to 32, each with 2 GB of memory. */
-export const VERCEL_SIZES: readonly (readonly [number, number])[] = [1, ...Array.from({ length: 16 }, (_, i) => 2 * (i + 1))].map((cpu) => [cpu, 2 * cpu] as const);
+export { VERCEL_SIZES };
 
 export const vercel: SandboxProvider = {
   name: "vercel",
   supervisor: "process",
   limits: {
-    sizes: { pairs: VERCEL_SIZES },
+    sizes: SANDBOX_SIZES.vercel,
     defaults: { cpu: null, memory_gib: null },
     timeout: { min: 1, max: null },
   },

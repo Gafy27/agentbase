@@ -60,7 +60,7 @@ describe("agent37 create", () => {
           : { error: "wrong body" };
       },
     );
-    expect(await agent37.create(KEY, { image: "mine", timeoutMinutes: 30, metadata: { agentbase_machine: "m1" } })).toBe("inst-1");
+    expect(await agent37.create(KEY, { image: "mine", size: { cpu: null, memory_gib: null }, timeoutMinutes: 30, metadata: { agentbase_machine: "m1" } })).toBe("inst-1");
   });
 
   it("with no image, the agentbase template is built first in a builder, which is deleted; the instance starts from it", async () => {
@@ -76,7 +76,7 @@ describe("agent37 create", () => {
     instances("DELETE", "/v1/instances/builder-1").reply(204, "");
     instances("POST", "/v1/instances").reply(201, (req) => (JSON.parse(String(req.body)).template === agentbase ? { id: "inst-2", status: "running" } : {}));
 
-    expect(await agent37.create(KEY, { timeoutMinutes: 30, metadata: { agentbase_machine: "m2" } })).toBe("inst-2");
+    expect(await agent37.create(KEY, { size: { cpu: null, memory_gib: null }, timeoutMinutes: 30, metadata: { agentbase_machine: "m2" } })).toBe("inst-2");
   });
 });
 

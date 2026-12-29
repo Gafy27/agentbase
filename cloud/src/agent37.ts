@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { Agent37Settings } from "../../src/sandbox/agent37/settings.ts";
 import { ensureImage, memoryBuildLock, parseRecipe } from "../../src/sandbox/image.ts";
+import { SANDBOX_SIZES } from "../../src/sandbox/sizes.ts";
 import { waitFor } from "../../src/sandbox/wait.ts";
 import { backgroundCommand, parsePid } from "./sdk-common";
 import DOCKERFILE from "./image.generated.ts";
@@ -122,7 +123,7 @@ function client(apiKey: string) {
   const api = (path: string) => `${settings.api}${path}`;
   const instance = (id: string) => api(`/instances/${encodeURIComponent(id)}`);
   return {
-    create: (body: { template: string; metadata?: Record<string, string> }) =>
+    create: (body: { template: string; metadata?: Record<string, string>; resources?: { cpu: number; memory: number } }) =>
       call("POST", api("/instances"), { body: { ...body, type: settings.type, region: settings.region }, schema: Instance }),
     get: (id: string) => call("GET", instance(id), { schema: Instance }),
     list: async () => (await call("GET", api("/instances"), { schema: z.object({ data: z.array(Instance) }) })).data,
@@ -206,7 +207,7 @@ async function agentbaseImage(apiKey: string): Promise<string> {
 export const agent37: SandboxDriver = {
   supervisor: "process",
   timeout: { min: 1, max: null },
-  sizes: { fixed: true },
+  sizes: SANDBOX_SIZES.agent37,
   async check(apiKey): Promise<CheckOutcome> {
     try {
       await client(apiKey).probe();
@@ -215,9 +216,11 @@ export const agent37: SandboxDriver = {
       return err instanceof Agent37Error && (err.status === 401 || err.status === 403) ? "refused" : "unavailable";
     }
   },
-  async create(apiKey, { image, metadata }) {
+  async create(apiKey, { image, size, metadata }) {
     const template = image ?? (await agentbaseImage(apiKey));
-    return (await client(apiKey).create({ template, metadata })).id;
+    // Agent37 takes memory in GB, the machine's unit. With no size the template's own shape applies.
+    const resources = size.cpu !== null && size.memory_gib !== null ? { cpu: size.cpu, memory: size.memory_gib } : undefined;
+    return (await client(apiKey).create({ template, metadata, ...(resources && { resources }) })).id;
   },
   async pause(apiKey, id) {
     await client(apiKey).sleep(id);

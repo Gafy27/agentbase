@@ -14,6 +14,7 @@ const fake = vi.hoisted(() => {
   const state = { failRead: false, seq: 0, sandboxes: new Set<string>() };
   const driver = {
     timeout: { min: 1, max: 1440 },
+    sizes: { fixed: true },
     async create() {
       const id = `sbx_${++state.seq}`;
       state.sandboxes.add(id);

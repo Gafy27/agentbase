@@ -3,7 +3,8 @@
 import { z } from "zod";
 import type { Supervisor } from "../../src/sandbox/sandbox.ts";
 import type { SshAttach } from "../../src/contract/sessions.ts";
-import { ensureImage, memoryBuildLock, parseRecipe } from "../../src/sandbox/image.ts";
+import { ensureImage, memoryBuildLock, parseRecipe, sizedTarget } from "../../src/sandbox/image.ts";
+import { MIB_PER_GIB, SANDBOX_SIZES, type Sizes, type SizeChoice } from "../../src/sandbox/sizes.ts";
 import { serviceTemplate } from "../../src/sandbox/e2b/template.ts";
 import DOCKERFILE from "./image.generated.ts";
 
@@ -44,18 +45,28 @@ const BUILDS = memoryBuildLock();
 const IMAGE_BUILD_MS = 30 * 60_000;
 const IMAGE_POLL_MS = 15_000;
 
-/** The agentbase template's name, built on the account first when it does not exist yet (src/sandbox/provision.ts ensureImage). */
-async function agentbaseImage(apiKey: string): Promise<string> {
+/**
+ * The agentbase template at the machine's size, built on the account first when it does not exist yet. A template fixes the CPU and
+ * memory its sandboxes get, so each size is a template of its own (src/sandbox/image.ts sizedTarget). With no size, the base template.
+ */
+async function agentbaseImage(apiKey: string, size: SizeChoice): Promise<string> {
   const { Template } = await sdk();
+  const target = size.cpu !== null && size.memory_gib !== null ? sizedTarget(RECIPE.image, { cpu: size.cpu, memory_gib: size.memory_gib }) : { name: RECIPE.image };
   await ensureImage(
     {
       hasImage: (name) => Template.exists(name, { apiKey }),
-      buildImage: (name, _steps, log) => Template.build(serviceTemplate(Template, DOCKERFILE), name, { apiKey, onBuildLogs: (entry) => log(entry.message) }).then(() => undefined),
+      buildImage: (name, _steps, log, built) =>
+        Template.build(serviceTemplate(Template, DOCKERFILE), name, {
+          apiKey,
+          onBuildLogs: (entry) => log(entry.message),
+          ...(built && { cpuCount: built.cpu, memoryMB: built.memory_gib * MIB_PER_GIB }),
+        }).then(() => undefined),
     },
     RECIPE,
     { lock: BUILDS, timeoutMs: IMAGE_BUILD_MS, pollMs: IMAGE_POLL_MS, log: console.log, progress: () => {} },
+    target,
   );
-  return RECIPE.image;
+  return target.name;
 }
 
 /** The E2B SDK loads on first use. Its node:os import does not load in the test pool, so a top-level import would break every test. */
@@ -69,10 +80,13 @@ export interface SandboxDriver {
   supervisor: Supervisor;
   /** The idle timeout a machine on this provider may set, in minutes. A null max has no upper limit. */
   timeout: { readonly min: number; readonly max: number | null };
-  /** The size a machine on this provider has. E2B takes a template, not cpu and memory, so its size is fixed by the provider. */
-  sizes: { readonly fixed: true };
-  /** Creates a sandbox and returns its id. The metadata names the machine, so a listing can find it. */
-  create(apiKey: string, options: { image?: string; timeoutMinutes: number; metadata: Record<string, string> }): Promise<string>;
+  /** The sizes a machine on this provider may have (src/sandbox/sizes.ts). `fixed` for a provider that fixes its size. */
+  sizes: Sizes;
+  /**
+   * Creates a sandbox and returns its id. The metadata names the machine, so a listing can find it. `size` is the machine's cpu and memory;
+   * null means the provider's own. A provider that fixes its size ignores it.
+   */
+  create(apiKey: string, options: { image?: string; size: SizeChoice; timeoutMinutes: number; metadata: Record<string, string> }): Promise<string>;
   pause(apiKey: string, sandboxId: string): Promise<void>;
   /** Connecting to a paused sandbox resumes it. */
   resume(apiKey: string, sandboxId: string, timeoutMinutes: number): Promise<void>;
@@ -112,7 +126,7 @@ export interface SandboxDriver {
 export const e2b: SandboxDriver = {
   supervisor: "process",
   timeout: E2B_TIMEOUT,
-  sizes: { fixed: true },
+  sizes: SANDBOX_SIZES.e2b,
   async check(apiKey) {
     try {
       const res = await fetch(`${E2B_API}/v2/sandboxes?limit=1`, { headers: { "X-API-KEY": apiKey } });
@@ -123,7 +137,7 @@ export const e2b: SandboxDriver = {
       return "unavailable";
     }
   },
-  async create(apiKey, { image, timeoutMinutes, metadata }) {
+  async create(apiKey, { image, size, timeoutMinutes, metadata }) {
     const { Sandbox } = await sdk();
     // The sandbox's URLs (where a published port is served) need no traffic access token. Without this, E2B refuses requests to them
     // with a 403 whenever the project's default has made sandboxes private.
@@ -134,8 +148,9 @@ export const e2b: SandboxDriver = {
       lifecycle: { onTimeout: "pause" as const },
       network: { allowPublicTraffic: true },
     };
-    // An explicit image is used as given. Without one, the sandbox starts from the agentbase template (the Dockerfile with Claude Code).
-    const sandbox = await Sandbox.create(image ?? (await agentbaseImage(apiKey)), options);
+    // An explicit image is used as given: a template fixes its own size, so the machine's size is not applied to it. Without one, the
+    // sandbox starts from the agentbase template at the machine's size.
+    const sandbox = await Sandbox.create(image ?? (await agentbaseImage(apiKey, size)), options);
     return sandbox.sandboxId;
   },
   async pause(apiKey, sandboxId) {

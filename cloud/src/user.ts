@@ -49,7 +49,7 @@ import type { GitConnectionRow } from "./git";
 import type { NewEvent } from "../../src/agent/events.ts";
 
 const SELECT_TOKEN = `SELECT id, user_id, kind, name, scopes, created_at, last_used_at, expires_at, revoked_at, parent_id FROM tokens`;
-const SELECT_MACHINE = `SELECT id, name, provider, connection, image, timeout_minutes, state, provider_sandbox_id, created_at, paired_ades FROM machines`;
+const SELECT_MACHINE = `SELECT id, name, provider, connection, image, cpu, memory_gib, timeout_minutes, state, provider_sandbox_id, created_at, paired_ades FROM machines`;
 const SELECT_SESSION = `SELECT id, machine_id, agent, model, policy, repo, ended_at, created_at FROM agent_sessions`;
 const SELECT_TURN = `SELECT id, session, prompt, state, sandbox, pid, log_path, read_offset, approval_offset, created_at, ended_at FROM turns`;
 
@@ -205,6 +205,9 @@ export class User extends DurableObject<Env> {
     // gets it here (the local store does the same, src/storage/store.ts ADDED_COLUMNS).
     const machineColumns = this.db.query("PRAGMA table_info(machines)").map((c) => String(c.name));
     if (!machineColumns.includes("paired_ades")) this.db.exec("ALTER TABLE machines ADD COLUMN paired_ades TEXT");
+    // The machine's size, for a user object made before it was kept (the schema names both columns, so only an older object lacks them).
+    if (!machineColumns.includes("cpu")) this.db.exec("ALTER TABLE machines ADD COLUMN cpu INTEGER");
+    if (!machineColumns.includes("memory_gib")) this.db.exec("ALTER TABLE machines ADD COLUMN memory_gib INTEGER");
     // The same for the login a turn was given, which the run's end compares with the stored login (logins.ts).
     const turnColumns = this.db.query("PRAGMA table_info(turns)").map((c) => String(c.name));
     if (!turnColumns.includes("login_sealed")) this.db.exec("ALTER TABLE turns ADD COLUMN login_sealed BLOB");
@@ -579,8 +582,8 @@ export class User extends DurableObject<Env> {
       const taken = this.db.query("SELECT 1 FROM machines WHERE user_id = ? AND name = ? AND state IS NOT 'destroyed'", [userId, machine.name]);
       if (taken.length > 0) return "taken";
       this.db.run(
-        "INSERT INTO machines (id, user_id, name, provider, connection, image, timeout_minutes) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        [machine.id, userId, machine.name, machine.provider, machine.connection, machine.image, machine.timeout_minutes],
+        "INSERT INTO machines (id, user_id, name, provider, connection, image, cpu, memory_gib, timeout_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [machine.id, userId, machine.name, machine.provider, machine.connection, machine.image, machine.cpu, machine.memory_gib, machine.timeout_minutes],
       );
       const row = this.machine(userId, machine.id);
       if (!row) throw new Error("a machine that was just inserted is missing");
