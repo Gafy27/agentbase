@@ -9,7 +9,7 @@ import { z } from "zod";
 import { RANDOM_BYTES } from "../../../config.ts";
 import type { RelaySettings } from "../settings.ts";
 import { newKey, proof } from "./dpop.ts";
-import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, DEFAULT_TOKEN_SCOPE, dieExit, JsonObject, LOCAL_QUERY, parsePairingOutput, Paths, Refusal, RPC_PROTOCOL, RPC_PROTOCOL_HEADER, Shell, TOKEN_EXCHANGE, TokenAnswer, TokenForm } from "./protocol.ts";
+import { ACCESS_TOKEN_TYPE, BOOTSTRAP_TOKEN_TYPE, DEFAULT_TOKEN_SCOPE, dieExit, PONG, JsonObject, LOCAL_QUERY, parsePairingOutput, Paths, Refusal, RPC_PROTOCOL, RPC_PROTOCOL_HEADER, Shell, TOKEN_EXCHANGE, TokenAnswer, TokenForm } from "./protocol.ts";
 import { countWorking, isOrchestrationStream, isUserAction } from "./classify.ts";
 import { projectDefaultFrame, projectIdsIn } from "./projects.ts";
 
@@ -493,7 +493,8 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   /**
    * A message from T3 Code. A request for work by a person resets the idle clock and wakes a released sandbox. Anything else is forwarded
    * while the sandbox runs. While it is released, it is answered as offline instead: T3 Code makes such calls on its own, and waking for
-   * them would hold the sandbox awake again at once.
+   * them would hold the sandbox awake again at once. Its pings are answered here: a new socket wakes the sandbox, so T3 Code must not
+   * take this one for dead.
    */
   async function fromDown(pipe: Pipe, data: RawData, binary: boolean): Promise<void> {
     const sent = frames(data, binary);
@@ -504,7 +505,10 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     }
     if (released && !user) {
       if (pipe.down.readyState === WebSocket.OPEN) {
-        for (const frame of sent) if (frame._tag === "Request" && frame.id !== undefined) pipe.down.send(dieExit(frame.id, OFFLINE_REASON));
+        for (const frame of sent) {
+          if (frame._tag === "Ping") pipe.down.send(PONG);
+          else if (frame._tag === "Request" && frame.id !== undefined) pipe.down.send(dieExit(frame.id, OFFLINE_REASON));
+        }
       }
       return;
     }

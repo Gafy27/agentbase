@@ -101,3 +101,6 @@ export const Shell = z.looseObject({
  */
 export const dieExit = (requestId: string | number, defect: string): string =>
   JSON.stringify({ _tag: "Exit", requestId, exit: { _tag: "Failure", cause: [{ _tag: "Die", defect }] } });
+
+/** The answer to T3 Code's ping. The relay gives it while the sandbox sleeps: unanswered, T3 Code drops the socket and opens a new one. */
+export const PONG = JSON.stringify({ _tag: "Pong" });

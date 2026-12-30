@@ -10,7 +10,8 @@
 // - a sign of work stands: a terminal is attached, an ADE's probe says busy, or its probe fails. Such a sign that stays unchanged for
 //   `sandbox.busyStaleMinutes` no longer counts, so a terminal left open with nothing on it, or a run an ADE left marked active after it
 //   ended, does not keep the sandbox up for good. Working agents print and log events far more often than that.
-// A sandbox the provider lists as paused, or a check that cannot reach the sandbox, is left as it is. The pause is the same one `pause`
+// A sandbox the provider lists as paused, or a check that cannot reach the sandbox, is left as it is. One recorded paused that the provider
+// runs again (a relay resumed it) is recorded running and checked. The pause is the same one `pause`
 // runs: the disk (and, on most providers, the memory) is kept, and the next session, turn or resume starts it again.
 
 import { activityLines, ACTIVITY_MARK, readActivityVerdict, serviceSettings } from "../ades/core.ts";
@@ -19,7 +20,7 @@ import { sandboxNamed } from "../sandbox/index.ts";
 import { DEFAULT_CONNECTION, ProviderName } from "../sandbox/record.ts";
 import type { Jobs } from "../ports.ts";
 import { pairedAdesOf, type MachineRow } from "../storage/entities.ts";
-import { listAgentSessions, listMachines, runningTurnOf, setMachinePaused, type Db } from "../storage/store.ts";
+import { listAgentSessions, listMachines, runningTurnOf, setMachinePaused, setMachineRunning, type Db } from "../storage/store.ts";
 import type { Config } from "../config.ts";
 import { adapterOf, type SessionDeps } from "./interactive.ts";
 import { isHeld, lastHeld, pauseUnlessHeld } from "./hold.ts";
@@ -102,7 +103,7 @@ export function assess(activity: Activity, previous: Seen | undefined, o: { now:
 const turnRunning = (db: Db, user: string, machine: MachineRow) => listAgentSessions(db, user, machine.id).some((s) => runningTurnOf(db, user, s.id) !== null);
 
 export interface IdleCheck {
-  /** One pass over the user's running machines. Never throws: a machine that cannot be checked or paused is logged and left. */
+  /** One pass over the user's machines that have a sandbox. Never throws: a machine that cannot be checked or paused is logged and left. */
   run(now?: number): Promise<void>;
   /** Stops the repeating check. */
   stop(): void;
@@ -161,7 +162,7 @@ export function idleCheck(db: Db, deps: SessionDeps, user: string, cfg: Config, 
   }
 
   async function pass(now = Date.now()): Promise<void> {
-    const machines = listMachines(db, user).filter((m) => m.provider !== ProviderName.enum.device && m.provider_sandbox_id !== null && m.state === "running");
+    const machines = listMachines(db, user).filter((m) => m.provider !== ProviderName.enum.device && m.provider_sandbox_id !== null);
     const live = new Set(machines.map((m) => m.id));
     for (const id of seen.keys()) if (!live.has(id)) seen.delete(id);
     const groups = new Map<string, MachineRow[]>();
@@ -184,12 +185,16 @@ export function idleCheck(db: Db, deps: SessionDeps, user: string, cfg: Config, 
         if (stopped) return;
         const found = listing.find((s) => s.id === m.provider_sandbox_id);
         if (found?.state === "paused") {
-          setMachinePaused(db, user, m.name);
-          deps.sleepRelays?.(found.id);
+          if (m.state === "running") {
+            setMachinePaused(db, user, m.name);
+            deps.sleepRelays?.(found.id);
+          }
           seen.delete(m.id);
           continue;
         }
         if (found?.state !== "running") continue; // not listed, or between states: the next pass looks again
+        // A relay resumes a sandbox without writing the store (src/ades/t3/relay): left recorded paused, it would not be paused again.
+        if (m.state !== "running") setMachineRunning(db, user, m.name, found.id);
         try {
           await check(m, found.id, now);
           problems.delete(m.id);

@@ -152,6 +152,20 @@ test("a machine with nothing on it is paused once its idle time has passed, and 
   assert.equal(fake.calls.filter((c) => c.startsWith("run:")).length, 3, "a paused machine is not run on, so the check never wakes it");
 });
 
+test("a paused machine the provider runs again is recorded running, and paused again after its idle time", async (t) => {
+  const { db, user, fake, check } = setup(t);
+  await check.run(0);
+  await check.run(10 * MIN);
+  assert.equal(getMachine(db, user, "dev").state, "paused");
+  fake.states.set("sbx-1", "running"); // resumed outside the store, as a relay does
+  await check.run(11 * MIN);
+  assert.equal(getMachine(db, user, "dev").state, "running");
+  await check.run(20 * MIN);
+  assert.equal(fake.states.get("sbx-1"), "running", "it gets a full idle time again");
+  await check.run(21 * MIN);
+  assert.equal(fake.states.get("sbx-1"), "paused");
+});
+
 test("T3 events keep a machine up; once they stop, it pauses after its idle time", async (t) => {
   const { db, user, fake, check } = setup(t);
   db.query("UPDATE machines SET paired_ades = ? WHERE name = 'dev'", [JSON.stringify(["t3"])]);

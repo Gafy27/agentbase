@@ -403,6 +403,27 @@ test("T3 Code's own calls do not keep the sandbox awake, and do not wake it once
   }
 });
 
+test("T3 Code's pings are answered while the sandbox is released, and do not wake it", async () => {
+  const fake = await fakeT3();
+  const { relay, calls } = await startAgainst(fake);
+  try {
+    const { socket } = await connectT3Code(relay);
+    await until(() => fake.connections() === 1);
+    await until(() => fake.connections() === 0);
+    const seen = fake.requests();
+    const answered = once(socket, "message");
+    socket.send(JSON.stringify({ _tag: "Ping" }));
+    const [data] = await answered;
+    assert.deepEqual(JSON.parse(String(data)), { _tag: "Pong" });
+    assert.equal(calls.resumes, 0, "a ping does not wake the sandbox");
+    assert.equal(fake.requests(), seen, "nothing reaches the sandbox");
+    socket.close();
+  } finally {
+    await relay.close();
+    await fake.close();
+  }
+});
+
 test("a request for work by a person keeps the sandbox held past the idle window", async () => {
   const fake = await fakeT3();
   const { relay, calls } = await startAgainst(fake);
