@@ -17,6 +17,8 @@ import { init as initStore } from "../storage/store.ts";
 import { open } from "../adapters/sqlite-node.ts";
 import { api, route } from "./api.ts";
 import { attach } from "./agent-shell.ts";
+import { headless } from "./headless.ts";
+import { PermissionMode } from "../contract/sessions.ts";
 import { pickRepo } from "./pick.ts";
 import { DEFAULT_GIT_PROVIDER } from "../connectors/git/registry.ts";
 import { AGENT_LIST } from "../agents/registry.ts";
@@ -326,6 +328,7 @@ async function apiKeyLogin(agent: AgentProvider): Promise<string> {
  * `<agent> <machine> [--repo <url> | --pick] [--resume <session>]`: the agent in a machine, in this terminal. A new session works in its
  * own git worktree of `--repo` (or of the repo `--pick` lists and the person chooses) when one is named, and has its own conversation.
  * `--resume` picks up an earlier session (see `sessions`). Several sessions can run on one machine. Its exit code is this command's.
+ * With `--headless --prompt <text>` (or `-p`) there is no terminal UI: one turn runs and its events and answer are printed (src/cli/headless.ts).
  */
 function agentCommand(agent: AgentProvider) {
   return async (args: string[]): Promise<void> => {
@@ -334,6 +337,14 @@ function agentCommand(agent: AgentProvider) {
     if (pick && flag(args, "--repo") !== undefined) throw new CliError("--pick and --repo both name a repo: give one");
     if (pick && flag(args, "--resume") !== undefined) throw new CliError("--pick starts a new session; --resume already has its repo");
     const repo = pick ? await pickRepo(DEFAULT_GIT_PROVIDER) : flag(args, "--repo");
+    if (args.includes("--headless")) {
+      const prompt = flag(args, "--prompt") ?? flag(args, "-p");
+      if (prompt === undefined || prompt.trim() === "") throw new CliError("--headless needs --prompt <text> (or -p <text>)");
+      const permissions = flag(args, "--permissions");
+      const policy = permissions === undefined ? undefined : PermissionMode.parse(permissions);
+      process.exitCode = await headless(name, { agent: agent.name, prompt, repo, resume: flag(args, "--resume"), policy, verbose: args.includes("--verbose") });
+      return;
+    }
     process.exitCode = await attach(name, { agent: agent.name, repo, resume: flag(args, "--resume"), verbose: args.includes("--verbose") });
   };
 }
@@ -393,7 +404,7 @@ const commands = new Map<string, CommandEntry>([
   ["token list", { run: tokenList, args: "", help: "list API tokens: name, whether active, when last used" }],
   ["token revoke", { run: tokenRevoke, args: "<name>", help: "revoke an API token; the last working one cannot be revoked" }],
   ...AGENT_LIST.map((a) => [`login ${a.binary}`, { run: (args: string[]) => login(a, args), args: a.login.fromApiKey ? "[--api-key]" : "", help: a.login.fromApiKey ? `store your ${a.name} sign-in from this computer, or an API key with --api-key` : `store your ${a.name} sign-in from this computer` }] as const),
-  ...AGENT_LIST.map((a) => [a.binary, { run: agentCommand(a), args: "<machine> [--repo <url> | --pick] [--resume <session>] [--verbose]", help: `run ${a.name} on a machine in this terminal` }] as const),
+  ...AGENT_LIST.map((a) => [a.binary, { run: agentCommand(a), args: "<machine> [--repo <url> | --pick] [--resume <session>] [--verbose] [--headless --prompt|-p <text> [--permissions ask|edits|all]]", help: `run ${a.name} on a machine in this terminal; with --headless, run one turn of the prompt, print its events and answer, and exit 0 when it ends normally` }] as const),
   ["sessions", { run: sessions, args: "<machine>", help: "list agent sessions on a machine, newest first" }],
   ["connect", { run: connect, args: "<connector|tool>", help: "connect a git connector, or enable a tool and print the link that connects it" }],
   ["tools", { run: toolsList, args: "", help: "list the tools you have enabled (Composio toolkit slugs)" }],

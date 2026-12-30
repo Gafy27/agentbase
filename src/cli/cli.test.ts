@@ -49,6 +49,7 @@ test("the command table is init, servers, sign-in and tokens, one command per ag
     "token new", "token list", "token revoke", "login claude", "login codex", "login grok", "claude", "codex", "grok", "sessions", "connect", "tools", "tools enable", "tools disable", "tools connect", "connect list", "disconnect", "acp", "daemon",
   ]);
   assert.match(usage, /^providers: .*\bdevice\b/m, "the provider list comes from the registry, plus device");
+  assert.match(usage, /agentbase claude <machine> .*\[--headless --prompt\|-p <text> \[--permissions ask\|edits\|all\]\]/, "the agent command lists its headless flags");
 });
 
 test("provider add takes no device: a device is a machine, and the key prompt is never reached (docs/devices.md)", (t) => {
