@@ -121,6 +121,15 @@ Lists the toolkits Composio offers, with their logos, and the ones you have conn
 
 Each sandbox gets one MCP entry for these tools, with a session credential that expires and is renewed. The Composio key stays on the server.
 
+## API tokens (cloud servers)
+
+With a signed-in cloud server picked in the header, **API tokens** appears next to it. It lists that server's tokens, with
+their scopes, when each was last used and when it expires. **New token** takes a name, the scopes and a lifetime (7, 30,
+90 or 365 days, or never). The token is shown once, with **Copy token**; after **Done**, or after leaving the page, it
+cannot be read again. A client sends it as `Authorization: Bearer <token>`. **Revoke**, then **Confirm**, ends a token.
+
+The local server's tokens are made with the CLI: `agentbase token new <name>`.
+
 ## Cloud (optional)
 
 The header has no cloud sign-in button. The app runs in local mode, and cloud mode is off until `desktop.json` has a `cloud` block:
@@ -182,8 +191,8 @@ the registry. The app list here comes from the server, so a new app shows up wit
 
 **How it is built**
 
-- **The webview never holds a token.** The Rust shell reads `config.json` and adds the token to each request, and it
-  keeps the cloud refresh token in the OS keychain.
+- **The webview never holds the app's own tokens.** The Rust shell reads `config.json` and adds the token to each request,
+  and it keeps the sign-in tokens. The one token the page sees is an API token you have just created, to show it once.
 - **No duplicated registries.** Providers, agents, forges and ADEs come from the API. The few names and timings the app
   needs are in `src/constants.ts`. The dev port is read from `src-tauri/tauri.conf.json`. The shell's host and port
   defaults repeat the server's, because `init` writes only the token and the sealing key.

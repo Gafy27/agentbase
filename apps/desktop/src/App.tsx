@@ -12,6 +12,7 @@ import { AgentsView } from "./views/Agents.tsx";
 import { RepositoriesView } from "./views/Repositories.tsx";
 import { ProvidersView } from "./views/Providers.tsx";
 import { ToolsView } from "./views/Tools.tsx";
+import { TokensView } from "./views/Tokens.tsx";
 import { E2bField } from "./components/E2bField.tsx";
 import { ServerPicker } from "./components/Servers.tsx";
 import { Button, Notice } from "./components/ui.tsx";
@@ -24,7 +25,8 @@ const TABS = [
   { id: "providers", label: "Providers", seed: 5, mask: "radial-gradient(ellipse 60% 70% at 100% 100%, #000 0%, transparent 78%)" },
   { id: "tools", label: "Tools", seed: 6, mask: "radial-gradient(ellipse 60% 60% at 0% 0%, #000 0%, transparent 80%)" },
 ] as const;
-type Tab = (typeof TABS)[number]["id"];
+// "tokens" has no tab: a sixth does not fit in the window, and only a cloud server has API tokens, so the header opens it.
+type Tab = (typeof TABS)[number]["id"] | "tokens";
 
 type ApiState = "checking" | "connected" | "unreachable";
 
@@ -44,6 +46,7 @@ export default function App() {
   // A cloud server with no session is not an error: the app asks the person to sign in, and calls nothing until they do.
   const signedOut = connection?.servers.find((s) => s.name === server);
   const needsSignIn = signedOut !== undefined && !signedOut.local && !signedOut.signedIn;
+  const cloudServer = signedOut !== undefined && !signedOut.local && signedOut.signedIn ? signedOut : undefined;
 
   const refresh = useCallback(async () => {
     try {
@@ -60,6 +63,7 @@ export default function App() {
   useEffect(() => {
     setMachines({ data: undefined, error: undefined });
     setSelected(null);
+    setTab((t) => (t === "tokens" ? "machines" : t));
     if (!server || needsSignIn) {
       if (needsSignIn) setApiState("unreachable");
       return;
@@ -116,6 +120,11 @@ export default function App() {
       <header className="chrome">
         <ServerPicker connection={connection} onError={setNotice} />
         <span className="chrome-squares" aria-hidden="true"><i /><i /><i /></span>
+        {cloudServer && (
+          <button type="button" className="chrome-button" aria-pressed={tab === "tokens"} onClick={() => setTab("tokens")}>
+            API tokens
+          </button>
+        )}
         <span className={`api api-${apiState}`}><i aria-hidden="true" />{API_TEXT[apiState]}</span>
       </header>
       {(cloud?.error ?? connection?.error ?? notice) && <Notice tone="error">{cloud?.error ?? connection?.error ?? notice}</Notice>}
@@ -165,6 +174,7 @@ export default function App() {
           {tab === "repositories" && <RepositoriesView />}
           {tab === "providers" && <ProvidersView />}
           {tab === "tools" && <ToolsView />}
+          {tab === "tokens" && cloudServer && <TokensView key={cloudServer.name} url={cloudServer.url} />}
         </main>
       </div>
     </div>

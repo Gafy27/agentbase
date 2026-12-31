@@ -1,18 +1,8 @@
 // Scoped handlers: tokens. access.ts has already checked the caller's scope before any of these runs. Machines are in machines.ts.
-import { z } from "zod";
 import { HttpError, jsonBody, quotaExceeded } from "./http";
 import { principalOf, userObject, type RouteContext } from "./access";
 import { loadSettings } from "./settings";
-import { API_MAX_DAYS, SCOPES } from "./tokens";
-
-const createTokenBody = z.object({
-  name: z.string().trim().min(1).max(100),
-  scopes: z
-    .array(SCOPES)
-    .min(1)
-    .transform((scopes) => [...new Set(scopes)]),
-  expires_in_days: z.number().int().min(1).max(API_MAX_DAYS).optional(),
-});
+import { ApiTokenCreate } from "../../src/contract/tokens.ts";
 
 export async function listTokens(ctx: RouteContext): Promise<Response> {
   const principal = principalOf(ctx);
@@ -22,7 +12,7 @@ export async function listTokens(ctx: RouteContext): Promise<Response> {
 /** Creates an API token. The creator can grant only scopes it holds, so a token never outgrows the one that made it. */
 export async function createToken(ctx: RouteContext): Promise<Response> {
   const principal = principalOf(ctx);
-  const body = await jsonBody(ctx.request, createTokenBody);
+  const body = await jsonBody(ctx.request, ApiTokenCreate);
   const notHeld = body.scopes.find((scope) => !principal.scopes.includes(scope));
   if (notHeld) throw new HttpError(403, "cannot grant a scope you do not hold", { scope: notHeld });
 

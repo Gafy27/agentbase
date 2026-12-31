@@ -4,15 +4,10 @@
 import { z } from "zod";
 import { randomToken } from "./sealed";
 import { userIdText } from "./owner";
+import { TokenScope } from "../../src/contract/tokens.ts";
 
-export const SCOPES = z.enum([
-  "machines:read",
-  "machines:write",
-  "sessions:write",
-  "providers:write",
-  "connections:write",
-  "admin",
-]);
+/** The scopes a token may hold: the contract's list, which the desktop app offers too. */
+export const SCOPES = TokenScope;
 export type Scope = z.infer<typeof SCOPES>;
 
 export const KINDS = z.enum(["session", "refresh", "api"]);
@@ -24,7 +19,6 @@ const KIND_OF_PREFIX: Record<string, Kind> = Object.fromEntries(KINDS.options.ma
 
 export const SESSION_SECONDS = 60 * 60;
 export const REFRESH_SECONDS = 30 * 24 * 60 * 60;
-export const API_MAX_DAYS = 365;
 
 /** A token's text: a known prefix, the user id, a dot, then 43 base64url characters (32 bytes). */
 const TOKEN = z.string().max(256).regex(/^(?:abs|abr|abk)_[A-Za-z0-9_]+\.[A-Za-z0-9_-]{43}$/, "a token");
